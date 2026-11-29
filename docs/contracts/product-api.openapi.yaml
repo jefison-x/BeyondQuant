@@ -67,6 +67,8 @@ paths:
     get: {summary: 获取原数据需求的权威准备进度., responses: *okResponses}
   /api/product/data-center/status:
     get: {summary: 返回 Tushare source metadata, sync history, and observed PostgreSQL coverage without secrets., responses: *okResponses}
+  /api/product/data-center/capabilities:
+    get: {summary: 返回已接入的数据类型、查询模式和已存日期范围。, responses: *okResponses}
   /api/product/data-center/automation:
     get: {summary: 返回 administrator-visible daily market synchronization configuration, worker health, completeness, and job state., responses: *okResponses}
   /api/product/data-center/automation/config:

@@ -6,6 +6,7 @@ import {
   createDataSourceCredential,
   createSecurityMasterSyncJob,
   getDataCenterStatus,
+  getMarketDataCapabilities,
   getSecurityMasterSyncJob,
   listSecurities,
   queryDataReadiness,
@@ -20,6 +21,7 @@ import type {
   DataReadinessResult,
   DataSourceCredential,
   DataSyncJob,
+  MarketDataCapabilities,
   SecurityCataloguePage,
   SecurityMasterSyncJob,
 } from "@/api/types";
@@ -38,6 +40,9 @@ const busy = ref(false);
 const error = ref("");
 const activeTab = ref("coverage");
 const status = ref<DataCenterStatus | null>(null);
+const capabilities = ref<MarketDataCapabilities | null>(null);
+const capabilitiesLoading = ref(false);
+const capabilitiesError = ref("");
 const credentialDialog = ref(false);
 const editingCredential = ref<DataSourceCredential | null>(null);
 const credentialForm = reactive({ label: "Tushare 系统数据源", secret: "" });
@@ -209,12 +214,42 @@ onBeforeUnmount(() => {
   if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
 });
 watch(activeTab, (tab) => {
-  if (["sync", "securities"].includes(tab) && !activityLoaded.value) {
+  if (tab === "capabilities" && !capabilities.value) {
+    void loadCapabilities();
+  } else if (["sync", "securities"].includes(tab) && !activityLoaded.value) {
     void load();
   } else if (tab === "securities" && status.value?.security_master.latest_snapshot && !catalogue.value.snapshot) {
     void loadCatalogue();
   }
 });
+
+async function loadCapabilities() {
+  if (capabilitiesLoading.value) return;
+  capabilitiesLoading.value = true;
+  capabilitiesError.value = "";
+  try {
+    capabilities.value = await getMarketDataCapabilities();
+  } catch (cause) {
+    capabilitiesError.value = cause instanceof Error ? cause.message : "数据能力目录暂不可用";
+  } finally {
+    capabilitiesLoading.value = false;
+  }
+}
+
+const capabilityModes = {
+  trade_date: "按交易日查",
+  series: "按日期区间查",
+  as_of: "按历史时点查",
+};
+const capabilityBacktestUses = {
+  bars: "行情输入",
+  declared_fields: "策略声明的字段",
+  benchmark: "回测基准",
+};
+
+function capabilityDate(value: string) {
+  return value.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
+}
 
 async function loadReadinessPools() {
   try {
@@ -452,7 +487,8 @@ function securityStatusLabel(value: string) {
   <section class="data-center-page">
     <div class="page-heading">
       <div><p class="eyebrow">市场数据</p><h1>数据中心</h1><p>检查研究和回测所需数据是否齐全，并在缺失时继续同步。</p></div>
-      <el-button :loading="refreshing" @click="load()">刷新状态</el-button>
+      <el-button :loading="refreshing || capabilitiesLoading"
+        @click="activeTab === 'capabilities' ? loadCapabilities() : load()">刷新状态</el-button>
     </div>
 
     <ResearchPreparationApproval @securities="activeTab = 'securities'" />
@@ -472,6 +508,34 @@ function securityStatusLabel(value: string) {
       <el-alert title="BaoStock、AKShare 与任意自定义 Provider 已移除；Token 只在 Backend 解密，股票目录和日线数据均为平台级数据。" type="info" show-icon :closable="false" />
 
       <el-tabs v-model="activeTab" class="workspace-tabs">
+        <el-tab-pane label="数据能力" name="capabilities" lazy>
+          <el-alert v-if="capabilitiesError" :title="capabilitiesError" type="warning" :closable="false" show-icon />
+          <template v-if="capabilities">
+            <p>日期是已存数据的首末记录。请通过覆盖审计核对所需标的和区间。此处未检查数据源账号权限。</p>
+            <el-table :data="capabilities.datasets" row-key="id">
+              <el-table-column prop="label" label="数据类型" min-width="135" />
+              <el-table-column prop="market" label="标的范围" min-width="150" />
+              <el-table-column label="查询方式" min-width="130">
+                <template #default="{ row }">{{ row.modes.map((mode: keyof typeof capabilityModes) => capabilityModes[mode]).join("、") }}</template>
+              </el-table-column>
+              <el-table-column label="已存日期范围" min-width="245">
+                <template #default="{ row }">
+                  <template v-if="row.observed_coverage.windows.length">
+                    <div v-for="window in row.observed_coverage.windows" :key="window.symbol ?? row.id">
+                      {{ window.symbol ?? (row.observed_coverage.date_field === 'announcement_date' ? '公告日' : '交易日') }}
+                      {{ capabilityDate(window.start_date) }} 至 {{ capabilityDate(window.end_date) }}
+                    </div>
+                  </template>
+                  <span v-else>暂无记录</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="回测用途" min-width="130">
+                <template #default="{ row }">{{ capabilityBacktestUses[row.backtest_use as keyof typeof capabilityBacktestUses] }}</template>
+              </el-table-column>
+            </el-table>
+          </template>
+          <p v-else-if="capabilitiesLoading" role="status">正在读取数据能力目录…</p>
+        </el-tab-pane>
         <el-tab-pane label="数据源配置" name="source" lazy>
           <el-card shadow="never">
             <template #header><div class="card-header"><div><strong>Tushare 系统数据源</strong><p>固定官方协议端点 · AES-256-GCM 信封加密 · 管理员专用</p></div><el-button v-if="status.source.can_manage" type="primary" :disabled="!status.source.encryption.configured || !canAddCredential" @click="openCredential()">添加 Token</el-button></div></template>

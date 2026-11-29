@@ -2058,6 +2058,31 @@ def test_product_data_center_status_exposes_masked_provider_capability(monkeypat
     assert requested[-1].endswith("/v1/data-center/status?view=summary")
 
 
+def test_market_data_capabilities_requires_authentication_and_uses_product_identity(monkeypatch) -> None:
+    monkeypatch.setattr(product_api, "PRODUCT_TOKEN", "product-test-token")
+    monkeypatch.setattr(product_api, "PRODUCT_PRINCIPAL", "product-user")
+    calls = []
+
+    def fetch(method, url, **kwargs):
+        calls.append((method, url, kwargs["headers"]))
+        return httpx.Response(200, json={"schema_version": "market-data-capabilities.v1"},
+                              request=httpx.Request(method, url))
+
+    monkeypatch.setattr(product_api.httpx, "request", fetch)
+    client = TestClient(main.app)
+    path = "/api/product/data-center/capabilities"
+    assert client.get(path).status_code == 401
+    response = client.get(path, headers={"Authorization": "Bearer product-test-token",
+                                         "x-byq-actor-role": "admin"})
+    assert response.status_code == 200
+    assert response.json()["schema_version"] == "market-data-capabilities.v1"
+    assert len(calls) == 1
+    method, url, headers = calls[0]
+    assert method == "GET" and url.endswith("/v1/data-center/capabilities")
+    assert headers["x-byq-actor-principal"] == "product-user"
+    assert headers["x-byq-actor-role"] == "user"
+
+
 def test_product_data_readiness_forwards_trusted_identity_and_bounded_request(monkeypatch) -> None:
     captured: dict[str, object] = {}
 

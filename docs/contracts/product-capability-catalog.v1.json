@@ -234,7 +234,7 @@
       "route_id": "/settings/system/data",
       "audience": "ADMIN",
       "purpose": "管理 Tushare 凭据、证券目录、数据同步、覆盖和每日自动化。",
-      "keywords": ["数据中心", "数据同步", "Tushare", "行情覆盖", "证券目录"],
+      "keywords": ["数据中心", "数据同步", "Tushare", "行情覆盖", "证券目录", "数据能力目录"],
       "prerequisites": ["管理员角色"],
       "support": ["EXPLAIN", "NAVIGATE", "PROPOSE", "EXECUTE", "READ"],
       "agent_tools": ["byq_data_demand_create", "byq_data_demand_get"],

@@ -9,12 +9,15 @@ from app.data_provider import (
     IndexDailyBasicResult,
     ProviderProtocolError,
     Provenance,
+    TradingCalendarResult,
+    TradingSession,
 )
 from app.index_indicators import (
     VALUE_FIELDS,
     IndexIndicatorConflict,
     IndexIndicatorStore,
 )
+from app.market_automation import MarketAutomationStore
 from app.pg_import import VERIFY_EQUAL
 
 
@@ -218,11 +221,18 @@ def test_sync_idempotency_key_reuse_and_conflict() -> None:
 
 def test_readiness_is_derived_from_store_and_fails_closed() -> None:
     store = IndexIndicatorStore()
-    store._execute("""INSERT INTO market_trading_sessions
-        (trade_date,exchange,is_open,data_source,request_fingerprint,retrieved_at,content_sha256,updated_at)
-        VALUES ('20240102','SSE',TRUE,'tushare','cal',now(),'cal2',now()),
-               ('20240103','SSE',TRUE,'tushare','cal',now(),'cal3',now()),
-               ('20240104','SSE',TRUE,'tushare','cal',now(),'cal4',now())""")
+    class CalendarProvider:
+        def fetch_trading_calendar(self, request):
+            return TradingCalendarResult(
+                tuple(TradingSession(day, True, None) for day in ("20240102", "20240103", "20240104")),
+                Provenance("tushare", "trade_cal", "a" * 64, "2026-09-20T00:00:00+00:00", False, 3),
+            )
+
+    automation = MarketAutomationStore()
+    try:
+        automation.refresh_calendar(CalendarProvider(), start_date="20240102", end_date="20240104")
+    finally:
+        automation.close()
     import_fixture(store, [row(trade_date="20240102"), row(trade_date="20240103")])
 
     ready = store.readiness(
@@ -249,6 +259,15 @@ def test_readiness_is_derived_from_store_and_fails_closed() -> None:
     assert nulled["coverage"]["missing_fields"] == [
         {"index_symbol": "000300.SH", "trade_date": "20240104", "fields": ["pb"]}
     ]
+
+    store._execute("DELETE FROM market_trading_sessions WHERE trade_date='20240103'")
+    store._execute("UPDATE market_trading_sessions SET content_sha256='invalid' WHERE trade_date='20240104'")
+    incomplete_calendar = store.readiness(
+        index_symbols=["000300.SH"], start_date="20240102", end_date="20240104", fields=["pe"],
+    )["coverage"]
+    assert incomplete_calendar["usable"] is False
+    assert incomplete_calendar["calendar_verified"] is False
+    assert incomplete_calendar["missing_calendar_dates"] == ["20240103", "20240104"]
 
     with pytest.raises(ValueError, match="unsupported"):
         store.readiness(index_symbols=["000300.SH"], start_date="20240102", end_date="20240103", fields=["close"])

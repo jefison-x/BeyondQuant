@@ -540,6 +540,23 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     assert any(task["kind"] == "manual_sync" for task in status.json()["data_tasks"])
     assert status.json()["security_master"]["total"] == 1
     assert "phase39-secret-token" not in status.text
+    catalogue_path = "/v1/data-center/capabilities"
+    assert client.get(catalogue_path).status_code == 401
+    capabilities = client.get(catalogue_path, headers={
+        "x-byq-actor-principal": "research-reader", "x-byq-actor-role": "user",
+    })
+    assert capabilities.status_code == 200
+    payload = capabilities.json()
+    assert payload["schema_version"] == "market-data-capabilities.v1"
+    assert payload["provider_access_checked"] is False
+    assert payload["coverage_completeness_claimed"] is False
+    datasets = {item["id"]: item for item in payload["datasets"]}
+    assert set(datasets) == {"stock_daily", "stock_valuation", "stock_fundamentals", "index_daily"}
+    assert datasets["stock_daily"]["observed_coverage"]["windows"] == [
+        {"start_date": "20240102", "end_date": "20240102"}
+    ]
+    assert datasets["index_daily"]["observed_coverage"]["windows"] == []
+    assert "phase39-secret-token" not in capabilities.text
     monkeypatch.setattr(
         main.ml_training_store, "list_recent",
         lambda **_kwargs: (_ for _ in ()).throw(AssertionError("summary loaded ML runs")),

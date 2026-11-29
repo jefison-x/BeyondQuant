@@ -33,6 +33,7 @@ from .data_provider import (
     TushareProvider,
 )
 from .db import PgStoreMixin, execute, fetch_one
+from .market_readiness import _verified_calendar_document
 from .pg_import import CONFLICT_POLICIES, KEEP_NEW, REPORT_MISMATCH, VERIFY_EQUAL
 
 
@@ -360,32 +361,42 @@ class IndexIndicatorStore(PgStoreMixin):
         end = _date(end_date, field="end_date")
         if start > end:
             raise ValueError("start_date must not be after end_date")
-        if (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days + 1 > _MAX_READINESS_SESSIONS:
+        first_day = datetime.strptime(start, "%Y%m%d").date()
+        expected_days = (datetime.strptime(end, "%Y%m%d").date() - first_day).days + 1
+        if expected_days > _MAX_READINESS_SESSIONS:
             raise ValueError(f"readiness range must not exceed {_MAX_READINESS_SESSIONS} days")
         if not isinstance(fields, list) or not fields:
             raise ValueError("fields must be a non-empty list")
         normalized_fields = list(dict.fromkeys(fields))
         if any(field not in VALUE_FIELDS for field in normalized_fields):
             raise ValueError("fields contains an unsupported index daily basic field")
-        sessions = [str(row["trade_date"]) for row in self._execute(
-            """SELECT trade_date FROM market_trading_sessions
-               WHERE is_open=TRUE AND trade_date BETWEEN :start AND :end ORDER BY trade_date""",
-            {"start": start, "end": end},
-        )]
         selected = ", ".join(normalized_fields)
-        rows = self._execute(
-            f"""SELECT index_symbol, trade_date, {selected}, data_source, content_sha256, provenance_json
-                FROM market_index_daily_basic
-                WHERE index_symbol IN (SELECT jsonb_array_elements_text(:symbols))
-                  AND trade_date BETWEEN :start AND :end
-                ORDER BY trade_date, index_symbol LIMIT :query_limit""",
-            {
-                "symbols": symbols,
-                "start": start,
-                "end": end,
-                "query_limit": MAX_READINESS_INDEXES * _MAX_READINESS_SESSIONS + 1,
-            },
-        )
+        with self._transaction() as connection:
+            execute(connection, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            calendar = execute(connection, """SELECT trade_date,exchange,is_open,previous_open_date,
+                    data_source,request_fingerprint,retrieved_at,content_sha256
+                FROM market_trading_sessions
+                WHERE trade_date BETWEEN :start AND :end ORDER BY trade_date""",
+                {"start": start, "end": end})
+            rows = execute(connection,
+                f"""SELECT index_symbol, trade_date, {selected}, data_source, content_sha256, provenance_json
+                    FROM market_index_daily_basic
+                    WHERE index_symbol IN (SELECT jsonb_array_elements_text(:symbols))
+                      AND trade_date BETWEEN :start AND :end
+                    ORDER BY trade_date, index_symbol LIMIT :query_limit""",
+                {
+                    "symbols": symbols, "start": start, "end": end,
+                    "query_limit": MAX_READINESS_INDEXES * _MAX_READINESS_SESSIONS + 1,
+                })
+        verified_days = {
+            str(document["trade_date"]): document["is_open"]
+            for item in calendar if (document := _verified_calendar_document(item)) is not None
+        }
+        missing_calendar_dates = [
+            day for offset in range(expected_days)
+            if (day := (first_day + timedelta(days=offset)).strftime("%Y%m%d")) not in verified_days
+        ]
+        sessions = [day for day, is_open in verified_days.items() if is_open]
         if len(rows) > MAX_READINESS_INDEXES * _MAX_READINESS_SESSIONS:
             raise ValueError("index daily basic readiness window exceeds bounded rows")
         by_key = {(str(row["index_symbol"]), str(row["trade_date"])): row for row in rows}
@@ -408,7 +419,7 @@ class IndexIndicatorStore(PgStoreMixin):
                 "content_sha256": str(row["content_sha256"]),
                 "provenance": row.get("provenance_json") or {},
             })
-        calendar_verified = bool(sessions)
+        calendar_verified = not missing_calendar_dates
         return {
             "schema_version": "index-daily-basic-readiness.v1",
             "index_symbols": symbols,
@@ -418,8 +429,9 @@ class IndexIndicatorStore(PgStoreMixin):
             "units": {field: INDEX_DAILY_BASIC_UNITS[field] for field in normalized_fields},
             "rows": evidence,
             "coverage": {
-                "usable": calendar_verified and not missing and not missing_fields,
+                "usable": calendar_verified and bool(sessions) and not missing and not missing_fields,
                 "calendar_verified": calendar_verified,
+                "missing_calendar_dates": missing_calendar_dates,
                 "requested_sessions": sessions,
                 "returned_rows": len(evidence),
                 "missing": missing[:200],

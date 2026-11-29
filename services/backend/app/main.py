@@ -36,6 +36,7 @@ from .data_sync import (
     DataSyncPersistenceError,
     DataSyncStore,
 )
+from .data_capabilities import market_data_capabilities
 from .data_demand import (
     DataDemandConflict,
     DataDemandNotFound,
@@ -1783,6 +1784,17 @@ def _source_credentials(actor: str, role: str) -> list[dict[str, object]]:
         for item in credential_store.list_credentials(actor, actor_role=role)
         if item.get("purpose") == "tushare_token" and item.get("provider") == "tushare"
     ]
+
+
+@app.get("/v1/data-center/capabilities")
+def data_center_capabilities(request: Request) -> dict[str, object]:
+    if not request.headers.get("x-byq-actor-principal", "").strip():
+        raise HTTPException(status_code=401, detail="actor principal is required")
+    try:
+        with market_readiness_store._transaction() as connection:
+            return market_data_capabilities(connection)
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="market data capabilities are unavailable") from error
 
 
 @app.get("/v1/data-center/status")
