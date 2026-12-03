@@ -16,9 +16,19 @@ const researchContext = { schema_version: "research-task-context.v1", status: "a
     objective_truncated: false, status: "planned", version: 1, stage: null, next_action: null, blocked_reason: null }] };
 const backend = createServer(async (req, res) => {
   if (req.method === "GET") {
-    assert.ok(["/v1/agent/data-demand-notifications", "/v1/agent/research-context"].includes(req.url ?? ""));
+    assert.ok(["/v1/agent/data-demand-notifications", "/v1/agent/research-context",
+      "/v1/data-center/capabilities"].includes(req.url ?? ""));
     assert.equal(req.headers["x-byq-runtime-boot-id"], runtimeBootId);
     assert.equal(req.headers["x-byq-root-run-id"], undefined); // private header is limited to qualified admitted actions
+    if (req.url === "/v1/data-center/capabilities") {
+      assert.equal(req.headers["x-byq-actor-principal"], "byq-product-agent-session-wire");
+      assert.equal(req.headers["x-byq-owner-principal"], "alice");
+      assert.equal(req.headers["x-byq-workspace-id"], "workspace-wire");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ schema_version: "market-data-capabilities.v1", datasets: [{ id: "index_daily" }],
+        provider_access_checked: false, coverage_completeness_claimed: false }));
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(req.url === "/v1/agent/research-context" ? researchContext : { notifications: [] }));
     return;
@@ -110,6 +120,9 @@ try {
   assert.ok(!JSON.stringify(context).includes(root));
   assert.ok(!JSON.stringify(context).includes("root_run_id"));
   assert.deepEqual(JSON.parse((context.content as Array<{ text: string }>)[0].text).research_context, researchContext);
+  const capabilities = await client.callTool({ name: "byq_market_data_capabilities", arguments: {} });
+  assert.notEqual(capabilities.isError, true);
+  assert.equal(JSON.parse((capabilities.content as Array<{ text: string }>)[0].text).datasets[0].id, "index_daily");
   const args = { task_id: "task-wire", agent_run_id: "run-wire", trace_id: "model-supplied-trace",
     idempotency_key: "same-request", strategy: { strategy_id: "synthetic", name: "合成", category: "custom", script: "pass" } };
   const reply = await client.callTool({ name: "byq_strategy_validate", arguments: args });
@@ -162,6 +175,10 @@ try {
         requestInit: { headers },
       }));
     const callsBeforeRejectedWrite: number = requests.length;
+    const rejectedCapabilities = await missingOrMalformedBootClient.callTool({
+      name: "byq_market_data_capabilities", arguments: {},
+    });
+    assert.equal(rejectedCapabilities.isError, true);
     const rejectedBootWrite = await missingOrMalformedBootClient.callTool({
       name: "byq_strategy_validate",
       arguments: { ...args, idempotency_key: bootHeader ?? "boot-id-missing" },

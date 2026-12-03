@@ -1,0 +1,67 @@
+# BYQ 0.9.6 第一批：能力发现与通用取数合同
+
+- 基线：`0.9.5-rc1` / `ca3a36c0`；本切片从同步后的 `origin/main` 建立。
+- 授权：维护者要求按 [0.9.6 计划](BYQ_0_9_6_DATA_CENTER_PLAN.md)开始开发；不包含 push、合并、部署、发布或新数据品类扩权。
+- 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请和新增权限仍为设计，待接受的 ADR 后实施。
+
+## 现有纵向路径
+
+指数日线的现有调用链是 `byq_data_demand_create` 的
+`conversation_index_history` → Backend 的会话和范围准入 → 既有数据需求及共享修复任务
+→ Data Worker 的 Tushare 指数适配器 → 持久日线及交易日历覆盖复查 → 绑定原消息、范围和
+`data_version` 的回执 → 原会话自动续研 → `byq_market_index_daily` 只读复读。
+中证 500 估值使用 `conversation_index_valuation` 和同一只读工具的 `fields` 参数。
+已授权回测继续按策略声明复用持久数据并冻结输入。上述路径及权限以
+[ADR-0120](../architecture/adr/ADR-0120-conversation-index-history-preparation.md)、
+[ADR-0121](../architecture/adr/ADR-0121-conversation-index-valuation-preparation.md) 和
+[数据需求合同](../contracts/data-demand.md)为准。
+
+Backend 已有 `market-data-capabilities.v1` 目录，Product API 已展示。此切片增加
+`byq_market_data_capabilities`，由 Product MCP 在当前 Agent 身份下读取同一 Backend 目录；
+不调用供应商、不建任务、不改变数据申请权限。目录的 `observed_coverage` 只是库中最早和最晚
+日期，`provider_access_checked=false` 和 `coverage_completeness_claimed=false` 仍然有效。
+
+## 通用合同设计
+
+下一切片在 Backend 建立唯一的能力登记，包含稳定 `capability_id`、标的类型和市场、查询方式、
+字段及单位、日期和公告语义、已支持的读工具及有界参数。动态的供应商权限、已入库覆盖、
+可补数、回测可用性分别给出状态、核验时间和来源；不以一个总的“可用”代替四项事实。
+供应商权限未核验时返回 `unknown`，观察到日期边界也不推断连续覆盖。
+
+拟议的通用申请包含 `capability_id`、规范标的列表、所需字段、闭区间或时点、
+`purpose`、幂等键，以及由 Backend 校验的原会话或已授权回测身份。一次组合问题可持有多个
+分别验权的需求；每个需求的必需或可选标记绑定原消息，不能由客户端借此扩大权限。
+Backend 必须先把申请映射到登记的有界契约，再按会话归属、标的、字段、日期、发布窗口、
+供应商权限和用途检查。不存在映射时返回 `unsupported`，不得把未知品类转交给任意供应商入口。
+同一缺口复用现有同步工作，各调用方保留独立回执和权限。读取继续绑定确切范围、字段与
+`data_version`，分页和续研必须重复核对。现有专用 `scope_kind`、在途任务和历史回执保持可读。
+
+结果状态至少区分 `ready`、`preparing`、`not_published`、`forbidden`、`unsupported`、
+`provider_failed`、`partial`；外部结果未知时只对账原幂等键，不提交第二次写入。
+必需需求全部核验后才派发自动续研；可选需求失败须在回答中说明受影响的结论。
+复用现有 Data Worker、任务、覆盖复查和原会话消费者，不增加第二套调度或 Agent runtime。
+
+## 权限门槛与先后顺序
+
+| 范围 | 当前依据 | 本切片 | 后续门槛 |
+| --- | --- | --- | --- |
+| 两只宽基指数日线 | ADR-0120 | 目录发现，只读 | 将原申请映射到通用合同，证明权限和回执等价 |
+| 中证 500 估值 | ADR-0121 | 目录发现，只读 | 同上；字段、五年窗口和版本不放宽 |
+| 普通会话中证 1000、沪深 300 估值 | 尚无本用途授权 | 不启用 | 核验账号覆盖并接受新增权限 ADR |
+| 基金、ETF、申万行业、宏观 | 仅部分适配器或供应商样本 | 不启用 | 分品类核验来源、日期语义、覆盖、用途并接受扩权 ADR |
+| 后台自动续研读取或回测用途扩大 | ADR-0119/0120/0121 仅覆盖现有范围 | 不扩大 | 接受明确的新权限和版本冻结合同 |
+
+第一项实现验收只证明 MCP 目录可发现和原准入未变。自然语言发现→申请→冷补数→续研、
+研究与回测并发、浏览器和真实供应商证据，须在通用申请实现及对应权限接受后逐项执行；
+不得以此只读切片宣称 0.9.6 第一批或整个版本完成。
+
+角色目录仅增加无参数、只读的发现工具，保留现有角色版本；既有执行的准备、读取和取消
+授权不因工具发现变化而撤销。新增申请或读取权限仍须单独定版。
+
+## 本地验证记录
+
+`git diff --check` 和受影响 Python 文件的 `py_compile`：PASS。
+MCP `npm run build`：FAIL（测试环境缺 `node_modules`，`tsc` 不存在；未进入编译）。
+Backend 定向 pytest：FAIL（测试环境缺 `sqlalchemy`，导入 `conftest` 即停止）。
+MCP 定向合同、实际 Python 用例、真实 Product API/浏览器、远端 CI：NOT_RUN。缺依赖属于测试环境限制，
+不作为功能 PASS，也不重复运行同类失败命令。

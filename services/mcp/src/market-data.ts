@@ -135,6 +135,41 @@ export async function fetchByqMarketSessionContext(
   }
 }
 
+export async function fetchByqMarketDataCapabilities(
+  backendUrl: string,
+  fetcher: Fetcher = fetch,
+): Promise<ByqMarketDailyResult> {
+  try {
+    const response = await fetcher(`${backendUrl}/v1/data-center/capabilities`, {
+      method: "GET",
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
+    });
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      return result({ service: "beyondquant-mcp", status: "error",
+        backend: { status: "invalid_response" } }, true);
+    }
+    if (!response.ok) {
+      return result({ service: "beyondquant-mcp", status: "error",
+        backend: { status: "data_capabilities_unavailable", http_status: response.status } }, true);
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)
+        || (payload as Record<string, unknown>).schema_version !== "market-data-capabilities.v1"
+        || !Array.isArray((payload as Record<string, unknown>).datasets)
+        || typeof (payload as Record<string, unknown>).provider_access_checked !== "boolean"
+        || typeof (payload as Record<string, unknown>).coverage_completeness_claimed !== "boolean") {
+      return result({ service: "beyondquant-mcp", status: "error",
+        backend: { status: "invalid_response" } }, true);
+    }
+    return result({ service: "beyondquant-mcp", status: "ok", ...payload }, false);
+  } catch {
+    return result({ service: "beyondquant-mcp", status: "error",
+      backend: { status: "unreachable" } }, true);
+  }
+}
+
 async function fetchPersistedResearch(
   backendUrl: string,
   path: string,

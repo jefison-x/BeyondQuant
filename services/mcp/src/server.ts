@@ -102,6 +102,7 @@ import {
   fetchByqMarketIndexDaily,
   fetchByqMarketFundamentals,
   fetchByqMarketSessionContext,
+  fetchByqMarketDataCapabilities,
   fetchByqMarketValuation,
   type MarketDailyRequest,
   type MarketIndexDailyRequest,
@@ -204,6 +205,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_daily",
   "byq_market_index_daily",
   "byq_market_session_context",
+  "byq_market_data_capabilities",
   "byq_market_valuation",
   "byq_market_fundamentals",
 ]);
@@ -965,6 +967,13 @@ async function byqMarketSessionContext(_args: Record<string, never>, extra: unkn
     : agentContextUnavailable();
 }
 
+async function byqMarketDataCapabilities(_args: Record<string, never>, extra: unknown) {
+  const context = completeAgentContext(extra);
+  return context
+    ? fetchByqMarketDataCapabilities(BACKEND_URL, trustedBackendFetcher(context))
+    : agentContextUnavailable();
+}
+
 async function byqMarketValuation(args: MarketValuationRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   return context ? fetchByqMarketValuation(BACKEND_URL, args, trustedBackendFetcher(context)) : agentContextUnavailable();
@@ -1498,6 +1507,14 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
       inputSchema: {},
     },
     (args) => byqMarketSessionContext(args, trustedContext),
+  );
+  registerTool(
+    "byq_market_data_capabilities",
+    {
+      description: "Discover BYQ's currently registered market-data datasets, fields, units, query modes and observed storage dates before planning a data request. Date bounds do not prove complete coverage or provider permission. This read does not prepare data or call Tushare.",
+      inputSchema: {},
+    },
+    (args) => byqMarketDataCapabilities(args, trustedContext),
   );
   registerTool(
     "byq_data_demand_create",
