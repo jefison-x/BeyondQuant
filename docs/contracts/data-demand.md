@@ -94,7 +94,11 @@ Use the same `fields` with `byq_market_index_daily` for a read-only valuation
 result. Without `fields`, the tool reads index daily bars. The valuation version
 binds the selected fields, dates, calendar and verified values. Subsequent
 pages and automatic continuation require the original version. The server
-computes the latest value and the share of verified observations at or below
-it, with an explicit date and sample count. Approved strategies can declare
+computes the latest value, observation date, exact count at or below that value,
+and percentile over the entire verified window. Ties are included, so a latest
+value at the window maximum has a percentile of 100%. Pagination only changes
+the returned detail rows. The shared summary includes the selected metric
+definitions with a link to the Tushare documentation and uses the same wording
+for direct reads and automatic continuation. Approved strategies can declare
 `data_requirements.index_valuation: {index_symbol, fields}` to reuse the same
 persisted series under the existing backtest approval flow.

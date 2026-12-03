@@ -2077,6 +2077,7 @@ def test_index_continuation_allows_only_its_verified_scope_version_and_pages():
 def test_index_valuation_continuation_binds_the_exact_fields_as_well_as_the_version():
     from app.agent_research import AgentUnauthorized
     from app.domain_call_admission import _require_research_continuation_arguments as check
+    from app.research_data_continuation import ResearchDataContinuationStore
 
     scope = {
         "asset_type": "index", "symbols": ["000905.SH"],
@@ -2090,6 +2091,12 @@ def test_index_valuation_continuation_binds_the_exact_fields_as_well_as_the_vers
         "data_version": version, "fields": ["pe_ttm", "pb"],
     }
     check(scope, tool, arguments, data_version=version)
+    instruction = ResearchDataContinuationStore._instruction(
+        scope, version, continuation_id="rdcontinuation_" + "c" * 32,
+    )
+    assert "原样展示 verified_summary_markdown，包括指标口径、来源、分位与样本计数" in instruction
+    assert "仅在用户需要且有已核验证据时补充解读" in instruction
+    assert "不要根据这次只读工具调用断言整个研究没有访问供应商" in instruction
     for changes in ({"fields": ["pe_ttm"]}, {"fields": ["pb", "pe", "pe_ttm"]}, {"fields": None},
                     {"fields": ["pb", "pb"]}, {"symbols": ["000300.SH"]},
                     {"end_date": "2026-11-23"}, {"data_version": "b" * 64}):

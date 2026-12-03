@@ -16,7 +16,7 @@ import math
 import re
 import uuid
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -51,6 +51,11 @@ _IDEMPOTENCY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _MODES = {"range", "incremental"}
 _TERMINAL = {"completed", "failed"}
+_VALUATION_PRESENTATION = {
+    "pe": ("PE", "PE 为市盈率，按供应商口径以总市值除以最近年报归母普通股股东净利润的合计。"),
+    "pe_ttm": ("PE TTM", "PE TTM 为滚动市盈率，盈利口径覆盖最近四个季度。"),
+    "pb": ("PB", "PB 为市净率，按供应商口径以总市值除以归属于母公司股东的权益合计。"),
+}
 
 
 class IndexIndicatorError(RuntimeError):
@@ -816,27 +821,40 @@ class IndexIndicatorStore(PgStoreMixin):
             latest = sorted_rows[-1]
             latest_values = latest["values"]
             assert isinstance(latest_values, dict)
+            fields = frozen["fields"]
+            session_count = len(sorted_rows)
+            start = date.fromisoformat(frozen["start_date"])
+            end = date.fromisoformat(frozen["end_date"])
+            observed_on = date.fromisoformat(latest["trade_date"])
             table = [
-                "| 指标 | 最新值 | 数据日期 | 区间分位（含当前值） | 有效样本/交易日 |",
+                f"中证 500（{latest['index_symbol']}）的核验区间为 {start} 至 {end}。"
+                f"所查字段覆盖区间内全部 {session_count:,} 个交易日。",
+                "",
+                "| 指标 | 最新值 | 数据日期 | 不高于最新值的样本/有效样本 | 区间分位 |",
                 "| --- | ---: | --- | ---: | ---: |",
             ]
-            label_by_field = {"pe": "PE", "pe_ttm": "PE TTM", "pb": "PB"}
-            for field in frozen["fields"]:
+            for field in fields:
                 samples = [
                     float(item["values"][field]) for item in sorted_rows
                     if item["values"][field] is not None
                 ]
                 current_value = float(latest_values[field])
-                percentile = 100.0 * sum(value <= current_value for value in samples) / len(samples)
+                at_or_below = sum(value <= current_value for value in samples)
+                percentile = 100.0 * at_or_below / len(samples)
                 table.append(
-                    f"| {label_by_field[field]} | {current_value:.4f} | {latest['trade_date']} | "
-                    f"{percentile:.2f}% | {len(samples):,}/{len(sorted_rows):,} |"
+                    f"| {_VALUATION_PRESENTATION[field][0]} | {current_value:.4f} | {observed_on} | "
+                    f"{at_or_below:,}/{len(samples):,} | {percentile:.2f}% |"
                 )
             table.extend([
                 "",
-                f"数据来自 BYQ 数据中心的 {response['source']}，范围内 {len(sorted_rows):,} 个交易日均已核验。",
-                "区间分位按各指标有效样本中小于或等于最新值的比例计算。",
-                f"按每页 {limit} 条读取，共 {math.ceil(len(sorted_rows) / limit):,} 页。",
+                "各指标使用整个核验区间的有效样本计算分位。与最新值相等的样本也计入分子。"
+                "最新值达到区间最高值时，分位为 100%。",
+                "",
+                "".join(_VALUATION_PRESENTATION[field][1] for field in fields),
+                "",
+                "数据来自 BYQ 数据中心保存的 Tushare 指数每日指标，单位为倍。"
+                "本次核验覆盖交易日和字段取值。"
+                "[Tushare 字段说明](https://tushare.pro/document/2?doc_id=128)",
             ])
             page = sorted_rows[offset:offset + limit]
             response.update({

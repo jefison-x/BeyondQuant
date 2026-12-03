@@ -355,8 +355,8 @@ def test_history_assessment_and_query_verify_calendar_values_and_page_version() 
     automation = MarketAutomationStore()
     indicator_store = readiness.index_indicators
     provider = FakeCalendarIndexProvider([
-        row("000905.SH", "20240102", pe=10.0, pe_ttm=9.0, pb=1.0),
-        row("000905.SH", "20240103", pe=12.0, pe_ttm=11.0, pb=1.2),
+        row("000905.SH", "20240102", pe=10.0, pe_ttm=11.0, pb=1.2),
+        row("000905.SH", "20240103", pe=12.0, pe_ttm=9.0, pb=1.2),
     ])
     requirement = build_index_valuation_requirement(
         ["000905.SH"], "20240102", "20240103", ["pe", "pe_ttm", "pb"],
@@ -376,14 +376,23 @@ def test_history_assessment_and_query_verify_calendar_values_and_page_version() 
     first = indicator_store.history_query(requirement, limit=1)
     assert first["state"] == "ready"
     assert first["total"] == 2 and first["has_more"] is True
-    assert first["rows"][0]["values"] == {"pb": 1.0, "pe": 10.0, "pe_ttm": 9.0}
-    assert "| PE | 12.0000 | 20240103 | 100.00% | 2/2 |" in first["verified_summary_markdown"]
-    assert "共 2 页" in first["verified_summary_markdown"]
+    assert first["rows"][0]["values"] == {"pb": 1.2, "pe": 10.0, "pe_ttm": 11.0}
+    summary = first["verified_summary_markdown"]
+    assert "2024-01-02 至 2024-01-03" in summary
+    assert "| PE | 12.0000 | 2024-01-03 | 2/2 | 100.00% |" in summary
+    assert "| PB | 1.2000 | 2024-01-03 | 2/2 | 100.00% |" in summary
+    assert "| PE TTM | 9.0000 | 2024-01-03 | 1/2 | 50.00% |" in summary
+    assert "与最新值相等的样本也计入分子" in summary
+    assert "最新值达到区间最高值时，分位为 100%" in summary
+    assert "最近年报归母普通股股东净利润的合计" in summary
+    assert "盈利口径覆盖最近四个季度" in summary
+    assert "https://tushare.pro/document/2?doc_id=128" in summary
     second = indicator_store.history_query(
-        requirement, offset=1, limit=1, data_version=first["data_version"],
+        requirement, offset=1, limit=2, data_version=first["data_version"],
     )
     assert second["rows"][0]["trade_date"] == "20240103"
     assert second["data_version"] == first["data_version"]
+    assert second["verified_summary_markdown"] == summary
 
     before = indicator_store.persisted_fingerprint("000905.SH")
     assert sync_declared_inputs(requirement, provider=provider, readiness_store=readiness) == {

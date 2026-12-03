@@ -28,7 +28,11 @@ const indexValuationRequest = {
   fields: ["pe_ttm", "pb", "pe"] as Array<"pe" | "pe_ttm" | "pb">,
   offset: 25, limit: 50,
 };
-const indexValuationSummary = "中证500估值数据已核验";
+const indexValuationSummary = [
+  "| PE | 12.0000 | 2026-11-24 | 2/2 | 100.00% |",
+  "与最新值相同的样本计入分子。",
+  "[Tushare 字段说明](https://tushare.pro/document/2?doc_id=128)",
+].join("\n");
 const indexValuation = await fetchByqMarketIndexDaily("http://backend:8000", indexValuationRequest, async (url, init) => {
   assert.equal(url, "http://backend:8000/v1/data/research/index-daily");
   assert.deepEqual(JSON.parse(String(init?.body)), indexValuationRequest,

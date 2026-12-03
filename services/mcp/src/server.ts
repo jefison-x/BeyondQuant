@@ -1592,7 +1592,14 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_index_daily",
     {
-      description: "Read persisted BYQ-verified daily history for CSI 300 (000300.SH) or CSI 500 (000905.SH) over an inclusive range of up to ten years. For CSI 500 historical valuation, supply fields from pe, pe_ttm and pb within the rolling five-year limit. If an active personal research conversation needs valuation data and the result reports missing coverage, request conversation_index_valuation with the same range and fields. When ready, present verified_summary_markdown unchanged. Keep the same symbols, dates, fields and data_version when paging or resuming.",
+      description: [
+        "Read persisted BYQ-verified daily history for CSI 300 (000300.SH) or CSI 500 (000905.SH) over an inclusive range of up to ten years.",
+        "For CSI 500 historical valuation, supply fields from pe, pe_ttm and pb within the rolling five-year limit.",
+        "If an active personal research conversation needs valuation data and the result reports missing coverage, request conversation_index_valuation with the same range and fields.",
+        "When ready, present verified_summary_markdown unchanged. For valuations it includes documented field definitions, exact percentile counts and the source.",
+        "Add only requested, evidence-based valuation interpretation. Do not invent an index calculation formula or infer future returns or provider activity from this cached read.",
+        "Keep the same symbols, dates, fields and data_version when paging or resuming.",
+      ].join(" "),
       inputSchema: z.object({
         ...indexHistoryScope,
         fields: indexValuationFields.optional(),
