@@ -1855,7 +1855,7 @@ class ReleasePipelineTests(unittest.TestCase):
                 docker.assert_not_called()
 
     def test_explicit_release_tag_accepts_stable_beta_and_rc_only(self):
-        for tag in ('v0.9.0', 'v0.9.0-beta', 'v0.9.0-beta.1', 'v1.0.0-rc.1'):
+        for tag in ('v0.9.0', 'v0.9.0-beta', 'v0.9.0-beta.1', 'v1.0.0-rc.1', '0.9.5-rc1'):
             self.assertIsNotNone(manifest.VERSION_TAG.fullmatch(tag), tag)
         for tag in ('v0.9', 'v0.9.0-beta-x', 'v0.9.0-preview', 'latest', '0.9.0-beta', 'v0.9.0+build'):
             self.assertIsNone(manifest.VERSION_TAG.fullmatch(tag), tag)
