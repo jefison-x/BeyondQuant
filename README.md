@@ -4,12 +4,6 @@ BeyondQuant（BYQ）是面向个人非商业使用的 AI 量化研究平台。�
 跟踪关注的股票和指数，或用有版本记录的策略与数据验证投资想法。研究对话、策略、回测结果和模拟交易
 记录保存在个人工作区，便于复查数据来源和重现研究过程。
 
-<!-- byq:clean-break-current-phase=17 -->
-
-当前架构采用 [BYQ 0.10 Clean Break](docs/clean-break/adr/README.md) 基线，Phase 17 已完成
-[限定范围的技术验收](docs/clean-break/phase17-final-acceptance-20261102.md)。开发阶段和历史进度见
-[项目状态](docs/roadmap/STATUS.md)，发布及候选版本见 [GitHub Releases](https://github.com/jefison-x/BeyondQuant/releases)。
-
 > **个人非商业研究源码公开项目，不是 OSI 开源项目。**
 > 仅允许自然人为本人进行非商业学习、研究和模拟测试；**禁止机构使用、商业使用和任何
 > 实盘交易，包括个人自有资金实盘及将软件输出用于真实交易。**
@@ -19,6 +13,14 @@ BeyondQuant（BYQ）是面向个人非商业使用的 AI 量化研究平台。�
 > 维护者保留对其有权授权部分另行商业/机构授权的权利。贡献者保留版权，但代码合入须有
 > [贡献授权](CONTRIBUTOR_LICENSE_AGREEMENT.md)；[第三方许可](THIRD_PARTY_NOTICES.md)不被覆盖。
 > 授权联系入口：[jefison-x](https://github.com/jefison-x)。
+
+<!-- byq:clean-break-current-phase=17 -->
+<!-- 历史阶段标记供项目一致性检查使用。 -->
+<!-- byq:current-completed-phase=97 -->
+
+当前架构采用 [BYQ 0.10 Clean Break](docs/clean-break/adr/README.md) 基线。当前已完成 Phase 17 的
+[限定范围技术验收](docs/clean-break/phase17-final-acceptance-20261102.md)。开发阶段和历史进度见
+[项目状态](docs/roadmap/STATUS.md)，发布及候选版本见 [GitHub Releases](https://github.com/jefison-x/BeyondQuant/releases)。
 
 ## 产品架构与研究流程
 
