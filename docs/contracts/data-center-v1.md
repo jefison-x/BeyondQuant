@@ -37,6 +37,20 @@ Test 接受一个 canonical A-share symbol 和一个 `YYYYMMDD` trade date，通
 
 Coverage 审计已持久化 observations：total rows/symbols/date bounds、provider/asset groups、per-symbol bounds、non-Tushare source issues 和 OHLC relationship issues。它设置 `completeness_claimed=false`；没有完整 trading-calendar/lifecycle proof 时，不把 date span 表述为完整历史覆盖。
 
+## Market data capabilities
+
+`GET /api/product/data-center/capabilities` returns `market-data-capabilities.v1`
+for authenticated callers. It lists the enabled research datasets, their
+query modes, fields, units and approved strategy uses. Observed coverage is the
+first and last persisted trade date or announcement date. Index observations
+are listed separately for the supported symbols. An empty window list
+means that the data centre has no observed dates for that dataset.
+
+Date bounds do not establish uninterrupted coverage, field availability or
+current provider entitlement. The response sets `coverage_completeness_claimed`
+and `provider_access_checked` to false. The catalogue uses a read-only database
+snapshot. It creates no jobs and performs no provider calls.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

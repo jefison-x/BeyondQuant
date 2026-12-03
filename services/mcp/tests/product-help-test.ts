@@ -17,6 +17,11 @@ const catalog = {
       audience: "ADMIN" as const, purpose: "同步行情", prerequisites: ["管理员"],
       support: ["EXPLAIN", "NAVIGATE"], limitations: [], keywords: ["数据同步"],
     },
+    {
+      capability_id: "strategy-management", name: "策略管理", route_id: "/strategy",
+      audience: "USER" as const, purpose: "管理策略并执行经批准的回测", prerequisites: ["已批准策略"],
+      support: ["EXPLAIN", "NAVIGATE"], limitations: [], keywords: ["中证500估值", "PE估值策略"],
+    },
   ],
 };
 
@@ -24,6 +29,10 @@ const user = JSON.parse(queryProductHelp({ query: "机器学习怎么用" }, cat
 assert.equal(user.matches.length, 1);
 assert.equal(user.matches[0].route_id, "/model-research");
 assert.equal("agent_tools" in user.matches[0], false);
+
+const valuationStrategy = JSON.parse(queryProductHelp({ query: "中证500估值策略怎么设置" }, catalog).content[0].text);
+assert.equal(valuationStrategy.matches[0].capability_id, "strategy-management");
+assert.equal(valuationStrategy.matches[0].route_id, "/strategy");
 
 const hiddenAdmin = JSON.parse(queryProductHelp({ query: "数据同步" }, catalog).content[0].text);
 assert.deepEqual(hiddenAdmin.matches, []);

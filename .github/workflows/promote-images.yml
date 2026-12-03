@@ -7,7 +7,7 @@ on:
         type: string
         required: true
       tag:
-        description: Explicit authorized version (vX.Y.Z or vX.Y.Z-rc.N)
+        description: Explicit authorized version (e.g. vX.Y.Z, vX.Y.Z-rc.N or X.Y.Z-rcN)
         type: string
         required: true
 concurrency:

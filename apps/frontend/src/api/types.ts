@@ -777,6 +777,29 @@ export interface PluginDetail {
   projection_status: "ready" | "partial";
 }
 
+export interface MarketDataCapabilities {
+  schema_version: "market-data-capabilities.v1";
+  provider: "tushare";
+  provider_access_checked: false;
+  coverage_completeness_claimed: false;
+  datasets: Array<{
+    id: string;
+    label: string;
+    endpoint: string;
+    market: string;
+    modes: Array<"trade_date" | "series" | "as_of">;
+    symbols?: string[];
+    fields: string[];
+    units: Record<string, string>;
+    read_tool: string;
+    backtest_use: "bars" | "declared_fields" | "benchmark";
+    observed_coverage: {
+      date_field: "trade_date" | "announcement_date";
+      windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
+    };
+  }>;
+}
+
 export interface DataCenterStatus {
   schema_version: "data-center.v3";
   migration: string;

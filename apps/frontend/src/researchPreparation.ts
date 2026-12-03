@@ -24,6 +24,14 @@ export const FINANCIAL_FIELDS = [
 export type ResearchDataRequirements = {
   daily_basic?: string[];
   fundamentals?: string[];
+  index_valuation?: string[];
+};
+
+export const INDEX_VALUATION_FIELDS = ["pe", "pe_ttm", "pb"] as const;
+export const INDEX_VALUATION_FIELD_LABELS: Record<typeof INDEX_VALUATION_FIELDS[number], string> = {
+  pe: "市盈率",
+  pe_ttm: "市盈率 TTM",
+  pb: "市净率",
 };
 
 export interface ResearchPreparationScope {
@@ -55,11 +63,19 @@ export function normalizeResearchPreparationScope(value: unknown, { allowIndexHi
   const rawRequirements = item.data_requirements ?? {};
   if (typeof rawRequirements !== "object" || rawRequirements === null || Array.isArray(rawRequirements)) return null;
   const requirements = rawRequirements as Record<string, unknown>;
-  if (indexHistory && Object.keys(requirements).length) return null;
-  if (Object.keys(requirements).some((key) => !["daily_basic", "fundamentals"].includes(key))) return null;
+  const indexValuation = indexHistory && Object.hasOwn(requirements, "index_valuation");
+  if (indexValuation && (symbols.length !== 1 || symbols[0] !== "000905.SH")) return null;
+  if (indexHistory && (indexValuation
+    ? Object.keys(requirements).some((key) => key !== "index_valuation")
+    : Object.keys(requirements).length > 0)) return null;
+  if (Object.keys(requirements).some((key) => !["daily_basic", "fundamentals", ...(indexHistory ? ["index_valuation"] : [])].includes(key))) return null;
   const dailyBasic = normalizeFieldList(requirements.daily_basic, VALUATION_FIELDS.map((field) => field.value));
   const fundamentals = normalizeFieldList(requirements.fundamentals, FINANCIAL_FIELDS.map((field) => field.value));
-  if (dailyBasic === null || fundamentals === null) return null;
+  const indexValuationFields = normalizeFieldList(requirements.index_valuation, INDEX_VALUATION_FIELDS);
+  if (dailyBasic === null || fundamentals === null || indexValuationFields === null
+      || indexValuation && (indexValuationFields.length < 1
+        || !Array.isArray(requirements.index_valuation)
+        || requirements.index_valuation.length !== indexValuationFields.length)) return null;
   return {
     ...(indexHistory ? { asset_type: "index" as const } : {}),
     symbols,
@@ -69,6 +85,7 @@ export function normalizeResearchPreparationScope(value: unknown, { allowIndexHi
     data_requirements: {
       ...(dailyBasic.length ? { daily_basic: dailyBasic } : {}),
       ...(fundamentals.length ? { fundamentals } : {}),
+      ...(indexValuation && indexValuationFields.length ? { index_valuation: indexValuationFields } : {}),
     },
   };
 }

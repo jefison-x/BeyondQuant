@@ -1,0 +1,102 @@
+"""Read-only catalogue of supported market-data queries and observed storage."""
+
+from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
+from .db import execute, fetch_one
+from .index_history import SUPPORTED_INDEX_HISTORY_SYMBOLS
+from .index_valuation import INDEX_VALUATION_FIELDS, INDEX_VALUATION_SYMBOL
+
+
+_DATASETS = (
+    {
+        "id": "stock_daily", "label": "A 股日线", "endpoint": "daily",
+        "market": "沪深 A 股", "modes": ["trade_date", "series"],
+        "fields": ["open", "high", "low", "close", "volume", "amount"],
+        "units": {"price": "cny", "volume": "lots", "amount": "thousand_cny"},
+        "read_tool": "byq_market_daily", "backtest_use": "bars",
+    },
+    {
+        "id": "stock_valuation", "label": "A 股单日估值", "endpoint": "daily_basic",
+        "market": "沪深 A 股", "modes": ["trade_date"],
+        "fields": list(DAILY_BASIC_FIELDS[2:]),
+        "units": {
+            **dict.fromkeys(("turnover_rate", "turnover_rate_f", "dv_ratio", "dv_ttm"), "percent"),
+            **dict.fromkeys(("volume_ratio", "pe", "pe_ttm", "pb", "ps", "ps_ttm"), "ratio"),
+            **dict.fromkeys(("total_share", "float_share", "free_share"), "ten_thousand_shares"),
+            **dict.fromkeys(("total_mv", "circ_mv"), "ten_thousand_cny"),
+        },
+        "read_tool": "byq_market_valuation", "backtest_use": "declared_fields",
+    },
+    {
+        "id": "stock_fundamentals", "label": "A 股时点财务", "endpoint": "fina_indicator",
+        "market": "沪深 A 股", "modes": ["as_of"],
+        "fields": list(FINANCIAL_INDICATOR_FIELDS[3:-1]),
+        "units": {
+            **dict.fromkeys(FINANCIAL_INDICATOR_FIELDS[3:-1], "percent"),
+            "eps": "cny_per_share",
+        },
+        "read_tool": "byq_market_fundamentals", "backtest_use": "declared_fields",
+    },
+    {
+        "id": "index_daily", "label": "宽基指数日线", "endpoint": "index_daily",
+        "market": "沪深 300、中证 500", "modes": ["series"],
+        "symbols": sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS),
+        "fields": ["open", "high", "low", "close", "pre_close", "volume", "amount"],
+        "units": {"price": "index_point", "volume": "lots", "amount": "thousand_cny"},
+        "read_tool": "byq_market_index_daily", "backtest_use": "benchmark",
+    },
+    {
+        "id": "index_valuation", "label": "指数历史估值", "endpoint": "index_dailybasic",
+        "market": "中证 500", "modes": ["series"], "symbols": [INDEX_VALUATION_SYMBOL],
+        "fields": sorted(INDEX_VALUATION_FIELDS), "units": dict.fromkeys(sorted(INDEX_VALUATION_FIELDS), "ratio"),
+        "read_tool": "byq_market_index_daily", "backtest_use": "declared_fields",
+    },
+)
+
+
+def market_data_capabilities(connection) -> dict[str, object]:
+    """Date bounds are observations. Exact scope and provider access require their own checks."""
+    execute(connection, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    bounds = {
+        "stock_daily": ("trade_date", fetch_one(connection, """
+            SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
+            FROM market_daily_bars WHERE data_source='tushare'
+                AND asset_type='stock' AND adjust='none'
+        """)),
+        "stock_valuation": ("trade_date", fetch_one(connection, """
+            SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
+            FROM market_daily_basic_completeness
+        """)),
+        "stock_fundamentals": ("announcement_date", fetch_one(connection, """
+            SELECT min(announcement_date) AS start_date, max(announcement_date) AS end_date
+            FROM market_financial_indicators WHERE data_source='tushare'
+        """)),
+        "index_valuation": ("trade_date", fetch_one(connection, """
+            SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
+            FROM market_index_daily_basic WHERE index_symbol=:symbol AND data_source='tushare'
+        """, {"symbol": INDEX_VALUATION_SYMBOL})),
+    }
+    index_windows = []
+    for symbol in sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS):
+        result = fetch_one(connection, """
+            SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
+            FROM market_index_daily WHERE index_symbol=:symbol AND data_source='tushare'
+        """, {"symbol": symbol})
+        if result and result["start_date"] is not None:
+            index_windows.append({"symbol": symbol, **result})
+    observations = {
+        dataset: {
+            "date_field": date_field,
+            "windows": [result] if result and result["start_date"] is not None else [],
+        } for dataset, (date_field, result) in bounds.items()
+    }
+    observations["index_daily"] = {"date_field": "trade_date", "windows": index_windows}
+    return {
+        "schema_version": "market-data-capabilities.v1",
+        "provider": "tushare",
+        "provider_access_checked": False,
+        "coverage_completeness_claimed": False,
+        "datasets": [
+            {**dataset, "observed_coverage": observations[dataset["id"]]}
+            for dataset in _DATASETS
+        ],
+    }

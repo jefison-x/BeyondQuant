@@ -107,6 +107,28 @@ const wrongIndexScope = await fetchByqDataDemandCreate("http://backend", indexRe
   Response.json({ preparation: { request_id: null, status: "ready", scope: { ...indexScope, asset_type: "stock" } } }));
 assert.equal(JSON.parse(wrongIndexScope.content[0].text).status, "outcome_unknown");
 
+const indexValuationRequest = {
+  purpose: "research", scope_kind: "conversation_index_valuation", symbols: ["000905.SH"],
+  start_date: "2021-11-29", end_date: "2026-11-24", fields: ["pe_ttm", "pb", "pe"],
+  idempotency_key: "conversation-index-valuation-1",
+};
+const indexValuationScope = {
+  asset_type: "index", symbols: indexValuationRequest.symbols, start_date: "20211129", end_date: "20261124",
+  use_case: "research", data_requirements: { index_valuation: ["pb", "pe", "pe_ttm"] },
+};
+const indexValuationReady = await fetchByqDataDemandCreate("http://backend", indexValuationRequest, async (url, init) => {
+  assert.equal(url, "http://backend/v1/agent/data-demands");
+  assert.deepEqual(JSON.parse(String(init?.body)), indexValuationRequest,
+    "the MCP forwards selected valuation fields in caller order for Backend canonicalization");
+  return Response.json({ preparation: { request_id: null, status: "ready", scope: indexValuationScope } });
+});
+assert.equal(JSON.parse(indexValuationReady.content[0].text).preparation.status, "ready");
+const wrongIndexValuationScope = await fetchByqDataDemandCreate("http://backend", indexValuationRequest, async () =>
+  Response.json({ preparation: { request_id: null, status: "ready", scope: {
+    ...indexValuationScope, data_requirements: { index_valuation: ["pb", "pe"] },
+  } } }));
+assert.equal(JSON.parse(wrongIndexValuationScope.content[0].text).status, "outcome_unknown");
+
 const mismatchedNoJobScope = await fetchByqDataDemandCreate("http://backend", conversationResearchRequest,
   async () => Response.json({ preparation: {
     request_id: null, status: "ready", scope: { ...readyScope, symbols: ["000002.SZ"] },

@@ -1,4 +1,4 @@
-import type { DataCenterStatus, DataReadinessResult, DataSyncJob, MarketSyncAutomationConfig, SecurityCataloguePage, SecurityMasterSyncJob } from "./types";
+import type { DataCenterStatus, DataReadinessResult, DataSyncJob, MarketDataCapabilities, MarketSyncAutomationConfig, SecurityCataloguePage, SecurityMasterSyncJob } from "./types";
 import type { ResearchPreparationScope } from "@/researchPreparation";
 
 const ROOT = "/api/product/data-center";
@@ -28,6 +28,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export function getDataCenterStatus(view: "summary" | "full" = "summary"): Promise<DataCenterStatus> {
   return request(`/status?view=${view}`);
+}
+
+export function getMarketDataCapabilities(): Promise<MarketDataCapabilities> {
+  return request("/capabilities");
 }
 
 export function queryDataReadiness(payload: {

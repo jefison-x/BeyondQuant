@@ -23,6 +23,27 @@ const indexHistoryPayload = JSON.parse(indexHistory.content[0].text);
 assert.equal(indexHistoryPayload.data_version, indexScope.data_version);
 assert.equal(indexHistoryPayload.verified_summary_markdown, verifiedSummaryMarkdown);
 
+const indexValuationRequest = {
+  symbols: ["000905.SH"], start_date: "2021-11-29", end_date: "2026-11-24",
+  fields: ["pe_ttm", "pb", "pe"] as Array<"pe" | "pe_ttm" | "pb">,
+  offset: 25, limit: 50,
+};
+const indexValuationSummary = [
+  "| PE | 12.0000 | 2026-11-24 | 2/2 | 100.00% |",
+  "与最新值相同的样本计入分子。",
+  "[Tushare 字段说明](https://tushare.pro/document/2?doc_id=128)",
+].join("\n");
+const indexValuation = await fetchByqMarketIndexDaily("http://backend:8000", indexValuationRequest, async (url, init) => {
+  assert.equal(url, "http://backend:8000/v1/data/research/index-daily");
+  assert.deepEqual(JSON.parse(String(init?.body)), indexValuationRequest,
+    "the MCP forwards the selected valuation fields and existing paging arguments unchanged");
+  return Response.json({ state: "ready", rows: [{ trade_date: "20211129", pe: 11, pe_ttm: 12, pb: 1 }],
+    data_version: "b".repeat(64), verified_summary_markdown: indexValuationSummary });
+});
+assert.equal(indexValuation.isError, false);
+assert.equal(JSON.parse(indexValuation.content[0].text).verified_summary_markdown, indexValuationSummary);
+assert.equal(JSON.parse(indexValuation.content[0].text).data_version, "b".repeat(64));
+
 const sessionContext = await fetchByqMarketSessionContext(
   "http://backend:8000",
   async (url, init) => {

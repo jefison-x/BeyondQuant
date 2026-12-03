@@ -218,6 +218,8 @@ const indexHistoryScope = {
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 };
+const indexValuationFields = z.array(z.enum(["pe", "pe_ttm", "pb"]))
+  .min(1).max(3).refine((fields) => new Set(fields).size === fields.length);
 const ACP_JUDGMENT_SUBSET = process.env.BYQ_MCP_ACP_JUDGMENT_SUBSET === "1";
 const ACP_JUDGMENT_ADMISSION_ENABLED = process.env.BYQ_MCP_ACP_JUDGMENT_ADMISSION_ENABLED === "1";
 const PORT = ACP_JUDGMENT_SUBSET
@@ -541,7 +543,7 @@ async function byqAgentContext(_args: Record<string, never>, extra: unknown) {
 async function byqDataDemandCreate(args: DataDemandRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
-  const needsProof = args.scope_kind === "conversation_index_history" ||
+  const needsProof = args.scope_kind === "conversation_index_history" || args.scope_kind === "conversation_index_valuation" ||
     (args.scope_kind === "conversation_research" && context[privateAuth]?.kind === "acp-agent");
   const fetcher = needsProof
     ? acpBackendProofFetcher(context)
@@ -1500,7 +1502,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Ask BYQ Data Center to prepare a frozen scope. In an active personal conversation use conversation_research for stock gaps (20 stocks, 180 calendar days and 5 missing full sessions) or conversation_index_history for 000300.SH and 000905.SH index daily bars and calendar (up to ten calendar years). Backend checks ownership. The Data Worker accesses the provider.",
+      description: "Ask BYQ Data Center to prepare a frozen scope. In an active personal conversation use conversation_research for stock gaps (20 stocks, 180 calendar days and 5 missing full sessions), conversation_index_history for 000300.SH and 000905.SH daily bars and calendar (up to ten calendar years), or conversation_index_valuation for 000905.SH PE, PE TTM and PB (within the rolling five-year limit). Backend checks ownership and scope. The Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1533,6 +1535,15 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
           purpose: z.literal("research"),
           scope_kind: z.literal("conversation_index_history"),
           ...indexHistoryScope,
+          idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          purpose: z.literal("research"),
+          scope_kind: z.literal("conversation_index_valuation"),
+          symbols: z.tuple([z.literal("000905.SH")]),
+          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          fields: indexValuationFields,
           idempotency_key: dataDemandIdempotencyKey,
         }).strict(),
         z.object({ purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1581,13 +1592,22 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_index_daily",
     {
-      description: "Read persisted BYQ-verified daily index history for CSI 300 (000300.SH) or CSI 500 (000905.SH) over an inclusive range of up to ten years. When ready, present verified_summary_markdown unchanged for the range, closes, return, count and source. close_to_close_return_pct is a percentage. lowest_intraday_price and highest_intraday_price are intraday extremes. lowest_close and highest_close are close extremes. Only add metrics the user needs, and use dated bars for path or drawdown claims. Use the exact same symbols, dates and data_version for subsequent pages or when instructed by automatic research continuation.",
+      description: [
+        "Read persisted BYQ-verified daily history for CSI 300 (000300.SH) or CSI 500 (000905.SH) over an inclusive range of up to ten years.",
+        "For CSI 500 historical valuation, supply fields from pe, pe_ttm and pb within the rolling five-year limit.",
+        "If an active personal research conversation needs valuation data and the result reports missing coverage, request conversation_index_valuation with the same range and fields.",
+        "When ready, present verified_summary_markdown unchanged. For valuations it includes documented field definitions, exact percentile counts and the source.",
+        "Add only requested, evidence-based valuation interpretation. Do not invent an index calculation formula or infer future returns or provider activity from this cached read.",
+        "Keep the same symbols, dates, fields and data_version when paging or resuming.",
+      ].join(" "),
       inputSchema: z.object({
         ...indexHistoryScope,
+        fields: indexValuationFields.optional(),
         data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
         offset: z.number().int().nonnegative().optional(),
         limit: z.number().int().min(1).max(200).optional(),
-      }).strict(),
+      }).strict().refine((args) => args.fields === undefined
+        || args.symbols.length === 1 && args.symbols[0] === "000905.SH"),
     },
     (args, extra) => byqMarketIndexDaily(args, extra),
   );

@@ -649,6 +649,33 @@ try {
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexPreparation].body?.mcp_request_id);
 
+  const indexValuationPreparation = {
+    purpose: "research", scope_kind: "conversation_index_valuation", symbols: ["000905.SH"],
+    start_date: "2021-11-29", end_date: "2026-11-24", fields: ["pe_ttm", "pb", "pe"],
+  };
+  const beforeIndexValuationPreparation = requests.length;
+  const indexValuationKey = "index-valuation:000905.SH:2021-11-29:2026-11-24";
+  for (const invalid of [
+    { ...indexValuationPreparation, symbols: ["000300.SH"] },
+    { ...indexValuationPreparation, fields: ["pe", "pe"] },
+    { ...indexValuationPreparation, fields: ["close"] },
+  ]) {
+    const rejected = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+      ...invalid, idempotency_key: indexValuationKey,
+    } });
+    assert.equal(rejected.isError, true);
+    assert.equal(requests.length, beforeIndexValuationPreparation,
+      "invalid index valuation scopes must not open a durable ingress");
+  }
+  const indexValuationCreated = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    ...indexValuationPreparation, idempotency_key: indexValuationKey,
+  } });
+  assert.equal(indexValuationCreated.isError, false);
+  assert.deepEqual(requests.slice(beforeIndexValuationPreparation).map(request => request.path), [
+    "/internal/acp/tool-ingress-observe", "/v1/agent/data-demands", "/internal/acp/tool-ingress-settle",
+  ]);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
   const beforeIndexRead = requests.length;
   const indexRead = await acp.value.callTool({ name: "byq_market_index_daily", arguments: {
     symbols: ["000300.SH"], start_date: "2016-11-25", end_date: "2026-11-24", data_version: "f".repeat(64),
@@ -659,6 +686,20 @@ try {
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexRead].body?.mcp_request_id);
+  assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
+
+  const beforeIndexValuationRead = requests.length;
+  const indexValuationRead = await acp.value.callTool({ name: "byq_market_index_daily", arguments: {
+    symbols: ["000905.SH"], start_date: "2021-11-29", end_date: "2026-11-24",
+    fields: ["pe_ttm", "pb", "pe"], data_version: "f".repeat(64), offset: 100, limit: 50,
+  } });
+  assert.equal(indexValuationRead.isError, false);
+  assert.deepEqual(requests.slice(beforeIndexValuationRead).map(request => request.path), [
+    "/internal/acp/tool-ingress-observe", "/v1/data/research/index-daily", "/internal/acp/tool-ingress-settle",
+  ]);
+  assert.deepEqual(requests[beforeIndexValuationRead + 1]?.body?.fields, ["pe_ttm", "pb", "pe"]);
+  assert.equal(requests[beforeIndexValuationRead + 1]?.body?.offset, 100);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
 
   const backtestArgs = {

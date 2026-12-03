@@ -44,6 +44,23 @@ const validStrategy = {
 assert.equal(strategyValidationInputSchema.safeParse({ ...request, strategy: validStrategy }).success, true);
 assert.equal(strategyValidationInputSchema.safeParse({
   ...request,
+  strategy: {
+    ...validStrategy,
+    data_requirements: { index_valuation: { index_symbol: "000905.SH", fields: ["pe", "pe_ttm", "pb"] } },
+  },
+}).success, true);
+for (const index_valuation of [
+  { index_symbol: "000300.SH", fields: ["pe"] },
+  { index_symbol: "000905.SH", fields: ["total_mv"] },
+  { index_symbol: "000905.SH", fields: [] },
+]) {
+  assert.equal(strategyValidationInputSchema.safeParse({
+    ...request,
+    strategy: { ...validStrategy, data_requirements: { index_valuation } },
+  }).success, false);
+}
+assert.equal(strategyValidationInputSchema.safeParse({
+  ...request,
   strategy: { ...validStrategy, data_requirements: { daily_basic: ["not_a_byq_field"] } },
 }).success, false);
 assert.equal(strategyValidationInputSchema.safeParse({

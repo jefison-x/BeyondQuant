@@ -516,7 +516,9 @@ def test_backtest_delete_survives_result_gc_failure(monkeypatch, tmp_path) -> No
     jobs.close()
 
 
-def _create_strategy_chain(client: TestClient, *, key: str, owner: str = "product-user") -> dict[str, object]:
+def _create_strategy_chain(
+    client: TestClient, *, key: str, owner: str = "product-user", strategy: dict[str, object] | None = None,
+) -> dict[str, object]:
     task = client.post(
         "/v1/research/tasks",
         json={
@@ -528,7 +530,8 @@ def _create_strategy_chain(client: TestClient, *, key: str, owner: str = "produc
     draft = client.post(
         "/v1/research/strategies/validate",
         json={
-            "task_id": task["task_id"], "strategy": _strategy(), "trace_id": f"byq-trace-{key}",
+            "task_id": task["task_id"], "strategy": strategy if strategy is not None else _strategy(),
+            "trace_id": f"byq-trace-{key}",
             "idempotency_key": f"draft-{key}",
         },
     ).json()
@@ -749,6 +752,34 @@ def test_signal_snapshot_create_and_backtest_submit(monkeypatch, tmp_path) -> No
     assert result["trade_count"] == 1
     assert result["total_return"] == 0.0
     assert result["equity_curve"][-1]["trade_date"] == "2026-01-06"
+    store.close()
+    jobs.close()
+
+
+def test_index_valuation_backtest_rejects_imported_signals(monkeypatch, tmp_path) -> None:
+    store, jobs, _, client = _fresh_harness(monkeypatch, tmp_path)
+    strategy = {
+        **_strategy(),
+        "data_requirements": {"index_valuation": {"index_symbol": "000905.SH", "fields": ["pe_ttm"]}},
+    }
+    key = "valuation-imported-signals"
+    chain = _create_strategy_chain(client, key=key, strategy=strategy)
+    request = {
+        "task_id": chain["task"]["task_id"],
+        "strategy_version_artifact_id": chain["version"]["artifact"]["artifact_id"],
+        "trace_id": f"byq-trace-{key}",
+    }
+    snapshot = client.post("/v1/research/signal-snapshots", json={
+        **request, "idempotency_key": f"signal-{key}", **_snapshot_input(),
+    })
+    assert snapshot.status_code == 201, snapshot.text
+    rejected = client.post("/v1/research/backtests", json={
+        **request, "idempotency_key": f"backtest-{key}",
+        "approval_artifact_id": chain["approval"]["artifact"]["artifact_id"],
+        "signal_snapshot_artifact_id": snapshot.json()["artifact"]["artifact_id"],
+    })
+    assert rejected.status_code == 422, rejected.text
+    assert "指数估值凭证" in rejected.json()["detail"]
     store.close()
     jobs.close()
 

@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 from .domain_call_admission import DomainValidationRejected, _canonical_acp_arguments
 from .research_data_continuation import ResearchDataContinuationStore
 from .index_history import build_index_history_requirement
+from .index_indicators import IndexIndicatorPersistenceError
+from .index_valuation import build_index_valuation_requirement
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
 
@@ -36,6 +38,7 @@ from .data_sync import (
     DataSyncPersistenceError,
     DataSyncStore,
 )
+from .data_capabilities import market_data_capabilities
 from .data_demand import (
     DataDemandConflict,
     DataDemandNotFound,
@@ -1579,6 +1582,7 @@ def _market_research_read(call: Callable[[], dict[str, object]]) -> dict[str, ob
         MarketReadinessPersistenceError,
         MarketDataPersistenceError,
         SecurityMasterPersistenceError,
+        IndexIndicatorPersistenceError,
     ) as error:
         raise HTTPException(status_code=503, detail="market research data is unavailable") from error
 
@@ -1629,17 +1633,33 @@ def research_index_daily(payload: dict[str, Any], request: Request) -> dict[str,
     observation = request.headers.get("x-byq-acp-observation-id", "")
     if re.fullmatch(r"[0-9a-f]{32}", observation) is None:
         raise HTTPException(status_code=403, detail="exact index history tool observation required")
-    _closed_market_research_payload(payload, {"symbols", "start_date", "end_date", "offset", "limit", "data_version"})
+    _closed_market_research_payload(payload, {"symbols", "start_date", "end_date", "offset", "limit", "data_version", "fields"})
 
-    def operation():
+    def read(sealed: bool):
+        if "fields" in payload:
+            requirement = build_index_valuation_requirement(
+                payload.get("symbols"), payload.get("start_date"), payload.get("end_date"), payload["fields"],
+            )
+            if not sealed:
+                local = datetime.now(ZoneInfo("Asia/Shanghai"))
+                _require_recent_index_valuation(requirement, local)
+                if _index_publication_pending(str(requirement["end_date"]), local, allow_closed_session=True):
+                    return {"state": "not_published", "data_version": None, "rows": [], "total": 0, "has_more": False}
+            return market_readiness_store.index_indicators.history_query(
+                requirement, offset=payload.get("offset", 0), limit=payload.get("limit", 20),
+                data_version=payload.get("data_version"),
+            )
         requirement = build_index_history_requirement(
             payload.get("symbols"), payload.get("start_date"), payload.get("end_date"),
         )
+        return market_readiness_store.index_history_query(
+            requirement, offset=payload.get("offset", 0), limit=payload.get("limit", 20),
+            data_version=payload.get("data_version"),
+        )
+
+    def operation():
         return research_data_continuation_store.read_index_history(scope, observation, payload,
-            lambda: _market_research_read(lambda: market_readiness_store.index_history_query(
-                requirement, offset=payload.get("offset", 0), limit=payload.get("limit", 20),
-                data_version=payload.get("data_version"),
-            )))
+            lambda sealed: _market_research_read(lambda: read(sealed)))
 
     try:
         return _data_demand_call(operation)
@@ -1783,6 +1803,17 @@ def _source_credentials(actor: str, role: str) -> list[dict[str, object]]:
         for item in credential_store.list_credentials(actor, actor_role=role)
         if item.get("purpose") == "tushare_token" and item.get("provider") == "tushare"
     ]
+
+
+@app.get("/v1/data-center/capabilities")
+def data_center_capabilities(request: Request) -> dict[str, object]:
+    if not request.headers.get("x-byq-actor-principal", "").strip():
+        raise HTTPException(status_code=401, detail="actor principal is required")
+    try:
+        with market_readiness_store._transaction() as connection:
+            return market_data_capabilities(connection)
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="market data capabilities are unavailable") from error
 
 
 @app.get("/v1/data-center/status")
@@ -2137,10 +2168,13 @@ def _data_demand_response(demand: dict[str, object]) -> dict[str, object]:
 def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[str, object]:
     context = _required_agent_context(request, include_workspace=True)
     scope_kind = payload.get("scope_kind")
-    if scope_kind in ("conversation_research", "conversation_index_history"):
-        index_history = scope_kind == "conversation_index_history"
+    if scope_kind in ("conversation_research", "conversation_index_history", "conversation_index_valuation"):
+        index_scope = scope_kind != "conversation_research"
+        index_valuation = scope_kind == "conversation_index_valuation"
         scope_fields = {"symbols", "start_date", "end_date"}
-        if not index_history:
+        if index_valuation:
+            scope_fields.add("fields")
+        elif not index_scope:
             scope_fields.add("data_requirements")
         if (payload.get("purpose") != "research" or set(payload) - {
                 "scope_kind", "purpose", "idempotency_key", *scope_fields,
@@ -2152,7 +2186,7 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
             scoped = data_demand_store.conversation_context(context)
             continuation = None
             on_submit = None
-            if index_history or request.headers.get("x-byq-root-run-id"):
+            if index_scope or request.headers.get("x-byq-root-run-id"):
                 source = _acp_private_scope(request)
                 observation_id = request.headers.get("x-byq-acp-observation-id")
                 if (request.headers.get("x-byq-acp-origin") != "root"
@@ -2167,10 +2201,15 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                         connection, demand_id, source, observation_id, arguments_sha256,
                     )
 
-            submit = _submit_conversation_index_preparation if index_history else _submit_conversation_research_preparation
-            result, created = submit(
-                scope_payload, scoped, idempotency_key=payload["idempotency_key"], on_submit=on_submit,
-            )
+            if index_scope:
+                result, created = _submit_conversation_index_preparation(
+                    scope_payload, scoped, idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                    valuation=index_valuation,
+                )
+            else:
+                result, created = _submit_conversation_research_preparation(
+                    scope_payload, scoped, idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                )
             if "demand_id" not in result:
                 return {"preparation": result}
             response = {**_data_demand_response(result), "created": created}
@@ -2485,6 +2524,11 @@ def _conversation_research_preparation_receipt(
             "index_history_no_sessions": "所选日期范围没有开市日。",
             "index_history_not_published": "所选范围仍有指数行情尚未发布。",
             "index_history_not_ready": "数据源已返回结果，但所选指数或日期的行情仍有缺口。",
+            "index_valuation_calendar_incomplete": "上交所日历未能覆盖所选日期，暂时无法核验估值。",
+            "index_valuation_no_sessions": "所选日期范围没有开市日。",
+            "index_valuation_not_published": "所选范围仍有指数估值尚未发布。",
+            "index_valuation_not_ready": "所选日期的估值记录仍有缺口。",
+            "index_valuation_missing_fields": "估值记录已返回，所需字段仍有空值。",
         }
         receipt["error"] = messages.get(failure, "这次准备后仍有缺项，请复查原范围。")
         revision = None if scope.get("asset_type") == "index" else conversation_repair_retry_revision(record)
@@ -2493,34 +2537,58 @@ def _conversation_research_preparation_receipt(
     return receipt
 
 
+def _require_recent_index_valuation(requirement: dict[str, object], local: datetime) -> None:
+    today = local.date()
+    try:
+        earliest = today.replace(year=today.year - 5)
+    except ValueError:
+        earliest = today.replace(year=today.year - 5, day=28)
+    if str(requirement["start_date"]) < earliest.strftime("%Y%m%d"):
+        raise ValueError("中证 500 估值查询限最近五个公历年。")
+
+
+def _index_publication_pending(end_date: str, local: datetime, *, allow_closed_session: bool = False) -> bool:
+    today = local.strftime("%Y%m%d")
+    if end_date != today:
+        return end_date > today
+    config = _market_automation_call(market_automation_store.get_config)
+    if local.strftime("%H:%M") >= max("18:30", config["schedule_time"]):
+        return False
+    if allow_closed_session:
+        context = _market_automation_call(lambda: market_automation_store.market_session_context(now=local))
+        return context["current_session"]["state"] != "closed"
+    return True
+
+
 def _submit_conversation_index_preparation(
     payload: dict[str, Any], context: dict[str, str], *, idempotency_key: str, on_submit,
+    valuation: bool = False,
 ) -> tuple[dict[str, object], bool]:
-    requirement = build_index_history_requirement(payload.get("symbols"), payload.get("start_date"), payload.get("end_date"))
-    scope = {key: requirement[key] for key in ("symbols", "start_date", "end_date")}
-    scope.update(asset_type="index", use_case="research", data_requirements={})
-    assessment = _market_research_read(lambda: market_readiness_store.assess(requirement))
-    if _research_preparation_ready(assessment):
-        return {"request_id": None, "status": "ready", "scope": scope}, False
-    if assessment.get("state") == "no_sessions":
-        return {"request_id": None, "status": "no_sessions", "scope": scope,
-                "error": "所选日期范围没有开市日。"}, False
     local = datetime.now(ZoneInfo("Asia/Shanghai"))
-    today = local.strftime("%Y%m%d")
-    end_date = scope["end_date"]
-    window = "18:30"
-    if end_date == today:
-        config = _market_automation_call(market_automation_store.get_config)
-        window = max(window, config["schedule_time"])
-    if end_date > today or (end_date == today and local.strftime("%H:%M") < window):
-        return {
-            "request_id": None, "status": "not_published", "scope": scope,
-            "error": "指定范围仍含未到发布窗口的日期。可先研究已发布的指数行情。",
-        }, False
-    return data_demand_store.submit_conversation_preparation(
-        context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,
-        idempotency_key=idempotency_key, on_submit=on_submit,
-    )
+    selection = (payload.get("symbols"), payload.get("start_date"), payload.get("end_date"))
+    if valuation:
+        requirement = build_index_valuation_requirement(*selection, payload.get("fields"))
+        _require_recent_index_valuation(requirement, local)
+    else:
+        requirement = build_index_history_requirement(*selection)
+    scope = {key: requirement[key] for key in ("symbols", "start_date", "end_date")}
+    scope.update(asset_type="index", use_case="research", data_requirements=requirement["declared"])
+    if not valuation or not _index_publication_pending(str(scope["end_date"]), local, allow_closed_session=True):
+        assessment = _market_research_read(lambda: market_readiness_store.assess(requirement))
+        if _research_preparation_ready(assessment):
+            return {"request_id": None, "status": "ready", "scope": scope}, False
+        if assessment.get("state") == "no_sessions":
+            return {"request_id": None, "status": "no_sessions", "scope": scope,
+                    "error": "所选日期范围没有开市日。"}, False
+        if valuation or not _index_publication_pending(str(scope["end_date"]), local):
+            return data_demand_store.submit_conversation_preparation(
+                context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,
+                idempotency_key=idempotency_key, on_submit=on_submit,
+            )
+    return {
+        "request_id": None, "status": "not_published", "scope": scope,
+        "error": "指定范围仍含未到发布窗口的日期。可先研究已发布的指数数据。",
+    }, False
 
 
 def _submit_conversation_research_preparation(
@@ -5375,6 +5443,22 @@ def _validated_backtest_request(payload: dict[str, Any]) -> dict[str, object]:
         experiment = research_store.get_experiment(experiment_id)
         if experiment["task_id"] != task["task_id"]:
             raise ValueError("experiment does not belong to task_id")
+    valuation_proof = None
+    valuation = None if is_ml else validated_version["snapshot"].get("data_requirements", {}).get("index_valuation")
+    if valuation is not None:
+        if snapshot_content is None:
+            raise ValueError("指数估值策略需要由数据中心生成并核验的信号快照。")
+        completed = signal_job_store.find_completed_result_artifact(
+            str(snapshot_artifact_id), trusted_owner=str(task["owner_principal"]),
+            trusted_workspace=str(task["workspace_id"]), task_id=str(task["task_id"]),
+            strategy_version_artifact_id=version_artifact["artifact_id"],
+        )
+        source = snapshot_content.get("source")
+        valuation_proof = source.get("index_valuation_proof") if isinstance(source, dict) else None
+        if (completed is None or not isinstance(valuation_proof, dict)
+                or valuation_proof.get("index_symbol") != valuation["index_symbol"]
+                or valuation_proof.get("fields") != valuation["fields"]):
+            raise ValueError("信号快照没有与已批准策略匹配的指数估值凭证。")
     if snapshot_content is not None:
         manifest, input_manifest_id = build_manifest(
             strategy_version_artifact_id=version_artifact["artifact_id"],
@@ -5385,6 +5469,7 @@ def _validated_backtest_request(payload: dict[str, Any]) -> dict[str, object]:
             corporate_actions=snapshot_content["corporate_actions"],
             benchmark=snapshot_content.get("benchmark", []),
             execution=snapshot_content["execution"],
+            index_valuation_proof=valuation_proof,
         )
         return {
             "name": backtest_name,
@@ -5594,6 +5679,14 @@ def _prepare_signal_producer(
     )
     plan_start = datetime.strptime(start_date.replace("-", ""), "%Y%m%d")
     plan_end = datetime.strptime(end_date.replace("-", ""), "%Y%m%d")
+    if (valuation := declared.get("index_valuation")) is not None:
+        valuation_requirement = build_index_valuation_requirement(
+            [valuation["index_symbol"]], start_date, end_date, valuation["fields"],
+        )
+        local = datetime.now(ZoneInfo("Asia/Shanghai"))
+        _require_recent_index_valuation(valuation_requirement, local)
+        if _index_publication_pending(str(valuation_requirement["end_date"]), local, allow_closed_session=True):
+            raise ValueError("回测区间仍含未到发布窗口的指数估值。")
     requirements = partition_market_requirements(
         market_readiness_store,
         symbols=symbols, start=plan_start, end=plan_end,
@@ -5777,10 +5870,12 @@ def _submit_signal_component(
         prepared = _prepare_signal_producer(
             data, owner_principal=context["owner_principal"], request_repair=False, assess_readiness=False,
         )
-        if purpose == "backtest_task" and _approved_strategy_artifact(
-            context["owner_principal"], str(prepared["version"]["artifact_id"])
-        ) is None:
-            raise ValueError("strategy version must be approved before task creation")
+        requires_approval = purpose == "backtest_task" or "index_valuation" in prepared["requirement"].get("declared", {})
+        if requires_approval:
+            if _approved_strategy_artifact(
+                context["owner_principal"], str(prepared["version"]["artifact_id"])
+            ) is None:
+                raise ValueError("strategy version must be approved before task creation")
         if data.get("experiment_id") is not None:
             experiment = _owned_research_entity("experiment", data["experiment_id"], context)
             if experiment["task_id"] != prepared["task"]["task_id"]:
@@ -6169,6 +6264,7 @@ def create_backtest_job(
             frozen_universe["version_id"] = snapshot["snapshot_id"]
             frozen_universe["membership_fingerprint"] = membership_fingerprint(requested)
             frozen_universe["stock_pool_snapshot_id"] = snapshot["snapshot_id"]
+            source = manifest.get("source", {})
             rebuilt, manifest_id = build_manifest(
                 strategy_version_artifact_id=backtest_request["strategy_version_artifact_id"],
                 approval_artifact_id=backtest_request["approval_artifact_id"],
@@ -6176,6 +6272,7 @@ def create_backtest_job(
                 bars=manifest["bars"], signals=manifest["signals"],
                 corporate_actions=manifest["corporate_actions"],
                 benchmark=manifest.get("benchmark", []), execution=manifest["execution"],
+                index_valuation_proof=source.get("index_valuation_proof") if isinstance(source, dict) else None,
             )
             backtest_request["manifest"] = rebuilt
             backtest_request["input_manifest_id"] = manifest_id

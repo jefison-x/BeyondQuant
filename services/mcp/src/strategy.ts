@@ -33,6 +33,10 @@ export const strategyValidationInputSchema = z.object({
       fundamentals: z.array(z.enum([
         "eps", "roe", "roa", "grossprofit_margin", "debt_to_assets", "or_yoy", "netprofit_yoy",
       ])).max(12).optional(),
+      index_valuation: z.object({
+        index_symbol: z.literal("000905.SH"),
+        fields: z.array(z.enum(["pe", "pe_ttm", "pb"])).min(1).max(3),
+      }).strict().optional(),
     }).strict().optional(),
     source_type: z.literal("python_script").optional(),
     script: z.string(),
@@ -79,7 +83,7 @@ function safeStructuredValidation(payload: Record<string, unknown>) {
   const value = candidate as Record<string, unknown>;
   const fields = new Set(["strategy", ...["strategy_id", "name", "category", "description", "parameters",
     "parameter_schema", "data_requirements", "source_type", "script"].map(field => `strategy.${field}`),
-    ...["benchmark", "index_universe", "daily_basic", "fundamentals"].map(field => `strategy.data_requirements.${field}`)]);
+    ...["benchmark", "index_universe", "daily_basic", "fundamentals", "index_valuation"].map(field => `strategy.data_requirements.${field}`)]);
   const codes = new Set(["invalid_strategy", "text_required", "object_required", "unknown_fields", "too_large",
     "invalid_json", "unsupported_value", "invalid_format", "credential_fields_forbidden", "static_validation_failed"]);
   if (value.schema_version !== "strategy-validation-problem.v1" || typeof value.field !== "string"

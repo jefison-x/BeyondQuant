@@ -23,6 +23,7 @@ from app.backtest import (
     LocalObjectStore,
     ObjectIntegrityError,
     build_backtest_analysis,
+    build_manifest,
     membership_fingerprint,
     normalize_backtest_request,
     normalize_backtest_name,
@@ -157,7 +158,6 @@ def test_manifest_is_content_addressed_and_rejects_duplicate_or_bad_bars() -> No
             strategy_version_artifact_id=request()["strategy_version_artifact_id"],
             approval_artifact_id=request()["approval_artifact_id"],
         )
-
     invalid = bars()
     invalid[0]["high"] = 9.0
     with pytest.raises(ValueError, match="OHLC"):
@@ -167,6 +167,50 @@ def test_manifest_is_content_addressed_and_rejects_duplicate_or_bad_bars() -> No
             approval_artifact_id=request()["approval_artifact_id"],
         )
 
+
+def test_manifest_carries_bounded_valuation_source_proof_only_when_present() -> None:
+    base = normalized()
+    request_manifest = base["manifest"]
+    unchanged, unchanged_id = build_manifest(
+        strategy_version_artifact_id=request_manifest["strategy"]["strategy_version_artifact_id"],
+        approval_artifact_id=request_manifest["approval"]["approval_artifact_id"],
+        universe=request_manifest["universe"], bars=request_manifest["bars"],
+        signals=request_manifest["signals"], corporate_actions=request_manifest["corporate_actions"],
+        benchmark=request_manifest["benchmark"], execution=request_manifest["execution"],
+    )
+    assert unchanged == request_manifest
+    assert unchanged_id == base["input_manifest_id"]
+    assert "source" not in unchanged
+
+    proof = {
+        "schema_version": "index-valuation-input-proof.v1",
+        "index_symbol": "000905.SH",
+        "fields": ["pb", "pe"],
+        "requirement_sha256": "a" * 64,
+        "data_version_sha256": "b" * 64,
+        "input_sha256": "c" * 64,
+    }
+    manifest, input_id = build_manifest(
+        strategy_version_artifact_id=request_manifest["strategy"]["strategy_version_artifact_id"],
+        approval_artifact_id=request_manifest["approval"]["approval_artifact_id"],
+        universe=request_manifest["universe"], bars=request_manifest["bars"],
+        signals=request_manifest["signals"], corporate_actions=request_manifest["corporate_actions"],
+        benchmark=request_manifest["benchmark"], execution=request_manifest["execution"],
+        index_valuation_proof=proof,
+    )
+    assert manifest["source"]["index_valuation_proof"] == proof
+    assert input_id != unchanged_id
+
+    invalid = {**proof, "index_symbol": "000300.SH"}
+    with pytest.raises(ValueError, match="symbol"):
+        build_manifest(
+            strategy_version_artifact_id=request_manifest["strategy"]["strategy_version_artifact_id"],
+            approval_artifact_id=request_manifest["approval"]["approval_artifact_id"],
+            universe=request_manifest["universe"], bars=request_manifest["bars"],
+            signals=request_manifest["signals"], corporate_actions=request_manifest["corporate_actions"],
+            benchmark=request_manifest["benchmark"], execution=request_manifest["execution"],
+            index_valuation_proof=invalid,
+        )
 
 def test_native_engine_executes_next_session_and_applies_sell_tax() -> None:
     payload = normalized(

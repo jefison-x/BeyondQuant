@@ -682,13 +682,50 @@ def test_conversation_preparation_distinguishes_unpublished_and_unsupported(monk
 
 
 
+def test_index_valuation_publication_uses_verified_closed_session(monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    local = datetime(2026, 11, 29, 14, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(main.market_automation_store, "get_config", lambda: {"schedule_time": "18:30"})
+    for state in ("closed", "open", "unknown"):
+        monkeypatch.setattr(main.market_automation_store, "market_session_context", lambda *, now: {
+            "current_session": {"state": state},
+        })
+        assert main._index_publication_pending("20261129", local, allow_closed_session=True) == (state != "closed")
+
+
+def test_index_valuation_preparation_rejects_older_dates_and_does_not_queue_future_data(monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    future = (today + timedelta(days=1)).isoformat()
+    before_five_years = (today - timedelta(days=5 * 366)).isoformat()
+    payload = {"symbols": ["000905.SH"], "fields": ["pb"], "start_date": future, "end_date": future}
+
+    def unexpectedly_assessed(_requirement):
+        pytest.fail("an inadmissible valuation range reached coverage assessment")
+
+    monkeypatch.setattr(main.market_readiness_store, "assess", unexpectedly_assessed)
+    receipt, created = main._submit_conversation_index_preparation(
+        payload, {}, idempotency_key="future-index-valuation", on_submit=None, valuation=True,
+    )
+    assert not created and receipt["status"] == "not_published" and receipt["request_id"] is None
+    older = {**payload, "start_date": before_five_years, "end_date": before_five_years}
+    with pytest.raises(ValueError, match="最近五个公历年"):
+        main._submit_conversation_index_preparation(
+            older, {}, idempotency_key="old-index-valuation", on_submit=None, valuation=True,
+        )
+
+
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
+    "resume_index_valuation",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
     import json
     import re
     from uuid import uuid4
+    from zoneinfo import ZoneInfo
 
     from tests.test_acp_domain_call_proof import (
         _bind, _independent_cursor_digest, _observe_tool, _open_root, _settle_tool,
@@ -696,8 +733,22 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     from tests.workspace_helpers import trusted_product_agent_context
 
     index_history = action.startswith("resume_index")
+    valuation = action == "resume_index_valuation"
+    valuation_day = datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=7)
 
     class ReadyAfterVerifiedRepair(ConversationPreparationReadiness):
+        @property
+        def index_indicators(self):
+            return self
+
+        def history_query(self, requirement, *, offset, limit, data_version):
+            assert requirement["kind"] == "index_valuation"
+            assert requirement["declared"] == {"index_valuation": ["pb", "pe_ttm"]}
+            assert requirement["symbols"] == ["000905.SH"]
+            assert requirement["start_date"] == requirement["end_date"] == valuation_day.strftime("%Y%m%d")
+            assert data_version == "d" * 64 and offset == 0 and 1 <= limit <= 200
+            return {"state": "ready", "data_version": data_version, "rows": [{"symbol": "000905.SH"}]}
+
         def assess(self, requirement):
             result = super().assess(requirement)
             return {**result, "ready_input_sha256": "d" * 64 if self.state == "ready" else None}
@@ -737,7 +788,11 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         "symbols": ["600036.SH"], "start_date": "2024-11-18", "end_date": "2024-11-18",
         "purpose": "research", "scope_kind": "conversation_research", "idempotency_key": "research-preparation-acp",
     }
-    if index_history:
+    if valuation:
+        arguments.update(symbols=["000905.SH"], start_date=valuation_day.isoformat(),
+                         end_date=valuation_day.isoformat(), fields=["pe_ttm", "pb"],
+                         scope_kind="conversation_index_valuation")
+    elif index_history:
         arguments.update(symbols=["000300.SH", "000905.SH"], start_date="2014-11-18",
                          end_date="2024-11-17", scope_kind="conversation_index_history")
     ingress = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create", arguments)
@@ -833,6 +888,19 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     if index_history:
         _, read_block = argument_blocks
         read_args = json.loads(read_block)
+        if valuation:
+            assert read_args["fields"] == ["pb", "pe_ttm"]
+            assert "分位" in claimed["instruction"]
+            with pytest.raises(AgentUnauthorized):
+                _observe_tool(main.agent_store, context, new_identity, "byq_market_index_daily",
+                              {**read_args, "fields": ["pe"]})
+            with pytest.raises(AgentUnauthorized):
+                _observe_tool(main.agent_store, context, new_identity, "byq_market_index_daily",
+                              {key: value for key, value in read_args.items() if key != "fields"})
+            def rolled_window(*_args):
+                raise ValueError("the original start date has passed the foreground window")
+
+            monkeypatch.setattr(main, "_require_recent_index_valuation", rolled_window)
         read = _observe_tool(main.agent_store, context, new_identity, "byq_market_index_daily", read_args)
         read_headers = {**headers, "x-byq-root-run-id": new_root, "x-byq-acp-observation-id": read["mcp_request_id"]}
         mismatched = client.post("/v1/data/research/index-daily", headers=read_headers,
@@ -844,7 +912,7 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     else:
         read = _observe_tool(main.agent_store, context, new_identity, "byq_market_daily",
                              {"ts_code": "600036.SH", "trade_date": "20241118"})
-    version_read = "d" * 64 if action == "resume_index" else None
+    version_read = "d" * 64 if action in ("resume_index", "resume_index_valuation") else None
     _settle_tool(main.agent_store, context, new_identity, read, index_data_version=version_read)
     main.agent_store._execute(
         """UPDATE agent_runtime_turns SET status='completed',authority_status='closed',terminal_sequence=14,

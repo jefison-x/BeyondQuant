@@ -21,20 +21,31 @@ function errorStatus(status: number): string {
 
 type ConversationResearchScope = {
   purpose: "research";
-  scope_kind: "conversation_research" | "conversation_index_history";
+  scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation";
   symbols: string[];
   start_date: string;
   end_date: string;
+  fields?: string[];
   data_requirements?: Record<string, unknown>;
 };
+
+const INDEX_VALUATION_FIELDS = ["pe", "pe_ttm", "pb"] as const;
+
+function validIndexValuationFields(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= INDEX_VALUATION_FIELDS.length
+    && value.every((field) => typeof field === "string" && INDEX_VALUATION_FIELDS.includes(field as typeof INDEX_VALUATION_FIELDS[number]))
+    && new Set(value).size === value.length;
+}
 
 function conversationResearchRequest(init: RequestInit): ConversationResearchScope | undefined {
   if (init.method?.toUpperCase() !== "POST" || typeof init.body !== "string") return undefined;
   try {
     const body = JSON.parse(init.body) as Record<string, unknown>;
-    if (body.purpose !== "research" || !["conversation_research", "conversation_index_history"].includes(String(body.scope_kind))
+    if (body.purpose !== "research" || !["conversation_research", "conversation_index_history", "conversation_index_valuation"].includes(String(body.scope_kind))
         || !Array.isArray(body.symbols) || !body.symbols.every((symbol) => typeof symbol === "string")
         || typeof body.start_date !== "string" || typeof body.end_date !== "string") return undefined;
+    if (body.scope_kind === "conversation_index_valuation"
+        && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
   } catch { return undefined; }
 }
@@ -71,23 +82,26 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
   if (!(keys.join(",") === "request_id,scope,status"
       || keys.join(",") === "error,request_id,scope,status")) return false;
   const indexHistory = request.scope_kind === "conversation_index_history";
-  const states = indexHistory ? ["ready", "not_published", "no_sessions"] : ["ready", "not_published"];
+  const indexValuation = request.scope_kind === "conversation_index_valuation";
+  const states = indexHistory || indexValuation ? ["ready", "not_published", "no_sessions"] : ["ready", "not_published"];
   if (result.request_id !== null || !states.includes(result.status as string)) return false;
   if (result.error !== undefined && (typeof result.error !== "string" || result.error.length > 240
       || /[\u0000-\u001f\u007f]/.test(result.error))) return false;
   const scope = result.scope;
   if (!scope || typeof scope !== "object" || Array.isArray(scope)) return false;
   const scopeValue = scope as Record<string, unknown>;
-  const fields = `${indexHistory ? "asset_type," : ""}data_requirements,end_date,start_date,symbols,use_case`;
+  const fields = `${indexHistory || indexValuation ? "asset_type," : ""}data_requirements,end_date,start_date,symbols,use_case`;
   if (Object.keys(scopeValue).sort().join(",") !== fields
-      || (indexHistory && scopeValue.asset_type !== "index")
+      || ((indexHistory || indexValuation) && scopeValue.asset_type !== "index")
       || scopeValue.use_case !== "research"
       || canonicalDate(scopeValue.start_date) !== canonicalDate(request.start_date)
       || canonicalDate(scopeValue.end_date) !== canonicalDate(request.end_date)
       || !Array.isArray(scopeValue.symbols)
       || !scopeValue.symbols.every((symbol) => typeof symbol === "string" && /^\d{6}\.(?:SH|SZ|BJ)$/.test(symbol))
-      || !validResearchRequirements(scopeValue.data_requirements)) return false;
-  if (indexHistory && Object.keys(scopeValue.data_requirements).length !== 0) return false;
+      || (indexValuation
+        ? !validIndexValuationRequirements(scopeValue.data_requirements, request.fields)
+        : !validResearchRequirements(scopeValue.data_requirements))) return false;
+  if (indexHistory && Object.keys(scopeValue.data_requirements as Record<string, unknown>).length !== 0) return false;
   if (request.data_requirements !== undefined && (!validResearchRequirements(request.data_requirements)
       || canonicalResearchRequirements(scopeValue.data_requirements as Record<string, unknown>)
         !== canonicalResearchRequirements(request.data_requirements))) return false;
@@ -95,6 +109,15 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
   const returnedSymbols = (scopeValue.symbols as string[]).slice().sort();
   return returnedSymbols.length === requestedSymbols.length
     && returnedSymbols.every((symbol, index) => symbol === requestedSymbols[index]);
+}
+
+function validIndexValuationRequirements(value: unknown, expectedFields: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !validIndexValuationFields(expectedFields)) return false;
+  const requirements = value as Record<string, unknown>;
+  if (Object.keys(requirements).join(",") !== "index_valuation" || !validIndexValuationFields(requirements.index_valuation)) return false;
+  const actual = (requirements.index_valuation as string[]).slice().sort();
+  const expected = expectedFields.slice().sort();
+  return actual.length === expected.length && actual.every((field, index) => field === expected[index]);
 }
 
 function unknownDemand(init: RequestInit, path: string) {

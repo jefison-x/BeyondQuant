@@ -97,7 +97,7 @@ class StrategyValidationError(ValueError):
             "strategy_id", "name", "category", "description", "parameters", "parameter_schema",
             "data_requirements", "source_type", "script")),
             *("strategy.data_requirements." + item for item in (
-                "benchmark", "index_universe", "daily_basic", "fundamentals"))}
+                "benchmark", "index_universe", "daily_basic", "fundamentals", "index_valuation"))}
         codes = {"invalid_strategy", "text_required", "object_required", "unknown_fields", "too_large",
             "invalid_json", "unsupported_value", "invalid_format", "credential_fields_forbidden",
             "static_validation_failed"}
@@ -373,7 +373,7 @@ def _strategy_snapshot(value: object) -> dict[str, Any]:
     if "data_requirements" in strategy:
         requirements = _object(strategy.get("data_requirements"), "strategy.data_requirements")
         _reject_unknown(
-            requirements, {"benchmark", "index_universe", "daily_basic", "fundamentals"},
+            requirements, {"benchmark", "index_universe", "daily_basic", "fundamentals", "index_valuation"},
             "strategy.data_requirements",
         )
         normalized_requirements: dict[str, object] = {}
@@ -398,6 +398,44 @@ def _strategy_snapshot(value: object) -> dict[str, Any]:
                 )
             if fields:
                 normalized_requirements[key] = fields
+        raw_valuation = requirements.get("index_valuation")
+        if raw_valuation is not None:
+            valuation = _object(raw_valuation, "strategy.data_requirements.index_valuation")
+            _reject_unknown(
+                valuation, {"index_symbol", "fields"},
+                "strategy.data_requirements.index_valuation",
+            )
+            symbol = _text(
+                valuation.get("index_symbol"),
+                "strategy.data_requirements.index_valuation.index_symbol", 24,
+            ).upper()
+            if symbol != "000905.SH":
+                raise StrategyValidationError(
+                    "strategy.data_requirements.index_valuation only supports 000905.SH",
+                    field="strategy.data_requirements.index_valuation", code="unsupported_value",
+                )
+            raw_fields = valuation.get("fields")
+            allowed_valuation_fields = {"pe", "pe_ttm", "pb"}
+            if (
+                not isinstance(raw_fields, list) or not raw_fields or len(raw_fields) > 3
+                or any(not isinstance(item, str) for item in raw_fields)
+            ):
+                raise StrategyValidationError(
+                    "strategy.data_requirements.index_valuation.fields must be a non-empty bounded field list",
+                    field="strategy.data_requirements.index_valuation", code="unsupported_value",
+                )
+            fields = sorted(set(raw_fields))
+            unknown = sorted(set(fields) - allowed_valuation_fields)
+            if unknown:
+                raise StrategyValidationError(
+                    "strategy.data_requirements.index_valuation has unsupported fields: "
+                    + ", ".join(unknown),
+                    field="strategy.data_requirements.index_valuation", code="unsupported_value",
+                )
+            normalized_requirements["index_valuation"] = {
+                "index_symbol": symbol,
+                "fields": fields,
+            }
         snapshot["data_requirements"] = normalized_requirements
     return snapshot
 

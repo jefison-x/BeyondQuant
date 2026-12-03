@@ -13,6 +13,7 @@ export type MarketIndexDailyRequest = {
   symbols: string[];
   start_date: string;
   end_date: string;
+  fields?: Array<"pe" | "pe_ttm" | "pb">;
   data_version?: string;
   offset?: number;
   limit?: number;

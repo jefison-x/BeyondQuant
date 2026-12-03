@@ -119,6 +119,21 @@ describe("research data preparation panel", () => {
     wrapper.unmount();
   });
 
+  it("labels index valuation preparation separately from index history", async () => {
+    const indexValuationScope = {
+      asset_type: "index" as const, symbols: ["000905.SH"], start_date: "20211129", end_date: "20261124",
+      use_case: "research" as const, data_requirements: { index_valuation: ["pe", "pe_ttm", "pb"] },
+    };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("running", "datademand_index_valuation", indexValuationScope, "waiting")],
+    });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    expect(wrapper.text()).toContain("指数估值：等待自动续研");
+    expect(wrapper.text()).toContain("研究范围：中证500历史估值（市盈率、市盈率 TTM、市净率） · 000905.SH");
+    wrapper.unmount();
+  });
+
   it("pauses receipt polling while hidden and leaves bound root cancellation to the chat Stop action", async () => {
     vi.useFakeTimers();
     setPageVisibility("hidden");
@@ -141,7 +156,7 @@ describe("research data preparation panel", () => {
     await vi.advanceTimersByTimeAsync(0);
     await flushPromises();
     expect(getConversationResearchPreparation).toHaveBeenCalledWith("conversation-private", "datademand_bound");
-    expect(wrapper.get('[role="status"]').text()).toBe("已自动继续研究");
+    expect(wrapper.get('[role="status"]').text()).toBe("自动续研已完成");
     expect(stopConversationResearchContinuation).not.toHaveBeenCalled();
     wrapper.unmount();
   });
@@ -158,7 +173,7 @@ describe("research data preparation panel", () => {
 
     const wrapper = wrapperFor();
     await flushPromises();
-    expect(wrapper.get('[role="status"]').text()).toBe("已自动继续研究");
+    expect(wrapper.get('[role="status"]').text()).toBe("自动续研已完成");
     expect(wrapper.find(".automatic-status").exists()).toBe(false);
     await wrapper.get('button[aria-label="关闭自动续研提示"]').trigger("click");
     expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
@@ -172,7 +187,7 @@ describe("research data preparation panel", () => {
 
     const newReceipt = wrapperFor();
     await flushPromises();
-    expect(newReceipt.get('[role="status"]').text()).toBe("已自动继续研究");
+    expect(newReceipt.get('[role="status"]').text()).toBe("自动续研已完成");
     newReceipt.unmount();
   });
 

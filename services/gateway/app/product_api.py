@@ -1650,6 +1650,11 @@ def product_data_demand_get(demand_id: str, request: Request):
         headers=_trusted_agent_headers(request))
 
 
+@router.get("/data-center/capabilities")
+def product_data_center_capabilities(request: Request) -> dict[str, object]:
+    return _backend_request("GET", "/v1/data-center/capabilities", headers=_data_actor_headers(request))
+
+
 @router.get("/data-center/status")
 def product_data_center_status(request: Request, view: str = "full") -> dict[str, object]:
     if view not in {"summary", "full"}:
