@@ -54,6 +54,9 @@ snapshot. It creates no jobs and performs no provider calls.
 Product MCP `byq_market_data_capabilities` reads this same Backend catalogue
 for the authenticated Agent context. It is discovery only; individual reads and
 preparation requests retain their own scope, authorization and version checks.
+Only index entries with `preparation_scope` currently support capability-based
+conversation preparation; other catalogue entries remain discoverable but are
+not thereby authorized for self-service preparation.
 
 ## Task readiness
 

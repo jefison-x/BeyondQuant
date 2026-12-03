@@ -553,6 +553,9 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     datasets = {item["id"]: item for item in payload["datasets"]}
     assert set(datasets) == {"stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation"}
     assert datasets["index_valuation"]["symbols"] == ["000905.SH"]
+    assert datasets["index_daily"]["preparation_scope"] == "conversation_index_history"
+    assert datasets["index_valuation"]["preparation_scope"] == "conversation_index_valuation"
+    assert "preparation_scope" not in datasets["stock_daily"]
     assert datasets["stock_daily"]["observed_coverage"]["windows"] == [
         {"start_date": "20240102", "end_date": "20240102"}
     ]

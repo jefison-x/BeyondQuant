@@ -2,7 +2,7 @@
 
 - 基线：`0.9.5-rc1` / `ca3a36c0`；本切片从同步后的 `origin/main` 建立。
 - 授权：维护者要求按 [0.9.6 计划](BYQ_0_9_6_DATA_CENTER_PLAN.md)开始开发；不包含 push、合并、部署、发布或新数据品类扩权。
-- 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请见 Proposed [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增权限仍待分别接受。
+- 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请见 Accepted [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增品类仍须分别核验并定界。
 
 ## 现有纵向路径
 
@@ -65,3 +65,27 @@ MCP `npm run build`：FAIL（测试环境缺 `node_modules`，`tsc` 不存在；
 Backend 定向 pytest：FAIL（测试环境缺 `sqlalchemy`，导入 `conftest` 即停止）。
 MCP 定向合同、实际 Python 用例、真实 Product API/浏览器、远端 CI：NOT_RUN。缺依赖属于测试环境限制，
 不作为功能 PASS，也不重复运行同类失败命令。
+
+### ADR-0122 接受后的进展
+
+维护者已接受 ADR-0122 并授权继续本计划。第一项只读发现的 MCP 锁文件依赖已安装；
+`npm run build`、`market-data-test`、`data-demand-test` 和实际本地环回
+`domain-server-wire-test` 后续均 PASS。此前缺依赖的失败保留为当时环境记录。
+当前通用申请只登记 `index_daily` 与 `index_valuation`，并映射原有会话范围、
+共享 Data Worker、覆盖核验及续研回执。MCP 参数 schema 在此切片仍明确列出这两种
+能力；新增品类需要相应合同和业务核验，不能只加一行目录登记就宣称可用。
+
+Backend 定向测试在只读挂载当前源码、临时 PostgreSQL 测试库的隔离容器中
+PASS：两种能力映射、未知/额外字段拒绝、角色目录及缺失 root ingress 证明共 5 个用例，
+0 失败。两次初始收集失败来自临时测试容器配置（先缺插件目录挂载，随后连接数低于
+项目测试库启动需要）；按实际参数纠正后仅重跑受影响的定向用例。临时容器和网络
+已按精确名称删除并核对不存在；现有测试栈、卷和浏览器未改。
+
+独立审查对上述两只指数的映射和 Clean Break 边界给出 PASS。新 Backend 测试对
+入口证明、续研回执和提交函数使用 mock，因此真实 Product 会话、冷补数、版本复读、
+研究与回测并发及完整阶段验收仍为 NOT_RUN，不由这些定向 PASS 代替。
+
+PR #450 首次精确提交 `a42a755c` 的 hosted CI 为 FAIL：计划作业的历史扫描在新测试
+文件两处合成幂等键字面量上命中 `generic-api-key`，因此后续组件作业被跳过、聚合门禁
+连带失败。两处均是测试用固定假值，未发现真实凭据。保留该失败回执，改用简短测试键并
+重写当前分支的最后一个本地提交后，以新提交重新验证；旧 run 不改记为 PASS。

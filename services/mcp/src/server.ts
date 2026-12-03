@@ -1519,7 +1519,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Ask BYQ Data Center to prepare a frozen scope. In an active personal conversation use conversation_research for stock gaps (20 stocks, 180 calendar days and 5 missing full sessions), conversation_index_history for 000300.SH and 000905.SH daily bars and calendar (up to ten calendar years), or conversation_index_valuation for 000905.SH PE, PE TTM and PB (within the rolling five-year limit). Backend checks ownership and scope. The Data Worker accesses the provider.",
+      description: "Ask BYQ Data Center to prepare a frozen scope. Discover capabilities first, then use scope_kind=capability with capability_id=index_daily for 000300.SH/000905.SH daily bars (up to ten years) or index_valuation for 000905.SH PE/PE TTM/PB (rolling five years). Existing conversation_research and historical index scopes remain available. Backend checks ownership and scope; only the Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1557,6 +1557,23 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         z.object({
           purpose: z.literal("research"),
           scope_kind: z.literal("conversation_index_valuation"),
+          symbols: z.tuple([z.literal("000905.SH")]),
+          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          fields: indexValuationFields,
+          idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          purpose: z.literal("research"),
+          scope_kind: z.literal("capability"),
+          capability_id: z.literal("index_daily"),
+          ...indexHistoryScope,
+          idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          purpose: z.literal("research"),
+          scope_kind: z.literal("capability"),
+          capability_id: z.literal("index_valuation"),
           symbols: z.tuple([z.literal("000905.SH")]),
           start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

@@ -38,7 +38,7 @@ from .data_sync import (
     DataSyncPersistenceError,
     DataSyncStore,
 )
-from .data_capabilities import market_data_capabilities
+from .data_capabilities import capability_preparation_scope, market_data_capabilities
 from .data_demand import (
     DataDemandConflict,
     DataDemandNotFound,
@@ -2168,17 +2168,24 @@ def _data_demand_response(demand: dict[str, object]) -> dict[str, object]:
 def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[str, object]:
     context = _required_agent_context(request, include_workspace=True)
     scope_kind = payload.get("scope_kind")
-    if scope_kind in ("conversation_research", "conversation_index_history", "conversation_index_valuation"):
-        index_scope = scope_kind != "conversation_research"
-        index_valuation = scope_kind == "conversation_index_valuation"
+    generic_capability = scope_kind == "capability"
+    if scope_kind in ("conversation_research", "conversation_index_history", "conversation_index_valuation", "capability"):
+        preparation_scope = (capability_preparation_scope(payload.get("capability_id"))
+                             if generic_capability else scope_kind)
+        if preparation_scope is None:
+            raise HTTPException(status_code=422, detail="data capability is not registered for conversation preparation")
+        index_scope = preparation_scope != "conversation_research"
+        index_valuation = preparation_scope == "conversation_index_valuation"
         scope_fields = {"symbols", "start_date", "end_date"}
         if index_valuation:
             scope_fields.add("fields")
         elif not index_scope:
             scope_fields.add("data_requirements")
-        if (payload.get("purpose") != "research" or set(payload) - {
-                "scope_kind", "purpose", "idempotency_key", *scope_fields,
-        } or not isinstance(payload.get("idempotency_key"), str)):
+        allowed_fields = {"scope_kind", "purpose", "idempotency_key", *scope_fields}
+        if generic_capability:
+            allowed_fields.add("capability_id")
+        if (payload.get("purpose") != "research" or set(payload) - allowed_fields
+                or not isinstance(payload.get("idempotency_key"), str)):
             raise HTTPException(status_code=422, detail="会话补数需要明确的标的和日期范围。")
         scope_payload = {key: value for key, value in payload.items() if key in scope_fields}
 

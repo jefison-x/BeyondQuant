@@ -21,7 +21,8 @@ function errorStatus(status: number): string {
 
 type ConversationResearchScope = {
   purpose: "research";
-  scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation";
+  scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation" | "capability";
+  capability_id?: "index_daily" | "index_valuation";
   symbols: string[];
   start_date: string;
   end_date: string;
@@ -41,10 +42,11 @@ function conversationResearchRequest(init: RequestInit): ConversationResearchSco
   if (init.method?.toUpperCase() !== "POST" || typeof init.body !== "string") return undefined;
   try {
     const body = JSON.parse(init.body) as Record<string, unknown>;
-    if (body.purpose !== "research" || !["conversation_research", "conversation_index_history", "conversation_index_valuation"].includes(String(body.scope_kind))
+    if (body.purpose !== "research" || !["conversation_research", "conversation_index_history", "conversation_index_valuation", "capability"].includes(String(body.scope_kind))
         || !Array.isArray(body.symbols) || !body.symbols.every((symbol) => typeof symbol === "string")
         || typeof body.start_date !== "string" || typeof body.end_date !== "string") return undefined;
-    if (body.scope_kind === "conversation_index_valuation"
+    if (body.scope_kind === "capability" && !["index_daily", "index_valuation"].includes(String(body.capability_id))) return undefined;
+    if ((body.scope_kind === "conversation_index_valuation" || body.capability_id === "index_valuation")
         && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
   } catch { return undefined; }
@@ -81,8 +83,8 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
   const keys = Object.keys(result).sort();
   if (!(keys.join(",") === "request_id,scope,status"
       || keys.join(",") === "error,request_id,scope,status")) return false;
-  const indexHistory = request.scope_kind === "conversation_index_history";
-  const indexValuation = request.scope_kind === "conversation_index_valuation";
+  const indexHistory = request.scope_kind === "conversation_index_history" || request.capability_id === "index_daily";
+  const indexValuation = request.scope_kind === "conversation_index_valuation" || request.capability_id === "index_valuation";
   const states = indexHistory || indexValuation ? ["ready", "not_published", "no_sessions"] : ["ready", "not_published"];
   if (result.request_id !== null || !states.includes(result.status as string)) return false;
   if (result.error !== undefined && (typeof result.error !== "string" || result.error.length > 240
