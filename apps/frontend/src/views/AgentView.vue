@@ -747,10 +747,11 @@ onMounted(async () => {
     await refreshCatalog();
     if (bootstrapGeneration !== conversationGeneration) return;
     const requested = typeof route.query.session === "string" ? route.query.session : "";
-    if (typeof route.query.new === "string") startNewSession(typeof route.query.draft === "string");
+    // The composer can already contain input while the initial catalog is loading.
+    if (typeof route.query.new === "string") startNewSession(true);
     else if (requested) await openSession(requested, false, true);
     else if (agent.sessions[0]) await openSession(agent.sessions[0].session_id, false);
-    else startNewSession(typeof route.query.draft === "string");
+    else startNewSession(true);
     await retryApprovalContinuation(route.query.approval);
     if (route.query.history) await showHistory();
   } catch (exc) {

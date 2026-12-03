@@ -832,6 +832,29 @@ describe("AgentView", () => {
     wrapper.unmount();
   });
 
+  it("preserves input typed before the initial catalog resolves on a new-conversation URL", async () => {
+    let releaseCatalog!: (value: { sessions: []; total: number }) => void;
+    listAgentSessions.mockReturnValueOnce(new Promise(resolve => { releaseCatalog = resolve; }));
+    routerHarness.route.query = { new: "true" };
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+
+    const composer = wrapper.getComponent({ name: "ElInput" });
+    composer.vm.$emit("update:modelValue", "初始化时输入的研究问题");
+    await flushPromises();
+    expect(composer.props("modelValue")).toBe("初始化时输入的研究问题");
+    expect(createAgentSession).not.toHaveBeenCalled();
+
+    releaseCatalog({ sessions: [], total: 0 });
+    await flushPromises();
+    expect(composer.props("modelValue")).toBe("初始化时输入的研究问题");
+    await wrapper.get(".agent-composer .composer-action").trigger("click");
+    await flushPromises();
+
+    expect(createAgentSession).toHaveBeenCalledTimes(1);
+    expect(submitTurn).toHaveBeenCalledExactlyOnceWith("session-1", "初始化时输入的研究问题", "");
+    wrapper.unmount();
+  });
+
   it.each(["stock", "screen", "idea", "compare"])("prepares the %s example without creating a conversation or sending", async (id) => {
     routerHarness.route.query = { new: "true" };
     const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });

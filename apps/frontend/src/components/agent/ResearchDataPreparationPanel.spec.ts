@@ -156,7 +156,7 @@ describe("research data preparation panel", () => {
     await vi.advanceTimersByTimeAsync(0);
     await flushPromises();
     expect(getConversationResearchPreparation).toHaveBeenCalledWith("conversation-private", "datademand_bound");
-    expect(wrapper.get('[role="status"]').text()).toBe("已自动继续研究");
+    expect(wrapper.get('[role="status"]').text()).toBe("自动续研已完成");
     expect(stopConversationResearchContinuation).not.toHaveBeenCalled();
     wrapper.unmount();
   });
@@ -173,7 +173,7 @@ describe("research data preparation panel", () => {
 
     const wrapper = wrapperFor();
     await flushPromises();
-    expect(wrapper.get('[role="status"]').text()).toBe("已自动继续研究");
+    expect(wrapper.get('[role="status"]').text()).toBe("自动续研已完成");
     expect(wrapper.find(".automatic-status").exists()).toBe(false);
     await wrapper.get('button[aria-label="关闭自动续研提示"]').trigger("click");
     expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
@@ -187,7 +187,7 @@ describe("research data preparation panel", () => {
 
     const newReceipt = wrapperFor();
     await flushPromises();
-    expect(newReceipt.get('[role="status"]').text()).toBe("已自动继续研究");
+    expect(newReceipt.get('[role="status"]').text()).toBe("自动续研已完成");
     newReceipt.unmount();
   });
 

@@ -135,7 +135,7 @@ const preparationStatusLabel = computed(() => {
       waiting: "等待自动续研",
       dispatching: "正在自动续研",
       bound: "小巴正在继续研究",
-      succeeded: "已自动继续研究",
+      succeeded: "自动续研已完成",
       failed: "自动续研未完成",
       cancelled: "已停止自动续研",
     } satisfies Record<AutoContinuationStatus, string>)[autoContinuationStatus.value];
