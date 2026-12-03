@@ -1,7 +1,7 @@
 {
   "schema_version": "byq-dsh-composition-identity.v1",
   "profile": "byq-product-acp-0.2.0-rc.2",
-  "composition_hash": "sha256:e34f47bd6c28556bc4b9da6013ee61d18fb6a2f7c277ce3f190273ea3cfb6c66",
+  "composition_hash": "sha256:d71ef9e62ada37ea8d375d1eb709087c615e8eb96f7cf5b6fa32671f735ed2dd",
   "enabled_plugin_ids": [
     "acp",
     "mcp-byq-discovery",
