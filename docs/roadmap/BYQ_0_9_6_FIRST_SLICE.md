@@ -2,7 +2,7 @@
 
 - 基线：`0.9.5-rc1` / `ca3a36c0`；本切片从同步后的 `origin/main` 建立。
 - 授权：维护者要求按 [0.9.6 计划](BYQ_0_9_6_DATA_CENTER_PLAN.md)开始开发；不包含 push、合并、部署、发布或新数据品类扩权。
-- 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请和新增权限仍为设计，待接受的 ADR 后实施。
+- 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请见 Proposed [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增权限仍待分别接受。
 
 ## 现有纵向路径
 
