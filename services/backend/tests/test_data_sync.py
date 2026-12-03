@@ -551,7 +551,8 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     assert payload["provider_access_checked"] is False
     assert payload["coverage_completeness_claimed"] is False
     datasets = {item["id"]: item for item in payload["datasets"]}
-    assert set(datasets) == {"stock_daily", "stock_valuation", "stock_fundamentals", "index_daily"}
+    assert set(datasets) == {"stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation"}
+    assert datasets["index_valuation"]["symbols"] == ["000905.SH"]
     assert datasets["stock_daily"]["observed_coverage"]["windows"] == [
         {"start_date": "20240102", "end_date": "20240102"}
     ]

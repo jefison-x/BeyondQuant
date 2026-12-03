@@ -28,6 +28,7 @@ from app.signal_producer import (
 )
 from packages.contracts.bars_frame import frame_raw_rows, frame_research_rows
 from tests.workspace_helpers import trusted_agent_context
+from tests.test_index_indicators import FakeCalendarIndexProvider, provenance, row as valuation_row
 
 
 pytestmark = pytest.mark.skipif(
@@ -69,7 +70,7 @@ def _bar(trade_date: str, close: float) -> dict[str, object]:
     }
 
 
-def _seed_ready_signal_fixture(monkeypatch, tmp_path) -> SimpleNamespace:
+def _seed_ready_signal_fixture(monkeypatch, tmp_path, *, valuation: bool = False) -> SimpleNamespace:
     research = ResearchStore()
     paper = PaperTradingStore()
     market = MarketDataStore()
@@ -97,10 +98,13 @@ def _seed_ready_signal_fixture(monkeypatch, tmp_path) -> SimpleNamespace:
             "trace_id": "signal-trace", "idempotency_key": "signal-task-1",
         },
     ).json()
+    strategy = _strategy()
+    if valuation:
+        strategy["data_requirements"] = {"index_valuation": {"index_symbol": "000905.SH", "fields": ["pb"]}}
     draft = client.post(
         "/v1/research/strategies/validate",
         json={
-            "task_id": task["task_id"], "strategy": _strategy(), "trace_id": "signal-trace",
+            "task_id": task["task_id"], "strategy": strategy, "trace_id": "signal-trace",
             "idempotency_key": "signal-draft-1",
         },
     ).json()
@@ -128,6 +132,13 @@ def _seed_ready_signal_fixture(monkeypatch, tmp_path) -> SimpleNamespace:
         (trade_date,exchange,is_open,data_source,request_fingerprint,retrieved_at,content_sha256,updated_at)
         VALUES ('20260105','SSE',TRUE,'tushare','cal',now(),'cal1',now()),
                ('20260106','SSE',TRUE,'tushare','cal',now(),'cal2',now())""")
+    if valuation:
+        automation.refresh_calendar(FakeCalendarIndexProvider([]), start_date="20260105", end_date="20260106")
+        readiness.index_indicators.import_rows(
+            "000905.SH",
+            [valuation_row("000905.SH", "20260105", pe=None, pb=1.2), valuation_row("000905.SH", "20260106", pb=1.4)],
+            provenance=provenance().as_dict(),
+        )
     for date, close, previous in (("20260105", 10.0, 9.5), ("20260106", 11.0, 10.0)):
         readiness._execute("""INSERT INTO market_daily_status
             (symbol,trade_date,is_suspended,pre_close,up_limit,down_limit,data_source,
@@ -151,8 +162,9 @@ def _seed_ready_signal_fixture(monkeypatch, tmp_path) -> SimpleNamespace:
     )
 
 
-def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(monkeypatch, tmp_path) -> None:
-    fixture = _seed_ready_signal_fixture(monkeypatch, tmp_path)
+@pytest.mark.parametrize("valuation", [False, True], ids=["ordinary", "index-valuation"])
+def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(monkeypatch, tmp_path, valuation) -> None:
+    fixture = _seed_ready_signal_fixture(monkeypatch, tmp_path, valuation=valuation)
     research, paper, market = fixture.research, fixture.paper, fixture.market
     jobs, readiness = fixture.jobs, fixture.readiness
     client, task, version, pool = fixture.client, fixture.task, fixture.version, fixture.pool
@@ -173,12 +185,38 @@ def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(mo
     assert prepared.json()["task"]["phase"] == "prepared"
     assert prepared.json()["task"]["blockers"][0]["code"] == "approval_required"
     assert jobs.list_jobs(trusted_owner="signal-owner")["total"] == 0
+    approval_request = {
+        "task_id": task["task_id"], "strategy_version_artifact_id": version["artifact"]["artifact_id"],
+        "reviewer_principal": "signal-owner", "decision": "approved",
+        "trace_id": "signal-trace", "idempotency_key": "signal-approval-1",
+    }
+    if valuation:
+        rejected = client.post("/v1/research/signal-producer/jobs", json=request)
+        assert rejected.status_code == 422, rejected.text
+        assert jobs.list_jobs(trusted_owner="signal-owner")["total"] == 0
+        approval = client.post("/v1/research/strategies/approvals", json=approval_request)
+        assert approval.status_code == 201, approval.text
     created = client.post("/v1/research/signal-producer/jobs", json=request)
     assert created.status_code == 202, created.text
     job = created.json()["job"]
     assert job["status"] == "waiting_for_data"
     assert job["readiness"]["state"] == "unknown"
     assert jobs.claim_next() is None
+    if valuation:
+        build_ready_input = readiness.build_ready_input
+
+        def build_after_valuation_change(requirement, **checks):
+            repaired = readiness.index_indicators.fill_missing_fields(
+                "000905.SH", [valuation_row("000905.SH", "20260105", pb=1.2)], fields=["pe"],
+                provenance=provenance(seed="new", retrieved_at="2026-11-30T12:00:00+00:00").as_dict(),
+            )
+            assert repaired["filled"] == 1
+            return build_ready_input(requirement, **checks)
+
+        with monkeypatch.context() as concurrent:
+            concurrent.setattr(readiness, "build_ready_input", build_after_valuation_change)
+            assert promote_waiting_signal_jobs(jobs, readiness) == 0
+        assert jobs.get(job["job_id"], trusted_owner="signal-owner")["status"] == "waiting_for_data"
     assert promote_waiting_signal_jobs(jobs, readiness) == 1
     job = jobs.get(job["job_id"], trusted_owner="signal-owner")
     assert job["status"] == "queued"
@@ -193,19 +231,27 @@ def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(mo
         f"/v1/research/signal-producer/jobs/{job['job_id']}", headers=_headers("other-owner")
     ).status_code == 404
 
+    signal_date = "2026-01-05" if valuation else "2026-01-06"
+
     def fake_sandbox(payload: dict[str, object], timeout: float) -> dict[str, object]:
         assert timeout == 5.0
         assert "database" not in str(payload).lower()
         assert payload["bars"]["schema_version"] == "bars_frame.v1"
         assert payload["bars"]["basis"] == "research"
         rows = frame_research_rows(payload["bars"])
-        assert set(rows[0]) <= {
+        allowed_fields = {
             "symbol", "trade_date", "open", "high", "low", "close", "prev_close",
             "volume", "is_suspended", "up_limit", "down_limit", "adjustment_factor",
         }
+        if valuation:
+            allowed_fields.add("index_daily_basic__pb")
+            assert {row["trade_date"]: row["index_daily_basic__pb"] for row in rows} == {
+                "2026-01-05": 1.2, "2026-01-06": 1.4,
+            }
+        assert set(rows[0]) <= allowed_fields
         return {
             "schema_version": "byq-signal-sandbox-response-v1",
-            "signals": [{"symbol": SYMBOL, "trade_date": "2026-01-06", "signal": 1}],
+            "signals": [{"symbol": SYMBOL, "trade_date": signal_date, "signal": 1}],
         }
 
     completed = SignalProducerCoordinator(
@@ -217,22 +263,13 @@ def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(mo
     assert artifact["kind"] == "signal_snapshot"
     assert artifact["status"] == "validated"
     assert artifact["content"]["signals"] == [
-        {"symbol": SYMBOL, "trade_date": "2026-01-06", "direction": 1, "quantity": 100}
+        {"symbol": SYMBOL, "trade_date": signal_date, "direction": 1, "quantity": 100}
     ]
     assert artifact["content"]["source"]["producer"] == "byq-signal-python-v1"
 
-    approval = client.post(
-        "/v1/research/strategies/approvals",
-        json={
-            "task_id": task["task_id"],
-            "strategy_version_artifact_id": version["artifact"]["artifact_id"],
-            "reviewer_principal": "signal-owner",
-            "decision": "approved",
-            "trace_id": "signal-trace",
-            "idempotency_key": "signal-approval-1",
-        },
-    )
-    assert approval.status_code == 201, approval.text
+    if not valuation:
+        approval = client.post("/v1/research/strategies/approvals", json=approval_request)
+        assert approval.status_code == 201, approval.text
     facade_id = task_id_from_signal_job(job["job_id"])
     facade = client.get(f"/v1/research/backtest-tasks/{facade_id}")
     assert facade.status_code == 200, facade.text
@@ -250,6 +287,12 @@ def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(mo
     queued_backtest = backtests.get(backtest_job_id)
     assert queued_backtest["status"] == "queued"
     assert queued_backtest["result_artifact_id"] is None
+    if valuation:
+        proof = artifact["content"]["source"]["index_valuation_proof"]
+        assert proof["fields"] == ["pb"]
+        assert proof["data_version_sha256"] == job["readiness"]["index_valuation_data_version_sha256"]
+        assert queued_backtest["input_manifest"]["source"]["index_valuation_proof"] == proof
+        assert queued_backtest["input_manifest"]["universe"]["stock_pool_snapshot_id"] == pool["snapshot"]["snapshot_id"]
 
     # Backtest-task execution queues domain work. A separate Worker claims it;
     # the facade reads completion from the durable Job and Artifact afterward.
@@ -261,6 +304,10 @@ def test_product_request_freezes_inputs_and_coordinator_materializes_snapshot(mo
     finally:
         worker_store.close()
     assert worker_result["status"] == "completed", worker_result
+    if valuation:
+        result = client.get(f"/v1/research/backtests/{backtest_job_id}/result").json()["result"]
+        assert result["trade_count"] == 1
+        assert result["trades"][0]["timestamp"] == "2026-01-06"
     deadline = time.monotonic() + 10
     durable_backtest = backtests.get(backtest_job_id)
     while durable_backtest["status"] in {"queued", "running"} and time.monotonic() < deadline:
@@ -688,6 +735,12 @@ def test_snapshot_data_readiness_accepts_requirement_plan_sha256_deterministical
                 "requirement_sha256": "a" * 64, "ready_input_sha256": "b" * 64,
                 "research_view_sha256": "c" * 64, "requirement_plan_sha256": "d" * 64,
             },
+            "index_valuation_proof": {
+                "schema_version": "index-valuation-input-proof.v1",
+                "index_symbol": "000905.SH", "fields": ["pb", "pe"],
+                "requirement_sha256": "e" * 64, "data_version_sha256": "f" * 64,
+                "input_sha256": "1" * 64,
+            },
         },
     }
     first = normalize_signal_snapshot(
@@ -699,7 +752,16 @@ def test_snapshot_data_readiness_accepts_requirement_plan_sha256_deterministical
         strategy_version_id="version_plan_hash",
     )
     assert first["source"]["data_readiness"]["requirement_plan_sha256"] == "d" * 64
+    assert first["source"]["index_valuation_proof"]["data_version_sha256"] == "f" * 64
     assert first["source"]["content_sha256"] == second["source"]["content_sha256"]
+
+    invalid_proof = json.loads(json.dumps(payload))
+    invalid_proof["source"]["index_valuation_proof"]["index_symbol"] = "000300.SH"
+    with pytest.raises(ValueError, match="symbol"):
+        normalize_signal_snapshot(
+            invalid_proof, strategy_version_artifact_id="artifact_" + "a" * 32,
+            strategy_version_id="version_plan_hash",
+        )
 
     unknown = json.loads(json.dumps(payload))
     unknown["source"]["data_readiness"]["unexpected_key"] = "x"

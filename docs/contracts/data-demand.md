@@ -80,3 +80,21 @@ The return is `null` when the percentage cannot be represented as a finite numbe
 Pass the returned `data_version` with the same symbols and dates for subsequent pages. Automatic
 continuation admits only the exact sealed scope and version and records a successful re-read before
 marking the continuation succeeded. See [ADR-0120](../architecture/adr/ADR-0120-conversation-index-history-preparation.md).
+
+## Conversation index valuation
+
+`byq_data_demand_create` accepts `scope_kind: conversation_index_valuation` for
+`purpose: research` inside the owner's active personal conversation. It requires
+`symbols: ["000905.SH"]`, inclusive dates within the last five calendar years,
+and a non-empty unique subset of `pe`, `pe_ttm`, and `pb` in `fields`.
+Only the current root with exact MCP ingress evidence may submit. Dates outside
+the publication window return an explicit status without a repair.
+
+Use the same `fields` with `byq_market_index_daily` for a read-only valuation
+result. Without `fields`, the tool reads index daily bars. The valuation version
+binds the selected fields, dates, calendar and verified values. Subsequent
+pages and automatic continuation require the original version. The server
+computes the latest value and the share of verified observations at or below
+it, with an explicit date and sample count. Approved strategies can declare
+`data_requirements.index_valuation: {index_symbol, fields}` to reuse the same
+persisted series under the existing backtest approval flow.

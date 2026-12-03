@@ -45,4 +45,22 @@ describe("research preparation scope handoff", () => {
     expect(normalizeResearchPreparationScope(receipt)).toBeNull();
     expect(normalizeResearchPreparationScope({ ...receipt, symbols: ["600036.SH"] }, { allowIndexHistory: true })).toBeNull();
   });
+
+  it("accepts only the CSI 500 index valuation scope and labels its field list", () => {
+    const receipt = {
+      asset_type: "index", symbols: ["000905.SH"], start_date: "20211129",
+      end_date: "20261124", use_case: "research",
+      data_requirements: { index_valuation: ["pe", "pe_ttm", "pb"] },
+    };
+    expect(normalizeResearchPreparationScope(receipt, { allowIndexHistory: true })).toEqual(receipt);
+    expect(normalizeResearchPreparationScope({ ...receipt, symbols: ["000300.SH"] }, { allowIndexHistory: true })).toBeNull();
+    expect(normalizeResearchPreparationScope({
+      ...receipt, data_requirements: { index_valuation: ["pe", "pe"] },
+    }, { allowIndexHistory: true })).toBeNull();
+    expect(normalizeResearchPreparationScope({
+      ...receipt, data_requirements: { index_valuation: ["close"] },
+    }, { allowIndexHistory: true })).toBeNull();
+    expect(normalizeResearchPreparationScope({ ...receipt, data_requirements: {} }, { allowIndexHistory: true }))
+      .toEqual({ ...receipt, data_requirements: {} });
+  });
 });

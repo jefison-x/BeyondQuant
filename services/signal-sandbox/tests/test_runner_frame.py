@@ -20,9 +20,13 @@ STRATEGY = (
 )
 
 DECLARED: dict[str, object] = {"daily_basic": ["pe_ttm"], "index_universe": None}
+VALUATION_DECLARED: dict[str, object] = {
+    **DECLARED,
+    "index_valuation": {"index_symbol": "000905.SH", "fields": ["pe", "pe_ttm", "pb"]},
+}
 
 
-def _panel() -> tuple[list[dict[str, object]], list[dict[str, object]], list[float]]:
+def _panel(*, include_valuation: bool = False) -> tuple[list[dict[str, object]], list[dict[str, object]], list[float]]:
     bars: list[dict[str, object]] = []
     research: list[dict[str, object]] = []
     multipliers: list[float] = []
@@ -41,6 +45,10 @@ def _panel() -> tuple[list[dict[str, object]], list[dict[str, object]], list[flo
             for field in ("open", "high", "low", "close", "prev_close", "up_limit", "down_limit"):
                 adjusted[field] = round(float(adjusted[field]) * factor, 8)
             adjusted["daily_basic__pe_ttm"] = round(10.0 + session, 4)
+            if include_valuation:
+                adjusted["index_daily_basic__pe"] = round(20.0 + session, 4)
+                adjusted["index_daily_basic__pe_ttm"] = round(21.0 + session, 4)
+                adjusted["index_daily_basic__pb"] = round(1.0 + session / 10, 4)
             bars.append(raw)
             research.append(adjusted)
             multipliers.append(factor)
@@ -101,6 +109,34 @@ def test_research_frame_accepts_absolute_adjustment_factor_column() -> None:
     assert frame["adjustment_factor"].tolist() == [1.25] * len(frame)
 
 
+def test_index_valuation_columns_are_exposed_on_their_exact_trade_dates() -> None:
+    _, research, _ = _panel(include_valuation=True)
+    frame = runner.build_data(research, VALUATION_DECLARED)
+
+    assert frame.loc[("000001.SZ", pd.Timestamp("2026-01-02")), "index_daily_basic__pe"] == 22.0
+    assert frame.loc[("000001.SZ", pd.Timestamp("2026-01-05")), "index_daily_basic__pb"] == 1.5
+    assert frame.loc[("000002.SZ", pd.Timestamp("2026-01-02")), "index_daily_basic__pe_ttm"] == 23.0
+
+
+def test_declared_index_valuation_rejects_missing_or_out_of_scope_inputs() -> None:
+    _, research, _ = _panel(include_valuation=True)
+    missing = [dict(row) for row in research]
+    for row in missing:
+        row.pop("index_daily_basic__pe")
+    with pytest.raises(runner.ProtocolError, match="incomplete"):
+        runner.build_data(missing, VALUATION_DECLARED)
+
+    with pytest.raises(runner.ProtocolError, match="scope"):
+        runner.build_data(research, {
+            **DECLARED, "index_valuation": {"index_symbol": "000300.SH", "fields": ["pe"]},
+        })
+
+    with pytest.raises(runner.ProtocolError, match="fields"):
+        runner.build_data(research, {
+            **DECLARED, "index_valuation": {"index_symbol": "000905.SH", "fields": ["total_mv"]},
+        })
+
+
 def test_research_frame_still_rejects_unknown_bar_columns() -> None:
     _, research, _ = _panel()
     for row in research:
@@ -119,6 +155,16 @@ def test_end_to_end_signals_identical_for_legacy_and_columnar_documents(monkeypa
     assert legacy_response["ok"] is True
     assert legacy_response["signals"]
     assert legacy_response == research_frame_response == raw_frame_response
+
+
+def test_end_to_end_signal_sandbox_accepts_frozen_index_valuation_inputs(monkeypatch) -> None:
+    _, research, _ = _panel(include_valuation=True)
+    request = _request(research)
+    request["declared"] = VALUATION_DECLARED
+    response = _run(monkeypatch, request)
+
+    assert response["ok"] is True, response
+    assert len(response["signals"]) == len(research)
 
 
 def _aggregate_panel(symbols: int = 300, sessions: int = 727) -> list[dict[str, object]]:

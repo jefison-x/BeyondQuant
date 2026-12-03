@@ -92,8 +92,27 @@ def _require_research_continuation_arguments(
         denied()
 
     if index_history:
+        declared = scope.get("data_requirements", {})
+        if not isinstance(declared, dict) or set(declared) - {"index_valuation"}:
+            denied()
+        allowed_fields = {"symbols", "start_date", "end_date", "data_version", "offset", "limit"}
+        if "index_valuation" in declared:
+            from .index_valuation import build_index_valuation_requirement
+
+            allowed_fields.add("fields")
+            if not isinstance(arguments, dict):
+                denied()
+            try:
+                selection = build_index_valuation_requirement(
+                    arguments.get("symbols"), arguments.get("start_date"), arguments.get("end_date"),
+                    arguments.get("fields"),
+                )
+            except ValueError:
+                denied()
+            if selection["declared"] != declared:
+                denied()
         if (not isinstance(arguments, dict)
-                or set(arguments) - {"symbols", "start_date", "end_date", "data_version", "offset", "limit"}
+                or set(arguments) - allowed_fields
                 or not isinstance(arguments.get("symbols"), list)
                 or any(not isinstance(symbol, str) for symbol in arguments["symbols"])
                 or sorted(arguments["symbols"]) != scope.get("symbols")

@@ -60,6 +60,8 @@ SYMBOL_PATTERN = re.compile(r"^[0-9]{6}\.(?:SH|SZ|BJ)$")
 INDEX_SYMBOL_PATTERN = re.compile(r"^[0-9A-Z]{6,12}\.(?:SH|SZ|CSI)$")
 DATE_PATTERN = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 TRACE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+INDEX_VALUATION_FIELDS = {"pe", "pe_ttm", "pb"}
 
 
 class BacktestError(RuntimeError):
@@ -102,6 +104,41 @@ def _canonical(value: object) -> str:
 def _sha256(value: bytes | str) -> str:
     data = value.encode("utf-8") if isinstance(value, str) else value
     return hashlib.sha256(data).hexdigest()
+
+
+def _normalize_index_valuation_proof(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ValueError("index valuation proof must be an object")
+    allowed = {
+        "schema_version", "index_symbol", "fields", "requirement_sha256",
+        "data_version_sha256", "input_sha256",
+    }
+    _reject_unknown(value, allowed, field="index_valuation_proof")
+    if value.get("schema_version") != "index-valuation-input-proof.v1":
+        raise ValueError("index valuation proof schema is unsupported")
+    if value.get("index_symbol") != "000905.SH":
+        raise ValueError("index valuation proof symbol is unsupported")
+    fields = value.get("fields")
+    if (
+        not isinstance(fields, list) or not 1 <= len(fields) <= 3
+        or any(not isinstance(field, str) for field in fields)
+        or len(set(fields)) != len(fields)
+        or fields != sorted(fields)
+        or not set(fields).issubset(INDEX_VALUATION_FIELDS)
+    ):
+        raise ValueError("index valuation proof fields are invalid")
+    digests: dict[str, str] = {}
+    for key in ("requirement_sha256", "data_version_sha256", "input_sha256"):
+        digest = value.get(key)
+        if not isinstance(digest, str) or SHA256_PATTERN.fullmatch(digest) is None:
+            raise ValueError(f"index valuation proof {key} must be a SHA-256 digest")
+        digests[key] = digest
+    return {
+        "schema_version": "index-valuation-input-proof.v1",
+        "index_symbol": "000905.SH",
+        "fields": list(fields),
+        **digests,
+    }
 
 
 def _text(value: object, *, field: str, max_length: int = 256) -> str:
@@ -587,6 +624,7 @@ def build_manifest(
     corporate_actions: list[dict[str, object]],
     execution: dict[str, object],
     benchmark: list[dict[str, object]] | None = None,
+    index_valuation_proof: dict[str, object] | None = None,
 ) -> tuple[dict[str, object], str]:
     """Build a backtest input manifest from already-normalized inputs.
 
@@ -611,6 +649,10 @@ def build_manifest(
             "reproducibility": "reproducible",
         },
     }
+    if index_valuation_proof is not None:
+        manifest["source"] = {
+            "index_valuation_proof": _normalize_index_valuation_proof(index_valuation_proof),
+        }
     encoded = _canonical(manifest)
     return manifest, _sha256(encoded)
 
@@ -662,7 +704,8 @@ def normalize_signal_snapshot(
     if not isinstance(source, dict):
         raise ValueError("signal snapshot source must be an object")
     _reject_unknown(
-        source, {"producer", "note", "data_readiness", "ml_lineage", "selection_constraints"},
+        source, {"producer", "note", "data_readiness", "ml_lineage", "selection_constraints",
+                 "index_valuation_proof"},
         field="signal snapshot source",
     )
     producer = _text(source.get("producer", "keyless-import"), field="source.producer", max_length=64)
@@ -676,6 +719,11 @@ def normalize_signal_snapshot(
     normalized_readiness = {}
     for key, value in data_readiness.items():
         normalized_readiness[key] = _text(value, field=f"source.data_readiness.{key}", max_length=64)
+    raw_index_valuation_proof = source.get("index_valuation_proof")
+    index_valuation_proof = (
+        _normalize_index_valuation_proof(raw_index_valuation_proof)
+        if raw_index_valuation_proof is not None else None
+    )
     selection_constraints = source.get("selection_constraints", {})
     if not isinstance(selection_constraints, dict):
         raise ValueError("source.selection_constraints must be an object")
@@ -731,6 +779,8 @@ def normalize_signal_snapshot(
         "source": {
             "producer": producer,
             **({"data_readiness": normalized_readiness} if normalized_readiness else {}),
+            **({"index_valuation_proof": index_valuation_proof}
+               if index_valuation_proof is not None else {}),
             **({"selection_constraints": normalized_constraints} if normalized_constraints else {}),
             **({"ml_lineage": normalized_ml_lineage} if normalized_ml_lineage else {}),
         },

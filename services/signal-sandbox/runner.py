@@ -131,9 +131,24 @@ def build_data(bars: object, declared: object) -> pd.DataFrame:
     required = {"symbol", "trade_date", "open", "high", "low", "close", "volume"}
     if not isinstance(declared, dict):
         raise ProtocolError("invalid_input", "declared inputs must be an object")
+    index_valuation = declared.get("index_valuation")
+    valuation_fields: list[str] = []
+    if index_valuation is not None:
+        if not isinstance(index_valuation, dict) or index_valuation.get("index_symbol") != "000905.SH":
+            raise ProtocolError("invalid_input", "declared index valuation scope is invalid")
+        raw_fields = index_valuation.get("fields")
+        if (
+            not isinstance(raw_fields, list) or not raw_fields or len(raw_fields) > 3
+            or any(not isinstance(field, str) for field in raw_fields)
+            or len(set(raw_fields)) != len(raw_fields)
+            or not set(raw_fields).issubset({"pe", "pe_ttm", "pb"})
+        ):
+            raise ProtocolError("invalid_input", "declared index valuation fields are invalid")
+        valuation_fields = list(raw_fields)
     extra = {
         *(f"daily_basic__{field}" for field in declared.get("daily_basic", [])),
         *(f"fina_indicator__{field}" for field in declared.get("fundamentals", [])),
+        *(f"index_daily_basic__{field}" for field in valuation_fields),
     }
     if declared.get("index_universe"):
         extra.add("is_universe_member")
@@ -142,6 +157,11 @@ def build_data(bars: object, declared: object) -> pd.DataFrame:
     }
     if set(frame.columns) - (required | frozen_columns | extra) or not required.issubset(frame.columns):
         raise ProtocolError("invalid_input", "bar columns do not match the signal profile")
+    valuation_columns = {f"index_daily_basic__{field}" for field in valuation_fields}
+    if valuation_columns - set(frame.columns) or (
+        valuation_columns and frame[list(valuation_columns)].isna().any().any()
+    ):
+        raise ProtocolError("invalid_input", "declared index valuation inputs are incomplete")
     frame["trade_date"] = pd.to_datetime(frame["trade_date"], format="%Y-%m-%d", errors="raise")
     frame = frame.sort_values(["symbol", "trade_date"], kind="stable")
     if frame.duplicated(["symbol", "trade_date"]).any():

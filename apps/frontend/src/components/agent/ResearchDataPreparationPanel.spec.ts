@@ -119,6 +119,21 @@ describe("research data preparation panel", () => {
     wrapper.unmount();
   });
 
+  it("labels index valuation preparation separately from index history", async () => {
+    const indexValuationScope = {
+      asset_type: "index" as const, symbols: ["000905.SH"], start_date: "20211129", end_date: "20261124",
+      use_case: "research" as const, data_requirements: { index_valuation: ["pe", "pe_ttm", "pb"] },
+    };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("running", "datademand_index_valuation", indexValuationScope, "waiting")],
+    });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    expect(wrapper.text()).toContain("指数估值：等待自动续研");
+    expect(wrapper.text()).toContain("研究范围：中证500历史估值（市盈率、市盈率 TTM、市净率） · 000905.SH");
+    wrapper.unmount();
+  });
+
   it("pauses receipt polling while hidden and leaves bound root cancellation to the chat Stop action", async () => {
     vi.useFakeTimers();
     setPageVisibility("hidden");

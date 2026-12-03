@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from threading import Event, Lock
 
 import pytest
 
@@ -16,8 +20,10 @@ from app.index_indicators import (
     VALUE_FIELDS,
     IndexIndicatorConflict,
     IndexIndicatorStore,
+    verified_index_valuation_row,
 )
-from app.market_automation import MarketAutomationStore
+from app.index_valuation import build_index_valuation_requirement
+from app.market_automation import MarketAutomationStore, sync_declared_inputs
 from app.pg_import import VERIFY_EQUAL
 
 
@@ -27,10 +33,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def provenance() -> Provenance:
+def provenance(
+    *, seed: str = "fixture", retrieved_at: str = "2026-11-29T12:00:00+00:00",
+) -> Provenance:
     return Provenance(
-        provider="tushare", endpoint="index_dailybasic", request_fingerprint="safe-fixture",
-        retrieved_at="2026-09-20T00:00:00+00:00", cache_hit=False, row_count=1,
+        provider="tushare", endpoint="index_dailybasic",
+        request_fingerprint=hashlib.sha256(seed.encode()).hexdigest(),
+        retrieved_at=retrieved_at, cache_hit=False, row_count=2,
     )
 
 
@@ -58,6 +67,60 @@ class FakeIndexProvider:
             and normalized.start_date <= item.trade_date <= normalized.end_date
         ]
         return IndexDailyBasicResult(tuple(selected), provenance())
+
+
+class FakeCalendarIndexProvider(FakeIndexProvider):
+    def __init__(self, rows: list[IndexDailyBasic]) -> None:
+        super().__init__(rows)
+        self.calendar_requests: list[tuple[str, str]] = []
+
+    def fetch_trading_calendar(self, request: object) -> TradingCalendarResult:
+        normalized = request.normalized()
+        first = date.fromisoformat(
+            f"{normalized.start_date[:4]}-{normalized.start_date[4:6]}-{normalized.start_date[6:]}"
+        )
+        last = date.fromisoformat(
+            f"{normalized.end_date[:4]}-{normalized.end_date[4:6]}-{normalized.end_date[6:]}"
+        )
+        self.calendar_requests.append((normalized.start_date, normalized.end_date))
+        sessions: list[TradingSession] = []
+        previous_open = None
+        cursor = first
+        while cursor <= last:
+            trade_date = cursor.strftime("%Y%m%d")
+            opened = cursor.weekday() < 5
+            sessions.append(TradingSession(trade_date, opened, previous_open))
+            if opened:
+                previous_open = trade_date
+            cursor += timedelta(days=1)
+        calendar_provenance = Provenance(
+            provider="tushare", endpoint="trade_cal",
+            request_fingerprint=hashlib.sha256(b"calendar-fixture").hexdigest(),
+            retrieved_at="2026-11-29T12:00:00+00:00", cache_hit=False, row_count=len(sessions),
+        )
+        return TradingCalendarResult(tuple(sessions), calendar_provenance)
+
+
+class BlockingCalendarIndexProvider(FakeCalendarIndexProvider):
+    def __init__(self, rows: list[IndexDailyBasic]) -> None:
+        super().__init__(rows)
+        self.first_fetch_started = Event()
+        self.second_fetch_started = Event()
+        self.release_first_fetch = Event()
+        self.fetch_lock = Lock()
+        self.fetch_count = 0
+
+    def fetch_index_daily_basic(self, request: object) -> IndexDailyBasicResult:
+        with self.fetch_lock:
+            self.fetch_count += 1
+            fetch_number = self.fetch_count
+        if fetch_number == 1:
+            self.first_fetch_started.set()
+            if not self.release_first_fetch.wait(timeout=5):
+                raise TimeoutError("test provider fetch was not released")
+        else:
+            self.second_fetch_started.set()
+        return super().fetch_index_daily_basic(request)
 
 
 def import_fixture(store: IndexIndicatorStore, rows: list[IndexDailyBasic], index_symbol: str = "000300.SH"):
@@ -285,6 +348,164 @@ def test_readiness_without_calendar_is_not_verified() -> None:
     assert result["coverage"]["usable"] is False
 
 
+def test_history_assessment_and_query_verify_calendar_values_and_page_version() -> None:
+    from app.market_readiness import MarketReadinessStore
+
+    readiness = MarketReadinessStore()
+    automation = MarketAutomationStore()
+    indicator_store = readiness.index_indicators
+    provider = FakeCalendarIndexProvider([
+        row("000905.SH", "20240102", pe=10.0, pe_ttm=9.0, pb=1.0),
+        row("000905.SH", "20240103", pe=12.0, pe_ttm=11.0, pb=1.2),
+    ])
+    requirement = build_index_valuation_requirement(
+        ["000905.SH"], "20240102", "20240103", ["pe", "pe_ttm", "pb"],
+    )
+
+    automation.refresh_calendar(provider, start_date="20240102", end_date="20240103")
+    result = sync_declared_inputs(requirement, provider=provider, readiness_store=readiness)
+    assert result == {"index_valuation": 2}
+    assessment = indicator_store.history_assess(requirement)
+    assert assessment["state"] == "ready"
+    assert assessment["required_session_count"] == 2
+    assert assessment["required_cell_count"] == 6
+    assert assessment["missing_count"] == 0
+    assert assessment["calendar_complete"] is True
+    assert assessment["ready_input_sha256"]
+
+    first = indicator_store.history_query(requirement, limit=1)
+    assert first["state"] == "ready"
+    assert first["total"] == 2 and first["has_more"] is True
+    assert first["rows"][0]["values"] == {"pb": 1.0, "pe": 10.0, "pe_ttm": 9.0}
+    assert "| PE | 12.0000 | 20240103 | 100.00% | 2/2 |" in first["verified_summary_markdown"]
+    assert "共 2 页" in first["verified_summary_markdown"]
+    second = indicator_store.history_query(
+        requirement, offset=1, limit=1, data_version=first["data_version"],
+    )
+    assert second["rows"][0]["trade_date"] == "20240103"
+    assert second["data_version"] == first["data_version"]
+
+    before = indicator_store.persisted_fingerprint("000905.SH")
+    assert sync_declared_inputs(requirement, provider=provider, readiness_store=readiness) == {
+        "index_valuation": 0,
+    }
+    assert len(provider.requests) == 1
+    assert indicator_store.persisted_fingerprint("000905.SH") == before
+
+
+def test_fill_missing_fields_requires_newer_nonconflicting_source_row() -> None:
+    store = IndexIndicatorStore()
+    old_provenance = provenance(seed="old", retrieved_at="2026-10-01T12:00:00+00:00").as_dict()
+    new_provenance = provenance(seed="new", retrieved_at="2026-11-29T12:00:00+00:00").as_dict()
+    store.import_rows(
+        "000905.SH", [row("000905.SH", "20240102", pe=None, pe_ttm=9.0, pb=1.0)],
+        provenance=old_provenance,
+    )
+
+    filled = store.fill_missing_fields(
+        "000905.SH", [row("000905.SH", "20240102", pe=10.0, pe_ttm=9.0, pb=1.0)],
+        provenance=new_provenance, fields=["pe"],
+    )
+    assert filled == {"filled": 1, "reported": 0, "mismatches": []}
+    persisted = store._fetch_one("""SELECT index_symbol,trade_date,total_mv,float_mv,total_share,float_share,
+        free_share,turnover_rate,turnover_rate_f,pe,pe_ttm,pb,units_json,data_source,content_sha256,provenance_json
+        FROM market_index_daily_basic WHERE index_symbol='000905.SH' AND trade_date='20240102'""")
+    assert persisted is not None
+    assert verified_index_valuation_row(persisted) is not None
+    assert persisted["pe"] == 10.0
+
+    store.import_rows(
+        "000905.SH", [row("000905.SH", "20240103", pe=None, pe_ttm=9.0, pb=1.0)],
+        provenance=old_provenance,
+    )
+    conflict = store.fill_missing_fields(
+        "000905.SH", [row("000905.SH", "20240103", pe=10.0, pe_ttm=99.0, pb=1.0)],
+        provenance=new_provenance, fields=["pe"],
+    )
+    assert conflict["filled"] == 0 and conflict["reported"] == 1
+    assert conflict["mismatches"][0]["reason"] == "authoritative_source_conflict"
+    preserved = store._fetch_one(
+        "SELECT pe,pe_ttm FROM market_index_daily_basic WHERE index_symbol='000905.SH' AND trade_date='20240103'"
+    )
+    assert preserved is not None and preserved["pe"] is None and preserved["pe_ttm"] == 9.0
+
+
+def test_conversation_and_backtest_overlap_share_sync_lock_and_preserve_cached_rows() -> None:
+    from app.market_readiness import MarketReadinessStore
+
+    conversation_store = MarketReadinessStore()
+    backtest_store = MarketReadinessStore()
+    automation = MarketAutomationStore()
+    provider = BlockingCalendarIndexProvider([
+        row("000905.SH", "20240103", pe=12.0, pe_ttm=11.0, pb=1.2),
+        row("000905.SH", "20240105", pe=14.0, pe_ttm=13.0, pb=1.4),
+    ])
+    automation.refresh_calendar(provider, start_date="20240102", end_date="20240105")
+    existing_provenance = provenance(seed="existing", retrieved_at="2026-10-01T12:00:00+00:00").as_dict()
+    conversation_store.index_indicators.import_rows(
+        "000905.SH", [
+            row("000905.SH", "20240102", pe=10.0, pe_ttm=9.0, pb=1.0),
+            row("000905.SH", "20240104", pe=13.0, pe_ttm=12.0, pb=1.3),
+        ],
+        provenance=existing_provenance,
+    )
+    fill_calls: list[str] = []
+    for store in (conversation_store, backtest_store):
+        original_fill = store.index_indicators.fill_missing_fields
+
+        def record_fill(*args, _original=original_fill, **kwargs):
+            fill_calls.append(str(args[0]))
+            return _original(*args, **kwargs)
+
+        store.index_indicators.fill_missing_fields = record_fill
+    before = conversation_store.index_indicators._execute("""SELECT trade_date,content_sha256,provenance_json,imported_at
+        FROM market_index_daily_basic WHERE index_symbol='000905.SH'
+          AND trade_date IN ('20240102','20240104') ORDER BY trade_date""")
+    conversation_requirement = build_index_valuation_requirement(
+        ["000905.SH"], "20240102", "20240105", ["pe", "pb"],
+    )
+    backtest_requirement = {
+        "schema_version": "market-data-requirement.v3",
+        "kind": "market_data",
+        "symbols": ["000001.SZ"],
+        "start_date": "20240102",
+        "end_date": "20240105",
+        "declared": {
+            "index_valuation": {"index_symbol": "000905.SH", "fields": ["pb", "pe"]},
+        },
+    }
+
+    def sync_backtest():
+        return sync_declared_inputs(
+            backtest_requirement, provider=provider, readiness_store=backtest_store,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        conversation = pool.submit(
+            sync_declared_inputs, conversation_requirement,
+            provider=provider, readiness_store=conversation_store,
+        )
+        assert provider.first_fetch_started.wait(timeout=5)
+        backtest = pool.submit(sync_backtest)
+        # The conversation fetch holds the per-symbol advisory transaction lock;
+        # let the backtest request contend before releasing the provider response.
+        assert not provider.second_fetch_started.wait(timeout=0.25)
+        provider.release_first_fetch.set()
+        assert conversation.result(timeout=5) == {"index_valuation": 2}
+        assert backtest.result(timeout=5)["index_valuation"] == 0
+
+    assert provider.fetch_count == 2
+    after = conversation_store.index_indicators._execute("""SELECT trade_date,content_sha256,provenance_json,imported_at
+        FROM market_index_daily_basic WHERE index_symbol='000905.SH'
+          AND trade_date IN ('20240102','20240104') ORDER BY trade_date""")
+    assert after == before
+    assert sorted((request.start_date, request.end_date) for request in provider.requests) == [
+        ("20240103", "20240103"), ("20240105", "20240105"),
+    ]
+    assert fill_calls == []
+    assert conversation_store.index_indicators.history_assess(conversation_requirement)["state"] == "ready"
+
+
 def test_market_readiness_integrates_index_valuation_evidence() -> None:
     from app.market_readiness import MarketReadinessStore
 
@@ -296,10 +517,7 @@ def test_market_readiness_integrates_index_valuation_evidence() -> None:
     store._execute("""INSERT INTO security_master_snapshot_members
         (snapshot_id,symbol,local_symbol,name,exchange,list_status,list_date,asset_type,content_sha256)
         VALUES ('sms_ready','000001.SZ','000001','Fixture','SZSE','L','20240102','stock','member')""")
-    store._execute("""INSERT INTO market_trading_sessions
-        (trade_date,exchange,is_open,data_source,request_fingerprint,retrieved_at,content_sha256,updated_at)
-        VALUES ('20240102','SSE',TRUE,'tushare','cal',now(),'cal2',now()),
-               ('20240103','SSE',TRUE,'tushare','cal',now(),'cal3',now())""")
+    MarketAutomationStore().refresh_calendar(FakeCalendarIndexProvider([]), start_date="20240102", end_date="20240103")
     store._execute("""INSERT INTO market_daily_bars
         (symbol,trade_date,open,high,low,close,adjust,asset_type,data_source,
          content_sha256,provenance_json,imported_at)
@@ -317,37 +535,50 @@ def test_market_readiness_integrates_index_valuation_evidence() -> None:
          corporate_action_row_count,content_sha256,provenance_json,verified_at)
         VALUES ('20240102',TRUE,TRUE,1,0,'supp2','{}',now()),
                ('20240103',TRUE,TRUE,0,0,'supp3','{}',now())""")
-    valuation = IndexIndicatorStore()
+    valuation = store.index_indicators
     valuation.import_rows(
-        "000300.SH", [row(trade_date="20240102"), row(trade_date="20240103")],
+        "000905.SH", [row("000905.SH", "20240102"), row("000905.SH", "20240103")],
         provenance=provenance().as_dict(),
     )
     requirement = store.requirement(
         symbols=["000001.SZ"], start_date="2024-01-02", end_date="2024-01-03",
         membership_fingerprint="a" * 64, security_master_snapshot_id="sms_ready",
-        data_requirements={"index_valuation": {"index_symbol": "000300.SH", "fields": ["pe", "total_mv"]}},
+        data_requirements={"index_valuation": {"index_symbol": "000905.SH", "fields": ["pe", "pb"]}},
     )
 
     ready = store.assess(requirement)
     assert ready["state"] == "ready"
     assert ready["ready_input_sha256"]
+    parts = [
+        store.requirement(
+            symbols=["000001.SZ"], start_date=day, end_date=day,
+            membership_fingerprint="a" * 64, security_master_snapshot_id="sms_ready",
+            data_requirements={"index_valuation": {"index_symbol": "000905.SH", "fields": ["pe", "pb"]}},
+        )
+        for day in ("2024-01-02", "2024-01-03")
+    ]
+    frozen = store.build_partitioned_ready_input(
+        parts, valuation_requirements=parts, readiness_assessments=[store.assess(part) for part in parts],
+    )
+    assert frozen["index_valuation_proof"]["data_version_sha256"] == ready["index_valuation_data_version_sha256"]
+    assert frozen["research_bars"][0]["index_daily_basic__pe"] == 11.2
 
-    store._execute("DELETE FROM market_index_daily_basic WHERE index_symbol='000300.SH' AND trade_date='20240103'")
+    store._execute("DELETE FROM market_index_daily_basic WHERE index_symbol='000905.SH' AND trade_date='20240103'")
     degraded = store.assess(requirement)
     assert degraded["state"] == "partial"
     assert degraded["missing_by_dataset"]["index_daily_basic"] == 1
 
     valuation.import_rows(
-        "000300.SH", [row(trade_date="20240103", pe=None)], provenance=provenance().as_dict(),
+        "000905.SH", [row("000905.SH", "20240103", pe=None)], provenance=provenance().as_dict(),
     )
     nulled = store.assess(requirement)
     assert nulled["missing_by_dataset"]["index_daily_basic_fields"] == 1
 
-    with pytest.raises(ValueError, match="unsupported field"):
+    with pytest.raises(ValueError, match="000905.SH"):
         store.assess(store.requirement(
             symbols=["000001.SZ"], start_date="2024-01-02", end_date="2024-01-03",
             membership_fingerprint="a" * 64, security_master_snapshot_id="sms_ready",
-            data_requirements={"index_valuation": {"index_symbol": "000300.SH", "fields": ["close"]}},
+            data_requirements={"index_valuation": {"index_symbol": "000300.SH", "fields": ["pe"]}},
         ))
 
 

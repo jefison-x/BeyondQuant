@@ -48,6 +48,10 @@ class MarketReadinessPersistenceError(RuntimeError):
     pass
 
 
+class MarketReadinessVersionChanged(ValueError):
+    """Frozen source inputs changed between readiness and signal materialization."""
+
+
 def _research_date(value: object, field: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field} must be YYYYMMDD")
@@ -462,11 +466,18 @@ class MarketReadinessStore(PgStoreMixin):
     ]
 
     def __init__(self, database_url: str | None = None) -> None:
+        from .index_indicators import IndexIndicatorStore
+
         try:
             super().__init__(database_url)
             self._backfill_index_snapshot_evidence()
+            self.index_indicators = IndexIndicatorStore(self.database_url)
         except SQLAlchemyError as error:
             raise MarketReadinessPersistenceError("market readiness storage is unavailable") from error
+
+    def close(self) -> None:
+        self.index_indicators.close()
+        super().close()
 
     @staticmethod
     def _verified_index_snapshot(
@@ -1848,6 +1859,8 @@ class MarketReadinessStore(PgStoreMixin):
             return response
 
     def assess(self, requirement: dict[str, object]) -> dict[str, object]:
+        if requirement.get("kind") == "index_valuation":
+            return self.index_indicators.history_assess(requirement)
         if requirement.get("kind") == "index_history":
             from .index_history import validate_index_history_requirement
             frozen = validate_index_history_requirement(requirement)
@@ -2010,27 +2023,34 @@ class MarketReadinessStore(PgStoreMixin):
             {"symbol": benchmark_symbol, "start": requirement["start_date"], "end": requirement["end_date"]},
         ) if benchmark_symbol else []
         benchmark_map = {str(row["trade_date"]): row for row in benchmark_rows}
-        from .index_indicators import VALUE_FIELDS as INDEX_DAILY_BASIC_VALUE_FIELDS
+        missing_dates: set[str] = set()
+        missing: list[dict[str, str]] = []
         index_valuation = declared.get("index_valuation")
-        valuation_symbol: str | None = None
-        valuation_fields: list[str] = []
-        valuation_map: dict[str, dict[str, object]] = {}
+        valuation_evidence: dict[str, object] = {}
         if index_valuation is not None:
+            from .index_valuation import build_index_valuation_requirement
+
             if not isinstance(index_valuation, dict):
                 raise ValueError("declared index_valuation is invalid")
-            valuation_symbol = str(index_valuation.get("index_symbol", "")).strip().upper()
-            valuation_fields = list(index_valuation.get("fields", []))
-            if not valuation_symbol or not valuation_fields:
-                raise ValueError("declared index_valuation requires index_symbol and fields")
-            if any(field not in INDEX_DAILY_BASIC_VALUE_FIELDS for field in valuation_fields):
-                raise ValueError("declared index_valuation contains an unsupported field")
-            valuation_rows = self._execute(
-                f"""SELECT trade_date,content_sha256,{', '.join(valuation_fields)}
-                    FROM market_index_daily_basic
-                    WHERE index_symbol=:symbol AND trade_date BETWEEN :start AND :end""",
-                {"symbol": valuation_symbol, "start": requirement["start_date"], "end": requirement["end_date"]},
+            valuation_requirement = build_index_valuation_requirement(
+                [index_valuation.get("index_symbol")], requirement["start_date"],
+                requirement["end_date"], index_valuation.get("fields"),
             )
-            valuation_map = {str(row["trade_date"]): row for row in valuation_rows}
+            valuation_assessment = self.index_indicators.history_assess(valuation_requirement)
+            valuation_evidence = {
+                "index_valuation_requirement_sha256": valuation_requirement["requirement_sha256"],
+                "index_valuation_state": valuation_assessment["state"],
+                "index_valuation_data_version_sha256": valuation_assessment["ready_input_sha256"],
+            }
+            for item in valuation_assessment["missing"]:
+                dataset = (
+                    "index_daily_basic_fields" if item["reason"] == "index_daily_basic_fields_missing"
+                    else item["dataset"]
+                )
+                missing.append({
+                    "symbol": item.get("symbol", "*"), "trade_date": item["trade_date"], "dataset": dataset,
+                })
+                missing_dates.add(item["trade_date"])
         daily_basic_fields = list(declared.get("daily_basic", []))
         daily_basic_rows = self._execute(
             """SELECT symbol,trade_date,content_sha256 FROM market_daily_basic
@@ -2071,8 +2091,6 @@ class MarketReadinessStore(PgStoreMixin):
                  "end": requirement.get("financial_report_end_date")},
             )
         } if fundamental_fields else {}
-        missing_dates: set[str] = set()
-        missing: list[dict[str, str]] = []
         ready_cells: list[dict[str, object]] = []
         effective_supplements: dict[tuple[str, str], dict[str, object]] = {}
         incomplete_action_cells: set[tuple[str, str]] = set()
@@ -2125,15 +2143,6 @@ class MarketReadinessStore(PgStoreMixin):
             for trade_date in dates:
                 if trade_date not in benchmark_map:
                     missing.append({"symbol": str(benchmark_symbol), "trade_date": trade_date, "dataset": "index_daily"})
-                    missing_dates.add(trade_date)
-        if valuation_symbol:
-            for trade_date in dates:
-                valuation_row = valuation_map.get(trade_date)
-                if valuation_row is None:
-                    missing.append({"symbol": str(valuation_symbol), "trade_date": trade_date, "dataset": "index_daily_basic"})
-                    missing_dates.add(trade_date)
-                elif any(valuation_row.get(field) is None for field in valuation_fields):
-                    missing.append({"symbol": str(valuation_symbol), "trade_date": trade_date, "dataset": "index_daily_basic_fields"})
                     missing_dates.add(trade_date)
         if index_universe:
             for period in weight_periods:
@@ -2220,11 +2229,8 @@ class MarketReadinessStore(PgStoreMixin):
             "requirement_sha256": requirement["requirement_sha256"], "cells": ready_cells,
             "corporate_actions": [str(row["content_sha256"]) for row in action_rows],
             "benchmark": [str(row["content_sha256"]) for row in benchmark_rows],
-            "index_valuation": [
-                str(row["content_sha256"]) for row in sorted(
-                    valuation_map.values(), key=lambda item: str(item["trade_date"]),
-                )
-            ],
+            "index_valuation": [],
+            **valuation_evidence,
             "index_weights": [str(row["content_sha256"]) for row in weight_rows],
             "financial_completeness": [str(row["content_sha256"]) for row in financial_complete.values()],
         })
@@ -2240,7 +2246,116 @@ class MarketReadinessStore(PgStoreMixin):
             },
             "calendar_complete": calendar_complete,
             "ready_input_sha256": ready_identity,
+            **valuation_evidence,
         }
+
+    def _load_approved_index_valuation(
+        self, requirement: dict[str, object], declared: dict[str, object], *,
+        valuation_requirements: list[dict[str, object]] | None = None,
+        readiness_assessments: list[dict[str, object]] | None = None,
+    ) -> tuple[dict[str, dict[str, object]], dict[str, object]]:
+        """Load one verified CSI 500 valuation version and its used series."""
+        from .index_valuation import build_index_valuation_requirement
+
+        raw_scope = declared.get("index_valuation")
+        if not isinstance(raw_scope, dict):
+            raise ValueError("declared index_valuation is invalid")
+        symbol = str(raw_scope.get("index_symbol", "")).strip().upper()
+        fields = raw_scope.get("fields")
+        if symbol != "000905.SH" or not isinstance(fields, list):
+            raise ValueError("declared index_valuation is outside the approved scope")
+        frozen = build_index_valuation_requirement(
+            [symbol], requirement["start_date"], requirement["end_date"], fields,
+        )
+        with self.index_indicators._transaction() as connection:
+            execute(connection, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            assessment, verified_rows = self.index_indicators._history_assess_in_connection(
+                frozen, connection,
+            )
+            if valuation_requirements is not None or readiness_assessments is not None:
+                if (
+                    not isinstance(valuation_requirements, list)
+                    or not isinstance(readiness_assessments, list)
+                    or len(valuation_requirements) != len(readiness_assessments)
+                ):
+                    raise ValueError("partitioned index valuation readiness proof is incomplete")
+                for partition, prior in zip(valuation_requirements, readiness_assessments):
+                    if not isinstance(prior, dict):
+                        raise ValueError("partitioned index valuation readiness proof is invalid")
+                    partition_requirement = build_index_valuation_requirement(
+                        [symbol], partition["start_date"], partition["end_date"], fields,
+                    )
+                    if prior.get("index_valuation_requirement_sha256") != partition_requirement["requirement_sha256"]:
+                        raise ValueError("partitioned index valuation requirement changed before freezing")
+                    current, _ = self.index_indicators._history_assess_in_connection(
+                        partition_requirement, connection,
+                    )
+                    if (
+                        current.get("state") != prior.get("index_valuation_state")
+                        or current.get("ready_input_sha256")
+                        != prior.get("index_valuation_data_version_sha256")
+                    ):
+                        raise MarketReadinessVersionChanged(
+                            "index valuation source version changed after readiness"
+                        )
+        data_version = assessment.get("ready_input_sha256")
+        if assessment.get("state") != "ready" or not isinstance(data_version, str):
+            raise MarketReadinessVersionChanged("verified index valuation input changed before freezing")
+        expected_rows = int(assessment.get("required_session_count") or 0)
+        if expected_rows < 1 or len(verified_rows) != expected_rows:
+            raise ValueError("verified index valuation input contains no sessions")
+
+        valuation_by_date: dict[str, dict[str, object]] = {}
+        used_rows: list[dict[str, object]] = []
+        canonical_fields = list(frozen["fields"])
+        for row in verified_rows:
+            trade_date = str(row.get("trade_date", ""))
+            values = row.get("values")
+            units = row.get("units")
+            if (
+                row.get("index_symbol") != symbol or row.get("data_source") != "tushare"
+                or not re.fullmatch(r"[0-9]{8}", trade_date)
+                or not isinstance(values, dict) or not isinstance(units, dict)
+                or trade_date in valuation_by_date
+            ):
+                raise ValueError("verified index valuation row is invalid")
+            selected_values: dict[str, object] = {}
+            selected_units: dict[str, object] = {}
+            for field in canonical_fields:
+                value = values.get(field)
+                if (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value))
+                ):
+                    raise ValueError("verified index valuation row has a missing field")
+                selected_values[field] = float(value)
+                selected_units[field] = units.get(field)
+            row_hash = row.get("content_sha256")
+            if not isinstance(row_hash, str) or not _SHA256.fullmatch(row_hash):
+                raise ValueError("verified index valuation row hash is invalid")
+            valuation_by_date[trade_date] = selected_values
+            used_rows.append({
+                "symbol": symbol, "trade_date": trade_date,
+                "values": selected_values, "units": selected_units,
+                "data_source": "tushare", "content_sha256": row_hash,
+            })
+        used_rows.sort(key=lambda item: str(item["trade_date"]))
+        if len(valuation_by_date) != expected_rows:
+            raise ValueError("verified index valuation rows contain duplicate sessions")
+        proof = {
+            "schema_version": "index-valuation-input-proof.v1",
+            "index_symbol": symbol,
+            "fields": canonical_fields,
+            "requirement_sha256": frozen["requirement_sha256"],
+            "data_version_sha256": data_version,
+            "input_sha256": _hash({
+                "schema_version": "index-valuation-used-input.v1",
+                "requirement_sha256": frozen["requirement_sha256"],
+                "data_version_sha256": data_version,
+                "rows": used_rows,
+            }),
+        }
+        return valuation_by_date, proof
 
     def list_ready_bars(
         self, requirement: dict[str, object], *, row_limit: int = MAX_REQUIRED_CELLS + 1,
@@ -2267,6 +2382,8 @@ class MarketReadinessStore(PgStoreMixin):
 
     def build_ready_input(
         self, requirement: dict[str, object], *, row_limit: int = MAX_REQUIRED_CELLS + 1,
+        valuation_requirements: list[dict[str, object]] | None = None,
+        readiness_assessments: list[dict[str, object]] | None = None,
     ) -> dict[str, object]:
         rows = self.list_ready_bars(requirement, row_limit=row_limit)
         if len(rows) >= row_limit:
@@ -2278,6 +2395,17 @@ class MarketReadinessStore(PgStoreMixin):
         daily_basic_fields = list(declared.get("daily_basic", []))
         fundamental_fields = list(declared.get("fundamentals", []))
         index_universe = declared.get("index_universe")
+        valuation_by_date: dict[str, dict[str, object]] = {}
+        index_valuation_proof: dict[str, object] | None = None
+        index_valuation = declared.get("index_valuation")
+        if index_valuation is not None:
+            valuation_by_date, index_valuation_proof = self._load_approved_index_valuation(
+                requirement, declared, valuation_requirements=valuation_requirements,
+                readiness_assessments=readiness_assessments,
+            )
+        valuation_fields = (
+            list(index_valuation.get("fields", [])) if isinstance(index_valuation, dict) else []
+        )
         anchors: dict[str, float] = {}
         for row in rows:
             anchors[str(row["symbol"])] = float(row.get("adj_factor") or 1.0)
@@ -2311,6 +2439,12 @@ class MarketReadinessStore(PgStoreMixin):
                 basic_values = {}
             for field in daily_basic_fields:
                 adjusted[f"daily_basic__{field}"] = basic_values.get(field)
+            if index_valuation_proof is not None:
+                valuation_values = valuation_by_date.get(date)
+                if not isinstance(valuation_values, dict):
+                    raise ValueError("verified index valuation input does not cover a research bar date")
+                for field in valuation_fields:
+                    adjusted[f"index_daily_basic__{field}"] = valuation_values[field]
             research_bars.append(adjusted)
             research_multipliers.append(multiplier)
         actions = self._execute(
@@ -2391,7 +2525,7 @@ class MarketReadinessStore(PgStoreMixin):
             }
             for row in benchmark_rows
         ]
-        identity = _hash({
+        identity_document: dict[str, object] = {
             "raw_bars": raw_bars, "research_bars": research_bars,
             "adjustment_factors": [
                 {"symbol": str(row["symbol"]), "trade_date": str(row["trade_date"]),
@@ -2403,7 +2537,10 @@ class MarketReadinessStore(PgStoreMixin):
             "benchmark": benchmark,
             "index_weight_hashes": [str(row["content_sha256"]) for row in weight_rows],
             "financial_hashes": [str(row["content_sha256"]) for row in financial_rows],
-        })
+        }
+        if index_valuation_proof is not None:
+            identity_document["index_valuation_proof"] = index_valuation_proof
+        identity = _hash(identity_document)
         adjustment_factors = [
             {
                 "symbol": str(row["symbol"]),
@@ -2416,10 +2553,14 @@ class MarketReadinessStore(PgStoreMixin):
                 "research_multipliers": research_multipliers,
                 "adjustment_factors": adjustment_factors,
                 "corporate_actions": normalized_actions, "benchmark": benchmark,
-                "declared": declared, "research_view_sha256": identity}
+                "declared": declared, "research_view_sha256": identity,
+                **({"index_valuation_proof": index_valuation_proof}
+                   if index_valuation_proof is not None else {})}
 
     def build_partitioned_ready_input(
         self, requirements: list[dict[str, object]], *, row_limit: int = AGGREGATE_ROW_LIMIT,
+        valuation_requirements: list[dict[str, object]] | None = None,
+        readiness_assessments: list[dict[str, object]] | None = None,
     ) -> dict[str, object]:
         """Build one continuous research view after bounded partitions are verified."""
         if not requirements or len(requirements) > 32:
@@ -2437,4 +2578,26 @@ class MarketReadinessStore(PgStoreMixin):
         aggregate = dict(first)
         aggregate["start_date"] = ordered[0]["start_date"]
         aggregate["end_date"] = ordered[-1]["end_date"]
-        return self.build_ready_input(aggregate, row_limit=row_limit)
+        if valuation_requirements is None and readiness_assessments is None:
+            return self.build_ready_input(aggregate, row_limit=row_limit)
+        if (
+            not isinstance(valuation_requirements, list)
+            or not isinstance(readiness_assessments, list)
+            or len(valuation_requirements) != len(readiness_assessments)
+        ):
+            raise ValueError("partitioned market readiness proofs are incomplete")
+        by_requirement = {
+            str(item["requirement_sha256"]): (item, assessment)
+            for item, assessment in zip(valuation_requirements, readiness_assessments)
+        }
+        try:
+            ordered_proofs = [
+                by_requirement[str(item["requirement_sha256"])] for item in ordered
+            ]
+        except KeyError as error:
+            raise ValueError("partitioned market readiness proof does not match its requirements") from error
+        return self.build_ready_input(
+            aggregate, row_limit=row_limit,
+            valuation_requirements=[item for item, _ in ordered_proofs],
+            readiness_assessments=[assessment for _, assessment in ordered_proofs],
+        )

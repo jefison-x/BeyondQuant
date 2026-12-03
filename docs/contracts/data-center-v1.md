@@ -40,10 +40,10 @@ Coverage 审计已持久化 observations：total rows/symbols/date bounds、prov
 ## Market data capabilities
 
 `GET /api/product/data-center/capabilities` returns `market-data-capabilities.v1`
-for authenticated callers. It lists the four enabled research datasets, their
+for authenticated callers. It lists the enabled research datasets, their
 query modes, fields, units and approved strategy uses. Observed coverage is the
 first and last persisted trade date or announcement date. Index observations
-are listed separately for the two supported symbols. An empty window list
+are listed separately for the supported symbols. An empty window list
 means that the data centre has no observed dates for that dataset.
 
 Date bounds do not establish uninterrupted coverage, field availability or

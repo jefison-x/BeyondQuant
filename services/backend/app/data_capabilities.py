@@ -3,6 +3,7 @@
 from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
 from .db import execute, fetch_one
 from .index_history import SUPPORTED_INDEX_HISTORY_SYMBOLS
+from .index_valuation import INDEX_VALUATION_FIELDS, INDEX_VALUATION_SYMBOL
 
 
 _DATASETS = (
@@ -43,6 +44,12 @@ _DATASETS = (
         "units": {"price": "index_point", "volume": "lots", "amount": "thousand_cny"},
         "read_tool": "byq_market_index_daily", "backtest_use": "benchmark",
     },
+    {
+        "id": "index_valuation", "label": "指数历史估值", "endpoint": "index_dailybasic",
+        "market": "中证 500", "modes": ["series"], "symbols": [INDEX_VALUATION_SYMBOL],
+        "fields": sorted(INDEX_VALUATION_FIELDS), "units": dict.fromkeys(sorted(INDEX_VALUATION_FIELDS), "ratio"),
+        "read_tool": "byq_market_index_daily", "backtest_use": "declared_fields",
+    },
 )
 
 
@@ -63,6 +70,10 @@ def market_data_capabilities(connection) -> dict[str, object]:
             SELECT min(announcement_date) AS start_date, max(announcement_date) AS end_date
             FROM market_financial_indicators WHERE data_source='tushare'
         """)),
+        "index_valuation": ("trade_date", fetch_one(connection, """
+            SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
+            FROM market_index_daily_basic WHERE index_symbol=:symbol AND data_source='tushare'
+        """, {"symbol": INDEX_VALUATION_SYMBOL})),
     }
     index_windows = []
     for symbol in sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS):

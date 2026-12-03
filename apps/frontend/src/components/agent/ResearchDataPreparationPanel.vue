@@ -13,6 +13,7 @@ import {
 import type { DataReadinessResult } from "@/api/types";
 import {
   FINANCIAL_FIELDS,
+  INDEX_VALUATION_FIELD_LABELS,
   formatResearchPreparationDate,
   normalizeResearchPreparationScope,
   type ResearchPreparationScope,
@@ -79,6 +80,8 @@ const preparationMatchesCurrentScope = computed(() => Boolean(preparation.value 
   && sameScope(preparation.value.scope, checkedScope.value)));
 const autoContinuationStatus = computed(() => preparation.value?.auto_continuation?.status ?? null);
 const isIndexHistory = computed(() => preparation.value?.scope.asset_type === "index");
+const isIndexValuation = computed(() => isIndexHistory.value
+  && Boolean(preparation.value?.scope.data_requirements.index_valuation?.length));
 const completionId = computed(() => autoContinuationStatus.value === "succeeded"
   ? preparation.value?.request_id ?? "succeeded" : "");
 const showCompletionNotice = computed(() => Boolean(completionId.value && completionId.value !== dismissedCompletionId.value));
@@ -117,31 +120,46 @@ const automaticStatusLabel = computed(() => {
   if (status === "dispatching") return "数据已核验，正在原会话自动继续研究。";
   if (status === "bound") return "小巴已在原会话继续研究；如需停止当前回复，请使用会话下方的“停止本轮”。";
   if (isIndexHistory.value) {
-    if (status === "failed") return preparation.value?.error ?? "本次续研未能读取已核验的指数数据。";
-    if (status === "cancelled") return "已停止自动续研。";
+    if (status === "failed") return preparation.value?.error ?? (isIndexValuation.value
+      ? "本次续研未能读取已核验的指数估值数据。" : "本次续研未能读取已核验的指数数据。");
+    if (status === "cancelled") return isIndexValuation.value ? "已停止指数估值自动续研。" : "已停止自动续研。";
     return preparation.value?.error ?? "";
   }
   if (status === "failed") return "自动续研未完成。可展开数据准备面板手动检查或准备数据。";
   if (status === "cancelled") return "自动续研已停止。可展开数据准备面板手动检查或准备数据。";
   return "";
 });
-const preparationStatusLabel = computed(() => autoContinuationStatus.value ? ({
-  waiting: "等待自动续研",
-  dispatching: "正在自动续研",
-  bound: "小巴正在继续研究",
-  succeeded: "已自动继续研究",
-  failed: "自动续研未完成",
-  cancelled: "已停止自动续研",
-} satisfies Record<AutoContinuationStatus, string>)[autoContinuationStatus.value] : ({
-  queued: "补数请求已排队",
-  running: "补数正在处理中",
-  failed: "补数失败",
-  completed: "补数任务已结束，请复查数据覆盖",
-  ready: "该范围当前已就绪，请复查数据覆盖",
-  not_published: "所需行情尚未发布，暂未创建补数任务",
-}[preparation.value?.status ?? ""] ?? (preparation.value ? "数据准备状态待核对" : "")));
+const preparationStatusLabel = computed(() => {
+  if (autoContinuationStatus.value) {
+    const label = ({
+      waiting: "等待自动续研",
+      dispatching: "正在自动续研",
+      bound: "小巴正在继续研究",
+      succeeded: "已自动继续研究",
+      failed: "自动续研未完成",
+      cancelled: "已停止自动续研",
+    } satisfies Record<AutoContinuationStatus, string>)[autoContinuationStatus.value];
+    return isIndexValuation.value ? `指数估值：${label}` : label;
+  }
+  if (isIndexValuation.value) return ({
+    queued: "指数估值补数请求已排队",
+    running: "指数估值数据正在准备",
+    failed: "指数估值补数失败",
+    completed: "指数估值补数任务已结束，请复查数据覆盖",
+    ready: "指数估值范围当前已就绪，请复查数据覆盖",
+    not_published: "所需指数估值尚未发布，暂未创建补数任务",
+  }[preparation.value?.status ?? ""] ?? "指数估值数据准备状态待核对");
+  return ({
+    queued: "补数请求已排队",
+    running: "补数正在处理中",
+    failed: "补数失败",
+    completed: "补数任务已结束，请复查数据覆盖",
+    ready: "该范围当前已就绪，请复查数据覆盖",
+    not_published: "所需行情尚未发布，暂未创建补数任务",
+  }[preparation.value?.status ?? ""] ?? (preparation.value ? "数据准备状态待核对" : ""));
+});
 const preparationScopeLabel = computed(() => preparation.value
-  ? `${preparation.value.scope.symbols.join("、")} · ${formatResearchPreparationDate(preparation.value.scope.start_date)} 至 ${formatResearchPreparationDate(preparation.value.scope.end_date)}`
+  ? `${isIndexValuation.value ? "中证500历史估值（" + (preparation.value.scope.data_requirements.index_valuation ?? []).map((field) => INDEX_VALUATION_FIELD_LABELS[field as keyof typeof INDEX_VALUATION_FIELD_LABELS] ?? field).join("、") + "） · " : ""}${preparation.value.scope.symbols.join("、")} · ${formatResearchPreparationDate(preparation.value.scope.start_date)} 至 ${formatResearchPreparationDate(preparation.value.scope.end_date)}`
   : "");
 const retryEligible = computed(() => Boolean(preparationMatchesCurrentScope.value && preparation.value?.request_id
   && preparation.value.retry_token && preparation.value.status === "failed"
@@ -266,7 +284,8 @@ function sameScope(left: ResearchPreparationScope, right: ResearchPreparationSco
     && left.end_date === right.end_date
     && left.use_case === right.use_case
     && sameSet(left.data_requirements.daily_basic ?? [], right.data_requirements.daily_basic ?? [])
-    && sameSet(left.data_requirements.fundamentals ?? [], right.data_requirements.fundamentals ?? []);
+    && sameSet(left.data_requirements.fundamentals ?? [], right.data_requirements.fundamentals ?? [])
+    && sameSet(left.data_requirements.index_valuation ?? [], right.data_requirements.index_valuation ?? []);
 }
 
 function parseReceipt(value: unknown): ConversationResearchPreparationReceipt | null {

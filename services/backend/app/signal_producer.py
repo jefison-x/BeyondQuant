@@ -22,6 +22,7 @@ from packages.contracts.bars_frame import (
 from .backtest import normalize_signal_snapshot, signal_snapshot_content_sha256
 from .db import PgStoreMixin, execute, fetch_one
 from .market_plan import aggregate_market_readiness
+from .market_readiness import MarketReadinessVersionChanged
 from .research import ResearchStore
 
 
@@ -245,6 +246,7 @@ def prepare_signal_job_input(
     corporate_actions: list[dict[str, object]] | None = None,
     benchmark: list[dict[str, object]] | None = None,
     declared: dict[str, object] | None = None,
+    index_valuation_proof: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Build the secret-free immutable document handed to the coordinator.
 
@@ -283,6 +285,8 @@ def prepare_signal_job_input(
     }
     if data_readiness is not None:
         document["data_readiness"] = data_readiness
+    if index_valuation_proof is not None:
+        document["index_valuation_proof"] = index_valuation_proof
     _reject_secrets(document)
     encoded = _canonical(document)
     if len(encoded) > MAX_JOB_BYTES:
@@ -611,6 +615,29 @@ class SignalJobStore(PgStoreMixin):
             raise SignalProducerNotFound("signal producer job not found")
         return self._public_row(row)
 
+    def find_completed_result_artifact(
+        self,
+        result_artifact_id: object,
+        *,
+        trusted_owner: str,
+        trusted_workspace: str,
+        task_id: object,
+        strategy_version_artifact_id: object,
+    ) -> dict[str, object] | None:
+        """Prove an immutable signal snapshot came from this exact completed job."""
+        artifact_id = _text(result_artifact_id, "result_artifact_id", 128)
+        task = _identifier(task_id, "task_id")
+        strategy_version = _identifier(strategy_version_artifact_id, "strategy_version_artifact_id")
+        row = self._fetch_one(
+            """SELECT job_id,status,result_artifact_id FROM signal_producer_jobs
+               WHERE result_artifact_id=:artifact AND owner_principal=:owner
+                 AND workspace_id=:workspace AND task_id=:task
+                 AND strategy_version_artifact_id=:strategy AND status='completed'""",
+            {"artifact": artifact_id, "owner": trusted_owner, "workspace": trusted_workspace,
+             "task": task, "strategy": strategy_version},
+        )
+        return dict(row) if row is not None else None
+
     def list_jobs(self, *, trusted_owner: str, limit: int = 50, offset: int = 0) -> dict[str, object]:
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 100:
             raise ValueError("limit must be between 1 and 100")
@@ -845,10 +872,20 @@ def promote_waiting_signal_jobs(jobs: SignalJobStore, readiness_store: object, a
                         retry_terminal=False,
                     )
             continue
-        ready_input = (
-            readiness_store.build_partitioned_ready_input(requirements)
-            if len(requirements) > 1 else readiness_store.build_ready_input(requirements[0])
-        )
+        valuation_checks = {}
+        if "index_valuation_requirement_sha256" in assessments[0]:
+            if not assessment["required_session_count"]:
+                jobs.fail_waiting(str(row["job_id"]), "market_data_no_sessions", "所选回测区间没有开市日。")
+                continue
+            valuation_checks = {"valuation_requirements": requirements, "readiness_assessments": assessments}
+        try:
+            ready_input = (
+                readiness_store.build_partitioned_ready_input(requirements, **valuation_checks)
+                if len(requirements) > 1 else readiness_store.build_ready_input(requirements[0], **valuation_checks)
+            )
+        except MarketReadinessVersionChanged:
+            logger.info("signal job %s stays waiting_for_data: valuation version changed during preparation", row["job_id"])
+            continue
         bars = list(ready_input["bars"])
         aggregate_requirement = requirement if isinstance(requirement, dict) else requirements[0]
         data_readiness = {
@@ -875,6 +912,10 @@ def promote_waiting_signal_jobs(jobs: SignalJobStore, readiness_store: object, a
             corporate_actions=list(ready_input["corporate_actions"]),
             benchmark=list(ready_input.get("benchmark", [])),
             declared=dict(ready_input.get("declared", {})),
+            index_valuation_proof=(
+                dict(ready_input["index_valuation_proof"])
+                if isinstance(ready_input.get("index_valuation_proof"), dict) else None
+            ),
         )
         jobs.promote_ready(str(row["job_id"]), document, str(assessment["ready_input_sha256"]))
         logger.info(
@@ -1000,6 +1041,8 @@ class SignalProducerCoordinator:
                 "source": {
                     "producer": EXECUTION_PROFILE,
                     "data_readiness": input_document.get("data_readiness", {}),
+                    **({"index_valuation_proof": input_document["index_valuation_proof"]}
+                       if isinstance(input_document.get("index_valuation_proof"), dict) else {}),
                 },
             },
             strategy_version_artifact_id=strategy["strategy_version_artifact_id"],

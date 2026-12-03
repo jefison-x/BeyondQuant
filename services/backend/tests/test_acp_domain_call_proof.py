@@ -2072,3 +2072,28 @@ def test_index_continuation_allows_only_its_verified_scope_version_and_pages():
             check(scope, other_tool, {}, data_version=version)
     with pytest.raises(AgentUnauthorized):
         check({**scope, "asset_type": None}, tool, arguments, data_version=version)
+
+
+def test_index_valuation_continuation_binds_the_exact_fields_as_well_as_the_version():
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments as check
+
+    scope = {
+        "asset_type": "index", "symbols": ["000905.SH"],
+        "start_date": "20211129", "end_date": "20261124",
+        "data_requirements": {"index_valuation": ["pb", "pe_ttm"]},
+    }
+    version = "a" * 64
+    tool = "byq_market_index_daily"
+    arguments = {
+        "symbols": ["000905.SH"], "start_date": "2021-11-29", "end_date": "2026-11-24",
+        "data_version": version, "fields": ["pe_ttm", "pb"],
+    }
+    check(scope, tool, arguments, data_version=version)
+    for changes in ({"fields": ["pe_ttm"]}, {"fields": ["pb", "pe", "pe_ttm"]}, {"fields": None},
+                    {"fields": ["pb", "pb"]}, {"symbols": ["000300.SH"]},
+                    {"end_date": "2026-11-23"}, {"data_version": "b" * 64}):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, {**arguments, **changes}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check({**scope, "data_requirements": {}}, tool, arguments, data_version=version)

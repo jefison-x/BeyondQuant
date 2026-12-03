@@ -117,3 +117,31 @@ def test_strategy_version_freezes_only_closed_declared_data_dependencies() -> No
     }
     with pytest.raises(StrategyValidationError, match="unsupported fields"):
         prepare_strategy(strategy_payload(data_requirements={"daily_basic": ["future_magic"]}))
+
+
+def test_strategy_version_canonicalizes_approved_index_valuation_scope() -> None:
+    prepared = prepare_strategy(strategy_payload(data_requirements={
+        "index_valuation": {"index_symbol": "000905.sh", "fields": ["pb", "pe_ttm", "pb"]},
+    }))
+
+    assert prepared["snapshot"]["data_requirements"] == {
+        "index_valuation": {"index_symbol": "000905.SH", "fields": ["pb", "pe_ttm"]},
+    }
+    assert validate_version_content(strategy_version_content(prepared)) == strategy_version_content(prepared)
+
+
+@pytest.mark.parametrize(
+    "valuation",
+    [
+        {"index_symbol": "000300.SH", "fields": ["pe"]},
+        {"index_symbol": "000905.SH", "fields": ["total_mv"]},
+        {"index_symbol": "000905.SH", "fields": []},
+        {"index_symbol": "000905.SH", "fields": ["pe", "pe_ttm", "pb", "pe"]},
+        {"index_symbol": "000905.SH", "fields": ["pe"], "as_of": "2026-01-01"},
+    ],
+)
+def test_strategy_version_rejects_index_valuation_outside_approved_scope(
+    valuation: dict[str, object],
+) -> None:
+    with pytest.raises(StrategyValidationError):
+        prepare_strategy(strategy_payload(data_requirements={"index_valuation": valuation}))

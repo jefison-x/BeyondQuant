@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .data_provider import (
     DailyRequest,
+    IndexDailyBasicRequest,
     ProviderError,
     ProviderProtocolError,
     TradingCalendarRequest,
@@ -1575,11 +1576,105 @@ def _sync_missing_index_daily(
     return imported
 
 
+def _sync_index_valuation_requirement(
+    requirement: dict[str, object], *, provider: TushareProvider,
+    readiness_store: MarketReadinessStore,
+) -> int:
+    """Serialize cache check, bounded Tushare fetch and verified import per index."""
+    from .index_valuation import validate_index_valuation_requirement
+
+    frozen = validate_index_valuation_requirement(requirement)
+    indicator_store = readiness_store.index_indicators
+    imported = 0
+    symbol = str(frozen["symbols"][0])
+    with indicator_store._transaction() as connection:
+        execute(connection, "SELECT pg_advisory_xact_lock(hashtextextended(:key,0))",
+                {"key": f"market-index-valuation-sync.v1:{symbol}"})
+        assessment = indicator_store.history_assess(frozen, connection=connection)
+        if assessment["state"] in {"ready", "no_sessions", "not_published"} or not assessment["calendar_complete"]:
+            return 0
+        missing_dates = list(assessment["missing_trade_dates"])
+        if not missing_dates:
+            return 0
+        repair_plan = assessment.get("repair_plan")
+        open_dates = repair_plan.get("session_dates") if isinstance(repair_plan, dict) else None
+        if not isinstance(open_dates, list) or any(not isinstance(value, str) for value in open_dates):
+            raise ValueError("verified index valuation session dates are unavailable")
+        missing_set = set(missing_dates)
+        if not missing_set.issubset(set(open_dates)):
+            raise ProviderProtocolError("index valuation gaps do not match the verified trading calendar")
+
+        missing_runs: list[list[str]] = []
+        current_run: list[str] = []
+        for trade_date in open_dates:
+            if trade_date in missing_set:
+                current_run.append(trade_date)
+            elif current_run:
+                missing_runs.append(current_run)
+                current_run = []
+        if current_run:
+            missing_runs.append(current_run)
+
+        ranges = [
+            date_range
+            for run in missing_runs
+            for date_range in readiness_store._bounded_missing_ranges(run, max_days=401)
+        ]
+        for date_range in ranges:
+            chunk_start_text = date_range["start_date"]
+            chunk_end_text = date_range["end_date"]
+            requested_dates = {
+                value for value in missing_dates if chunk_start_text <= value <= chunk_end_text
+            }
+            null_fields = " OR ".join(f"{field} IS NULL" for field in frozen["fields"])
+            existing_gaps = execute(connection, f"""SELECT trade_date
+                FROM market_index_daily_basic
+                WHERE index_symbol=:symbol AND trade_date BETWEEN :start AND :end
+                  AND ({null_fields})""", {
+                    "symbol": symbol, "start": chunk_start_text, "end": chunk_end_text,
+                })
+            existing_gap_dates = {str(row["trade_date"]) for row in existing_gaps}
+            result = provider.fetch_index_daily_basic(IndexDailyBasicRequest(
+                ts_code=symbol, start_date=chunk_start_text, end_date=chunk_end_text,
+            ))
+            provider_rows = list(result.rows)
+            if any(
+                str(getattr(row, "ts_code", "")).strip().upper() != symbol
+                or not chunk_start_text <= str(getattr(row, "trade_date", "")) <= chunk_end_text
+                or str(getattr(row, "trade_date", "")) not in requested_dates
+                for row in provider_rows
+            ):
+                raise ProviderProtocolError("provider returned index valuation data outside the request")
+            provenance = result.provenance.as_dict()
+            imported_report = indicator_store.import_rows(
+                symbol, provider_rows, provenance=provenance, _connection=connection,
+            )
+            existing_gap_rows = [
+                row for row in provider_rows
+                if str(getattr(row, "trade_date", "")) in existing_gap_dates
+            ]
+            fill_report = {"filled": 0}
+            if existing_gap_rows:
+                fill_report = indicator_store.fill_missing_fields(
+                    symbol, existing_gap_rows, provenance=provenance,
+                    fields=list(frozen["fields"]), _connection=connection,
+                )
+            imported += int(imported_report["inserted"]) + int(fill_report["filled"])
+    return imported
+
+
 def sync_declared_inputs(
     requirement: dict[str, object], *, provider: TushareProvider,
     readiness_store: MarketReadinessStore,
 ) -> dict[str, int]:
     """Fill only the bounded optional inputs frozen by a strategy version."""
+    if requirement.get("kind") == "index_valuation":
+        from .index_valuation import validate_index_valuation_requirement
+
+        frozen = validate_index_valuation_requirement(requirement)
+        return {"index_valuation": _sync_index_valuation_requirement(
+            frozen, provider=provider, readiness_store=readiness_store,
+        )}
     if requirement.get("kind") == "index_history":
         from .index_history import validate_index_history_requirement
         frozen = validate_index_history_requirement(requirement)
@@ -1594,7 +1689,7 @@ def sync_declared_inputs(
     declared = requirement.get("declared", {})
     if not isinstance(declared, dict):
         raise ValueError("declared data requirement is invalid")
-    counts = {"benchmark": 0, "index_weights": 0, "daily_basic": 0, "financial": 0}
+    counts = {"benchmark": 0, "index_weights": 0, "daily_basic": 0, "financial": 0, "index_valuation": 0}
     benchmark_symbol = declared.get("benchmark")
     if benchmark_symbol:
         counts["benchmark"] += _sync_missing_index_daily(
@@ -1613,6 +1708,23 @@ def sync_declared_inputs(
             counts["index_weights"] += readiness_store.import_index_weights(
                 str(index_universe), str(period), list(result.weights), result.provenance.as_dict(),
             )
+    raw_index_valuation = declared.get("index_valuation")
+    if raw_index_valuation is not None:
+        from .index_valuation import build_index_valuation_requirement
+
+        if not isinstance(raw_index_valuation, dict):
+            raise ValueError("declared index_valuation is invalid")
+        valuation_symbol = raw_index_valuation.get("index_symbol")
+        valuation_fields = raw_index_valuation.get("fields")
+        if not isinstance(valuation_symbol, str) or not isinstance(valuation_fields, list):
+            raise ValueError("declared index_valuation requires index_symbol and fields")
+        valuation_requirement = build_index_valuation_requirement(
+            [valuation_symbol], requirement.get("start_date"), requirement.get("end_date"),
+            valuation_fields,
+        )
+        counts["index_valuation"] += _sync_index_valuation_requirement(
+            valuation_requirement, provider=provider, readiness_store=readiness_store,
+        )
     if declared.get("daily_basic"):
         sessions = readiness_store._execute(
             """SELECT trade_date FROM market_trading_sessions

@@ -21,7 +21,7 @@
       "route_id": "/agent",
       "route_parent_capability_id": "xiaoba-research-conversation",
       "audience": "USER",
-      "purpose": "在当前个人研究会话检查股票日线、估值、财务或宽基指数日线覆盖。助手可自动准备已支持的数据缺口，并在原会话复查和续研。",
+      "purpose": "在当前个人研究会话检查股票日线、估值、财务、宽基指数日线或中证500历史估值覆盖。助手可自动准备已支持的数据缺口，并在原会话复查和续研。",
       "keywords": [
         "准备研究数据",
         "研究数据准备",
@@ -37,7 +37,8 @@
       "prerequisites": [
         "已登录，且申请范围属于本人当前活动的个人会话",
         "股票补数支持1至20只规范A股代码、最多180个自然日和5个需整日补数的交易日",
-        "指数补数支持沪深300和中证500最长十年的日线和所需上交所日历"
+        "指数日线补数支持沪深300和中证500最长十年的日线和所需上交所日历",
+        "指数估值补数支持中证500最近五年已发布的PE、PE TTM和PB"
       ],
       "support": [
         "EXPLAIN",
@@ -102,7 +103,7 @@
       "route_id": "/strategy",
       "audience": "USER",
       "purpose": "管理策略草稿、校验、不可变版本、审批、信号 lineage 和回测入口。",
-      "keywords": ["策略", "策略草稿", "策略版本", "策略审批", "信号"],
+      "keywords": ["策略", "策略草稿", "策略版本", "策略审批", "信号", "指数估值策略", "中证500估值", "PE估值"],
       "prerequisites": ["研究任务", "可执行策略必须通过 BYQ 校验"],
       "support": ["EXPLAIN", "NAVIGATE", "READ", "PROPOSE", "EXECUTE"],
       "agent_tools": ["byq_strategy_validate", "byq_strategy_version_create", "byq_strategy_export"],

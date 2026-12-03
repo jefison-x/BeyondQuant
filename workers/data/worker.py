@@ -118,17 +118,27 @@ def main() -> int:
                     if before.get("state") == "ready":
                         automation.complete_data_repair(str(repair["request_id"]))
                         continue
+                    is_index_history = requirement.get("kind") == "index_history"
+                    is_index_valuation = requirement.get("kind") == "index_valuation"
+                    if is_index_valuation and before.get("state") == "not_published":
+                        automation.complete_data_repair(
+                            str(repair["request_id"]), error="index_valuation_not_published",
+                        )
+                        continue
                     if before.get("state") == "no_sessions":
-                        automation.complete_data_repair(str(repair["request_id"]), error="index_history_no_sessions")
+                        error = "index_valuation_no_sessions" if is_index_valuation else "index_history_no_sessions"
+                        automation.complete_data_repair(str(repair["request_id"]), error=error)
                         continue
                     provider = provider_factory()
                     cursor = datetime.strptime(str(repair["start_date"]), "%Y%m%d")
                     end = datetime.strptime(str(repair["end_date"]), "%Y%m%d")
-                    is_index_history = requirement.get("kind") == "index_history"
+                    declared_index_valuation = isinstance(requirement.get("declared"), dict) and (
+                        requirement["declared"].get("index_valuation") is not None
+                    )
                     refresh_calendar = requirement.get("kind") != "index_snapshot" and (
                         not scoped or not before.get("calendar_complete")
                     )
-                    if refresh_calendar and is_index_history:
+                    if refresh_calendar and (is_index_history or is_index_valuation or declared_index_valuation):
                         for gap in readiness.calendar_missing_ranges(
                             str(repair["start_date"]), str(repair["end_date"]), max_days=401,
                         ):
@@ -138,12 +148,17 @@ def main() -> int:
                             )
                         before = readiness.assess(requirement)
                         if not before.get("calendar_complete"):
+                            error = (
+                                "index_valuation_calendar_incomplete"
+                                if is_index_valuation else "index_history_calendar_incomplete"
+                            )
                             automation.complete_data_repair(
-                                str(repair["request_id"]), error="index_history_calendar_incomplete",
+                                str(repair["request_id"]), error=error,
                             )
                             continue
                         if before.get("state") == "no_sessions":
-                            automation.complete_data_repair(str(repair["request_id"]), error="index_history_no_sessions")
+                            error = "index_valuation_no_sessions" if is_index_valuation else "index_history_no_sessions"
+                            automation.complete_data_repair(str(repair["request_id"]), error=error)
                             continue
                     else:
                         while refresh_calendar and cursor <= end:
@@ -154,7 +169,7 @@ def main() -> int:
                             )
                             cursor = chunk_end + timedelta(days=1)
                     bulk_dates = set()
-                    if scoped and not is_index_history:
+                    if scoped and not (is_index_history or is_index_valuation):
                         bulk_dates = conversation_repair_bulk_dates(requirement, readiness.assess(requirement), readiness)
                         if len(bulk_dates) > CONVERSATION_REPAIR_MAX_BULK_DATES:
                             automation.complete_data_repair(
@@ -173,6 +188,32 @@ def main() -> int:
                                 else "index_history_not_ready"
                             )
                             automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        continue
+                    if is_index_valuation:
+                        if assessment.get("state") == "ready" and assessment.get("required_session_count", 0) > 0:
+                            automation.complete_data_repair(str(repair["request_id"]))
+                        elif not assessment.get("calendar_complete"):
+                            error = "index_valuation_calendar_incomplete"
+                            automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        elif assessment.get("state") == "no_sessions":
+                            automation.complete_data_repair(
+                                str(repair["request_id"]), error="index_valuation_no_sessions",
+                            )
+                        elif assessment.get("state") == "not_published":
+                            automation.complete_data_repair(
+                                str(repair["request_id"]), error="index_valuation_not_published",
+                            )
+                        elif any(
+                            item.get("reason") == "index_daily_basic_fields_missing"
+                            for item in assessment.get("missing", []) if isinstance(item, dict)
+                        ):
+                            automation.complete_data_repair(
+                                str(repair["request_id"]), error="index_valuation_missing_fields",
+                            )
+                        else:
+                            automation.complete_data_repair(
+                                str(repair["request_id"]), error="index_valuation_not_ready",
+                            )
                         continue
                     plan = dict(assessment.get("repair_plan") or {})
                     supplement_dates = list(plan.get("session_supplements") or [])
