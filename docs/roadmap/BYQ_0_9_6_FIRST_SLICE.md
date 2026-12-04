@@ -113,3 +113,9 @@ PR #450 的下一精确提交 b161c0dd 在 hosted run 47283970393 中，frontend
 指定已修复版本。干净 npm ci、npm audit（0 项漏洞）、vue-tsc/Vite 构建、
 76 文件/372 个前端单元测试，以及 js-beautify 与 Vue Test Utils html()
 格式化路径均 PASS。独立审查对已测试范围 PASS。新 head 的 hosted CI 待验证。
+
+精确提交 58f2bc69 的 hosted run 47285456603：frontend 审计及组件检查 PASS，
+architecture FAIL 于 npm 锁文件更新后法务依赖清单未同步（
+`test_declaration_inventory_is_current`）。已用仓库现有生成命令更新
+`docs/legal/npm-license-inventory.json`；清单校验 PASS，相关架构测试 4 PASS。
+该 run 的旧 architecture FAIL 保留；新的精确提交须重新验收。
