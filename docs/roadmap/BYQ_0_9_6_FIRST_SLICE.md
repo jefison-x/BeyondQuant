@@ -94,3 +94,13 @@ PR #450 首次精确提交 `a42a755c` 的 hosted CI 为 FAIL：计划作业的�
 已改为先读同一能力目录，再仅对 `index_daily` 或 `index_valuation` 提交通用范围；
 受委派的市场研究角色只有目录读取权，不获得补数写入权。profile 身份摘要同步更新，
 相关 ACP 架构测试 14 PASS，独立审查 PASS。真实模型是否遵循该顺序仍为 NOT_RUN。
+
+PR #450 的下一精确提交 642ae4c2 在 hosted run 47214527200 中：plan、
+contribution、docs、architecture、gateway、runtime、mcp、frontend、integration
+均 PASS；Backend FAIL，local-ci 与 ci-gate 随之 FAIL。Backend 的唯一失败是
+test_cipher_authenticates_aad_and_tamper：旧测试把密文末字节固定写成 0x00，
+当该字节原本就是零时没有发生篡改，导致偶发“未抛异常”。本任务之外的组件结果不
+被该失败改记；旧 run 整体仍为 FAIL。已将测试改为对末字节执行 XOR 1，
+并让通用能力映射对未接受的未来 scope 失败关闭。当前源码的失败用例在独立
+tmpfs PostgreSQL 测试库上 1 PASS、0 FAIL；测试容器与网络已精确清理。
+独立审查对两处最小修复 PASS。新 head 的 hosted CI 与真实 Product 仍待验证。

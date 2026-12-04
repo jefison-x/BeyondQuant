@@ -60,7 +60,10 @@ def capability_preparation_scope(capability_id: object) -> str | None:
     if not isinstance(capability_id, str):
         return None
     return next((item["preparation_scope"] for item in _DATASETS
-                 if item["id"] == capability_id and "preparation_scope" in item), None)
+                 if item["id"] == capability_id
+                 and item.get("preparation_scope") in {
+                     "conversation_index_history", "conversation_index_valuation",
+                 }), None)
 
 
 def market_data_capabilities(connection) -> dict[str, object]:
