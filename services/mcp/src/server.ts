@@ -546,6 +546,7 @@ async function byqDataDemandCreate(args: DataDemandRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
   const needsProof = args.scope_kind === "conversation_index_history" || args.scope_kind === "conversation_index_valuation" ||
+    args.scope_kind === "capability" ||
     (args.scope_kind === "conversation_research" && context[privateAuth]?.kind === "acp-agent");
   const fetcher = needsProof
     ? acpBackendProofFetcher(context)
