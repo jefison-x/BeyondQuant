@@ -2,7 +2,7 @@
 
 - 基线：`0.9.5-rc1` / `ca3a36c0`；本切片从同步后的 `origin/main` 建立。
 - 授权：维护者接受 ADR-0122 并明确授权本计划的开发、PR 与测试操作；新数据品类仍按各自范围核验和 ADR 定界，合并与发布遵守现有门禁。
-- 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请见 Accepted [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增品类仍须分别核验并定界。
+- 状态：能力发现与两种既有指数能力的通用申请已实现；真实 Product 热读与冷补数续研已取得回执，关页中途续研、回测并发和新增品类仍待验收。通用申请见 Accepted [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增品类仍须分别核验并定界。
 
 ## 现有纵向路径
 
@@ -154,3 +154,32 @@ ACP ingress 和 data-demand 测试 PASS，独立审查对功能、安全边界�
 精确根关闭持续返回 409。同一 Workspace 的新根按既有保护被拒绝。
 此项历史未知结果不修改、不强行清除，保留供对账。修复后的真实冷补数、
 原会话自动续研、关页接续、回测并发及浏览器登录流仍为 NOT_RUN。
+
+### 修复后的真实冷链路复验（2026-12-04）
+
+精确提交 `234b23cf` 的 hosted CI run `47296558317` 全部 PASS。第一套隔离栈的
+未知工具结果和 active 根继续保留供对账；未篡改回执或清理数据。另在已有、
+独立且无未关闭根的 `byq-index-coverage-cold` 隔离栈，仅更新 Backend、两个
+MCP、三个 ACP 服务镜像，配置比较证明其余 12 个服务定义不变，六个服务
+健康检查 PASS；PostgreSQL、Gateway、Frontend 和 Data Worker 保持原样。
+
+普通用户经 Gateway 登录，在会话
+`conversation_1df74db5156144f0bd76611bf21b49ca` 提交未指定工具步骤的
+沪深300/中证500 冷区间问题，根运行 `ceacf9bfb11040f88640a8b815efb070`
+被接受。真实工具入口顺序包括 `byq_market_data_capabilities`、
+`byq_market_index_daily`、`byq_data_demand_create`、
+`byq_data_demand_get` 和准备后的日线复读；通用申请入口序号 9 为
+`settled`。持久请求 `datademand_7d79934466d546ffa4219859ba1288fb`
+达到 `ready`，范围为两个指数的 2026-11-25 至 12-03 日线，绑定共享修复请求
+`datarepair_090a0740784b4593814fa3d6c72be721`。首轮答案引用已准备数据、
+版本和覆盖；原会话自动启动第二根 `154b40366f544eb8a762074efd76585f`，
+再次读取日线并保存第二份核验答案。两根均为 `completed/closed`。
+因此真实发现→通用申请→冷补数→原会话续研与复读路径 PASS。
+
+该 Product API 重放中的 conversation `status=unknown`、
+`containment.status=completed`，尽管两根均关闭且两份答案已持久化。
+真实 Chromium 经普通账号登录 `/agent` 后可见两份已持久答案，浏览器登录与
+完成后重进会话 PASS。`status=unknown` 的原因及其对再次发问的影响尚未验收；
+关页中途续研、回测并发和新增数据品类仍为 NOT_RUN。测试栈、
+原失败栈及当前浏览器页面均保留。会话回执保存在维护状态目录
+`pr450-096-first-slice/cold-coverage-session.json`。
