@@ -1,7 +1,7 @@
 # BYQ 0.9.6 第一批：能力发现与通用取数合同
 
 - 基线：`0.9.5-rc1` / `ca3a36c0`；本切片从同步后的 `origin/main` 建立。
-- 授权：维护者要求按 [0.9.6 计划](BYQ_0_9_6_DATA_CENTER_PLAN.md)开始开发；不包含 push、合并、部署、发布或新数据品类扩权。
+- 授权：维护者接受 ADR-0122 并明确授权本计划的开发、PR 与测试操作；新数据品类仍按各自范围核验和 ADR 定界，合并与发布遵守现有门禁。
 - 状态：能力发现入口代码已实现，本地运行验收未完成；通用申请见 Accepted [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增品类仍须分别核验并定界。
 
 ## 现有纵向路径
@@ -119,3 +119,38 @@ architecture FAIL 于 npm 锁文件更新后法务依赖清单未同步（
 `test_declaration_inventory_is_current`）。已用仓库现有生成命令更新
 `docs/legal/npm-license-inventory.json`；清单校验 PASS，相关架构测试 4 PASS。
 该 run 的旧 architecture FAIL 保留；新的精确提交须重新验收。
+
+### 真实 Product 首次验收与冷链路故障（2026-12-04）
+
+精确提交 `02576e75` 的 hosted CI run `47286558332` 全部 PASS，
+包括 Backend、MCP、Frontend、Runtime、Architecture、Integration、local-ci 和 ci-gate。
+同一提交的 Backend、MCP 与 ACP 统一镜像在保留原 PostgreSQL/其他服务的
+`byq-index-answer-cold` 隔离栈按服务更新并通过健康检查；Gateway/Product API
+`/readyz` PASS。原镜像摘要和候选镜像摘要在维护状态目录
+`pr450-096-first-slice/candidate-images.compose.json` 及本次执行记录中保留。
+测试栈及登录页继续开放，未清理卷或数据。
+
+普通测试用户 `qa_index_20261125`（role=user，原个人 Workspace）经 Gateway
+登录成功；`market-data-capabilities.v1` 返回 5 项登记，`index_daily` 与
+`index_valuation` 分别标记 `conversation_index_history` 和
+`conversation_index_valuation`，供应商权限仍明确为未核验。热区间会话
+`conversation_184a2a97ef734d0f8aada8480455e520` 在真实模型调用中先显示
+“查询数据能力目录”，再读取指数日线，回答包含两只指数的 2026-11-18 至
+2026-11-24 数值和数据限制；此路径 PASS，不能代替冷补数验收。
+
+未预设操作步骤的冷区间问题在会话
+`conversation_1dd55745bc1041cbb2ca77e4521a43b5` 中先发现能力及缺口，
+随后尝试通用补数却被拒绝，最终仅报告缺口。Backend `data_demands` 对该会话
+为 0 行。定位到 MCP `byq_data_demand_create` 的证明转发条件遗漏
+`scope_kind=capability`，而 Backend 正确要求指数准备的根 ACP 证明。
+提交 `56197c6d` 仅把已登记的通用能力申请送入原有证明转发器，并增加
+`index_daily`、`index_valuation` 两个真实 MCP 入口测试；本地 MCP 构建、
+ACP ingress 和 data-demand 测试 PASS，独立审查对功能、安全边界与架构 PASS。
+
+修复镜像已仅更新隔离栈 MCP 两服务并健康。尝试新会话时，用户消息虽持久化，
+运行入口返回 409，未接受新模型执行；未重复提交。原因是上一失败会话的
+`byq_data_demand_create` ingress sequence 8 为 `unknown`，对应根运行
+`34762a02bbbc4062a138604d670e97e1` 仍为 active/active，Backend 的
+精确根关闭持续返回 409。同一 Workspace 的新根按既有保护被拒绝。
+此项历史未知结果不修改、不强行清除，保留供对账。修复后的真实冷补数、
+原会话自动续研、关页接续、回测并发及浏览器登录流仍为 NOT_RUN。
