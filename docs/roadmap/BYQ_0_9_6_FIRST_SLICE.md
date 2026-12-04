@@ -104,3 +104,12 @@ test_cipher_authenticates_aad_and_tamper：旧测试把密文末字节固定写�
 并让通用能力映射对未接受的未来 scope 失败关闭。当前源码的失败用例在独立
 tmpfs PostgreSQL 测试库上 1 PASS、0 FAIL；测试容器与网络已精确清理。
 独立审查对两处最小修复 PASS。新 head 的 hosted CI 与真实 Product 仍待验证。
+
+PR #450 的下一精确提交 b161c0dd 在 hosted run 47283970393 中，frontend
+依赖审计因新安全公告 FAIL；前端单元测试 76 文件、372 用例 PASS。该 run 的
+其他作业按各自结果记录，不将旧 frontend FAIL 记为通过。为恢复既有 CI 门禁，
+本分支把 DOMPurify 更新到 3.5.1、vue-tsc 更新到 3.3.14、Vue Test Utils
+更新到 2.6.0，并对其仅开发期的间接依赖 glob、minimatch、editorconfig
+指定已修复版本。干净 npm ci、npm audit（0 项漏洞）、vue-tsc/Vite 构建、
+76 文件/372 个前端单元测试，以及 js-beautify 与 Vue Test Utils html()
+格式化路径均 PASS。独立审查对已测试范围 PASS。新 head 的 hosted CI 待验证。
