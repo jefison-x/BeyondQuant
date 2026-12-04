@@ -171,7 +171,8 @@ MCP、三个 ACP 服务镜像，配置比较证明其余 12 个服务定义不�
 `byq_data_demand_get` 和准备后的日线复读；通用申请入口序号 9 为
 `settled`。持久请求 `datademand_7d79934466d546ffa4219859ba1288fb`
 达到 `ready`，范围为两个指数的 2026-11-25 至 12-03 日线，绑定共享修复请求
-`datarepair_090a0740784b4593814fa3d6c72be721`。首轮答案引用已准备数据、
+`datarepair_090a0740784b4593814fa3d6c72be721`，该修复请求为
+`completed`。首轮答案引用已准备数据、
 版本和覆盖；原会话自动启动第二根 `154b40366f544eb8a762074efd76585f`，
 再次读取日线并保存第二份核验答案。两根均为 `completed/closed`。
 因此真实发现→通用申请→冷补数→原会话续研与复读路径 PASS。
@@ -183,3 +184,11 @@ MCP、三个 ACP 服务镜像，配置比较证明其余 12 个服务定义不�
 关页中途续研、回测并发和新增数据品类仍为 NOT_RUN。测试栈、
 原失败栈及当前浏览器页面均保留。会话回执保存在维护状态目录
 `pr450-096-first-slice/cold-coverage-session.json`。
+
+同一普通用户随后以自然语言询问中证500 2026-11-25 至 12-02 的
+PE、PE TTM、PB，会话 `conversation_74f3b8cd995d4425afcec217b26370ab`、
+根 `359f4102fc74499c9fd4444b9487d061` 完成并关闭。MCP 入口先
+`byq_market_data_capabilities`，再 `byq_market_index_daily`，均为
+`settled`；答案引用 6 个交易日 × 3 字段、无缺口及确切 `data_version`。
+这证明已覆盖的估值热读 PASS，未发生补数申请，因此不作为估值冷补数证据。
+回执保存在同目录 `valuation-session.json`。
