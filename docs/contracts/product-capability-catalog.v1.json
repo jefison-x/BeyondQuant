@@ -47,6 +47,7 @@
         "EXECUTE"
       ],
       "agent_tools": [
+        "byq_market_data_capabilities",
         "byq_market_daily",
         "byq_market_index_daily",
         "byq_market_valuation",

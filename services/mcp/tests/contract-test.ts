@@ -47,6 +47,7 @@ try {
   assert.ok(listed.tools.some((tool) => tool.name === "byq_product_help_query"));
   assert.ok(listed.tools.some((tool) => tool.name === "byq_market_daily"));
   assert.ok(listed.tools.some((tool) => tool.name === "byq_market_session_context"));
+  assert.ok(listed.tools.some((tool) => tool.name === "byq_market_data_capabilities"));
   assert.ok(listed.tools.some((tool) => tool.name === "byq_market_valuation"));
   assert.ok(listed.tools.some((tool) => tool.name === "byq_market_fundamentals"));
   assert.ok(listed.tools.some((tool) => tool.name === "byq_data_demand_create"));

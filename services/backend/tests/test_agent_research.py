@@ -64,6 +64,7 @@ def test_role_catalog_is_versioned_and_has_explicit_least_privilege() -> None:
             assert not index_tools.intersection(role.allowed_tools)
     assert {"byq_market_valuation", "byq_market_fundamentals"} <= orchestrator_tools
     assert "byq_market_session_context" in orchestrator_tools
+    assert "byq_market_data_capabilities" in orchestrator_tools
     assert {"byq_data_demand_create", "byq_data_demand_get", "byq_data_demand_cancel"} <= orchestrator_tools
     task_tools = {
         "byq_backtest_task_prepare", "byq_backtest_task_create", "byq_backtest_task_get",
@@ -83,6 +84,7 @@ def test_role_catalog_is_versioned_and_has_explicit_least_privilege() -> None:
     market_tools = set(ROLE_BY_ID["market_researcher"].allowed_tools)
     assert {"byq_market_valuation", "byq_market_fundamentals"} <= market_tools
     assert "byq_market_session_context" in market_tools
+    assert "byq_market_data_capabilities" in market_tools
     assert not {"byq_pool_list", "byq_pool_get", "byq_pool_create"} & market_tools
     assert ROLE_BY_ID["market_researcher"].version == "1.4.0"
     assert "byq_web_evidence_create" in orchestrator_tools

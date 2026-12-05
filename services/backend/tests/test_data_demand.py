@@ -717,6 +717,81 @@ def test_index_valuation_preparation_rejects_older_dates_and_does_not_queue_futu
         )
 
 
+@pytest.mark.parametrize(("capability_id", "extra", "valuation"), [
+    ("index_daily", {}, False),
+    ("index_valuation", {"fields": ["pe_ttm", "pb"]}, True),
+])
+def test_generic_capability_demand_uses_existing_index_preparation(monkeypatch, capability_id, extra, valuation):
+    context = {
+        "owner_principal": "alice", "actor_principal": "byq-product-agent-session-demand",
+        "workspace_id": "workspace-demand", "trace_id": "trace-demand",
+        "session_id": "session-demand", "dsh_run_id": "generation-demand",
+    }
+    monkeypatch.setattr(main, "_required_agent_context", lambda _request, include_workspace: context)
+    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {"root_run_id": "a" * 32})
+    monkeypatch.setattr(main, "_canonical_acp_arguments", lambda _payload: ("e" * 64, {}))
+    monkeypatch.setattr(main.data_demand_store, "conversation_context", lambda actual: actual)
+    watched = []
+    monkeypatch.setattr(main.research_data_continuation_store, "watch",
+                        lambda *args: watched.append(args) or {"status": "waiting"})
+    submitted = []
+
+    def submit(scope_payload, scoped, *, idempotency_key, on_submit, valuation=False):
+        submitted.append((scope_payload, scoped, idempotency_key, valuation))
+        on_submit(None, "datademand_" + "1" * 32)
+        return {"demand_id": "datademand_" + "1" * 32, "job": {"job_id": "job-demand"}}, True
+
+    monkeypatch.setattr(main, "_submit_conversation_index_preparation", submit)
+    payload = {
+        "purpose": "research", "scope_kind": "capability", "capability_id": capability_id,
+        "symbols": ["000905.SH"], "start_date": "2026-11-23", "end_date": "2026-11-27",
+        "idempotency_key": "demand1", **extra,
+    }
+    response = TestClient(main.app).post("/v1/agent/data-demands", headers={
+        "x-byq-root-run-id": "a" * 32, "x-byq-acp-origin": "root",
+        "x-byq-acp-observation-id": "b" * 32,
+    }, json=payload)
+    assert response.status_code == 202, response.json()
+    expected_scope = {key: payload[key] for key in ("symbols", "start_date", "end_date", *extra)}
+    assert submitted == [(expected_scope, context, "demand1", valuation)]
+    assert response.json()["auto_continuation"] == {"status": "waiting"}
+    assert watched[0][2:] == ({"root_run_id": "a" * 32}, "b" * 32, "e" * 64)
+
+
+def test_generic_capability_demand_rejects_unregistered_or_extra_scope(monkeypatch):
+    context = {"owner_principal": "alice", "workspace_id": "workspace-demand"}
+    monkeypatch.setattr(main, "_required_agent_context", lambda _request, include_workspace: context)
+    client = TestClient(main.app)
+    base = {
+        "purpose": "research", "scope_kind": "capability", "capability_id": "index_daily",
+        "symbols": ["000300.SH"], "start_date": "2026-11-23", "end_date": "2026-11-27",
+        "idempotency_key": "demand2",
+    }
+    assert client.post("/v1/agent/data-demands", json={**base, "capability_id": "macro_gdp"}).status_code == 422
+    assert client.post("/v1/agent/data-demands", json={**base, "fields": ["pe"]}).status_code == 422
+    assert client.post("/v1/agent/data-demands", json={**base, "data_requirements": {"benchmark": "000300.SH"}}).status_code == 422
+
+
+def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
+    context = {
+        "owner_principal": "alice", "actor_principal": "byq-product-agent-session-demand",
+        "workspace_id": "workspace-demand", "trace_id": "trace-demand",
+        "session_id": "session-demand", "dsh_run_id": "generation-demand",
+    }
+    monkeypatch.setattr(main, "_required_agent_context", lambda _request, include_workspace: context)
+    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {"root_run_id": "a" * 32})
+    monkeypatch.setattr(main.data_demand_store, "conversation_context", lambda actual: actual)
+    monkeypatch.setattr(main, "_submit_conversation_index_preparation",
+                        lambda *args, **kwargs: pytest.fail("request without root proof reached preparation"))
+    response = TestClient(main.app).post("/v1/agent/data-demands", json={
+        "purpose": "research", "scope_kind": "capability", "capability_id": "index_daily",
+        "symbols": ["000300.SH"], "start_date": "2026-11-23", "end_date": "2026-11-27",
+        "idempotency_key": "capability-no-root-proof",
+    })
+    assert response.status_code == 403
+    assert "root Agent data preparation proof required" in response.json()["detail"]
+
+
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
     "resume_index_valuation",

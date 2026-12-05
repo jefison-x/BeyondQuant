@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "2.3.1",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "echarts": "6.1.0",
     "element-plus": "2.14.3",
     "markdown-it": "15.0.3",
@@ -30,11 +30,16 @@
     "@types/markdown-it": "14.2.0",
     "@types/node": "22.15.3",
     "@vitejs/plugin-vue": "6.0.8",
-    "@vue/test-utils": "2.4.6",
+    "@vue/test-utils": "2.6.0",
     "jsdom": "25.0.1",
     "typescript": "5.6.3",
     "vite": "8.3.5",
     "vitest": "4.1.12",
-    "vue-tsc": "2.1.10"
+    "vue-tsc": "3.3.14"
+  },
+  "overrides": {
+    "glob": "14.0.7",
+    "minimatch": "11.0.10",
+    "editorconfig": "4.0.3"
   }
 }

@@ -51,6 +51,13 @@ current provider entitlement. The response sets `coverage_completeness_claimed`
 and `provider_access_checked` to false. The catalogue uses a read-only database
 snapshot. It creates no jobs and performs no provider calls.
 
+Product MCP `byq_market_data_capabilities` reads this same Backend catalogue
+for the authenticated Agent context. It is discovery only; individual reads and
+preparation requests retain their own scope, authorization and version checks.
+Only index entries with `preparation_scope` currently support capability-based
+conversation preparation; other catalogue entries remain discoverable but are
+not thereby authorized for self-service preparation.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

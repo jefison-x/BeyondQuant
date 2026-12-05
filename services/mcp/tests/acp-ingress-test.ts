@@ -649,6 +649,23 @@ try {
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexPreparation].body?.mcp_request_id);
 
+  for (const [capabilityId, scope, key] of [
+    ["index_daily", indexPreparation, "capability-daily-proof"],
+    ["index_valuation", {
+      purpose: "research", symbols: ["000905.SH"],
+      start_date: "2021-11-29", end_date: "2026-11-24", fields: ["pe_ttm", "pb", "pe"],
+    }, "capability-valuation-proof"],
+  ] as const) {
+    const beforeCapability = requests.length;
+    const capability = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+      ...scope, scope_kind: "capability", capability_id: capabilityId, idempotency_key: key,
+    } });
+    assert.equal(capability.isError, false, `${capabilityId} must carry the existing ACP Backend proof`);
+    assert.deepEqual(requests.slice(beforeCapability).map(request => request.path), [
+      "/internal/acp/tool-ingress-observe", "/v1/agent/data-demands", "/internal/acp/tool-ingress-settle",
+    ]);
+  }
+
   const indexValuationPreparation = {
     purpose: "research", scope_kind: "conversation_index_valuation", symbols: ["000905.SH"],
     start_date: "2021-11-29", end_date: "2026-11-24", fields: ["pe_ttm", "pb", "pe"],

@@ -43,14 +43,27 @@ _DATASETS = (
         "fields": ["open", "high", "low", "close", "pre_close", "volume", "amount"],
         "units": {"price": "index_point", "volume": "lots", "amount": "thousand_cny"},
         "read_tool": "byq_market_index_daily", "backtest_use": "benchmark",
+        "preparation_scope": "conversation_index_history",
     },
     {
         "id": "index_valuation", "label": "指数历史估值", "endpoint": "index_dailybasic",
         "market": "中证 500", "modes": ["series"], "symbols": [INDEX_VALUATION_SYMBOL],
         "fields": sorted(INDEX_VALUATION_FIELDS), "units": dict.fromkeys(sorted(INDEX_VALUATION_FIELDS), "ratio"),
         "read_tool": "byq_market_index_daily", "backtest_use": "declared_fields",
+        "preparation_scope": "conversation_index_valuation",
     },
 )
+
+
+def capability_preparation_scope(capability_id: object) -> str | None:
+    """Only registered capabilities with an accepted conversation scope may prepare data."""
+    if not isinstance(capability_id, str):
+        return None
+    return next((item["preparation_scope"] for item in _DATASETS
+                 if item["id"] == capability_id
+                 and item.get("preparation_scope") in {
+                     "conversation_index_history", "conversation_index_valuation",
+                 }), None)
 
 
 def market_data_capabilities(connection) -> dict[str, object]:

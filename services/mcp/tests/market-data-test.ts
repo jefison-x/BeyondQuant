@@ -5,8 +5,29 @@ import {
   fetchByqMarketIndexDaily,
   fetchByqMarketFundamentals,
   fetchByqMarketSessionContext,
+  fetchByqMarketDataCapabilities,
   fetchByqMarketValuation,
 } from "../src/market-data.js";
+
+const capabilities = await fetchByqMarketDataCapabilities("http://backend:8000", async (url, init) => {
+  assert.equal(url, "http://backend:8000/v1/data-center/capabilities");
+  assert.equal(init?.method, "GET");
+  assert.equal(init?.body, undefined);
+  return Response.json({ schema_version: "market-data-capabilities.v1", datasets: [{ id: "index_daily" }],
+    provider_access_checked: false, coverage_completeness_claimed: false });
+});
+assert.equal(capabilities.isError, false);
+assert.equal(JSON.parse(capabilities.content[0].text).datasets[0].id, "index_daily");
+const invalidCapabilities = await fetchByqMarketDataCapabilities("http://backend:8000",
+  async () => Response.json({ schema_version: "unexpected", datasets: [] }));
+assert.equal(invalidCapabilities.isError, true);
+const unsafeCapabilities = await fetchByqMarketDataCapabilities("http://backend:8000",
+  async () => Response.json({ schema_version: "market-data-capabilities.v1", datasets: [],
+    provider_access_checked: "unknown", coverage_completeness_claimed: false }));
+assert.equal(unsafeCapabilities.isError, true);
+const malformedCapabilities = await fetchByqMarketDataCapabilities("http://backend:8000",
+  async () => new Response("not-json"));
+assert.equal(JSON.parse(malformedCapabilities.content[0].text).backend.status, "invalid_response");
 
 const indexScope = { symbols: ["000300.SH"], start_date: "2016-11-25", end_date: "2026-11-24",
   data_version: "a".repeat(64), offset: 50, limit: 25 };

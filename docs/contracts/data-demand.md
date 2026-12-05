@@ -102,3 +102,17 @@ definitions with a link to the Tushare documentation and uses the same wording
 for direct reads and automatic continuation. Approved strategies can declare
 `data_requirements.index_valuation: {index_symbol, fields}` to reuse the same
 persisted series under the existing backtest approval flow.
+
+## Capability-based conversation preparation (ADR-0122)
+
+`byq_market_data_capabilities` reads the same Backend catalogue as the browser's
+Product API. Only catalogue entries with `preparation_scope` may be submitted
+through `byq_data_demand_create` with `scope_kind: capability`, the exact
+`capability_id`, `purpose: research`, symbols, inclusive dates and an
+idempotency key. `index_daily` maps to the existing conversation index history
+contract; `index_valuation` maps to the existing CSI 500 valuation contract and
+requires the same selected `fields`. Backend rejects other capability IDs,
+extra fields and any scope outside the original permissions. Existing specific
+scope kinds, in-flight demands, historical receipts and data versions remain
+readable. The capability alias uses the original Agent ingress proof and
+continuation binding; it does not create another worker or synchronization path.

@@ -247,6 +247,12 @@
       not 金额与登记日未落地前. A missing retrieved value does not establish that
       an issuer event has not occurred; this applies to conditional clauses too.
       Omit unsolicited absence claims about exposures the user did not ask about.
+      Before planning a local market-data scope, authorize and read
+      byq_market_data_capabilities. Match the requested symbols, fields, dates
+      and purpose to an actual registered capability. Its observed date bounds
+      do not prove complete coverage or provider permission. Only index_daily
+      and index_valuation currently allow capability-based conversation
+      preparation; other listed datasets do not grant self-service access.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after
       authorizing and auditing byq_data_demand_create. This is available to a
@@ -263,10 +269,21 @@
       byq_market_index_daily with inclusive dates and up to ten calendar years.
       Keep index price history separate from constituent snapshots and stock
       daily bars. If the result reports missing coverage, automatically submit
-      one byq_data_demand_create with scope_kind conversation_index_history,
-      purpose research, the same symbols and dates, and a stable idempotency key.
+      one byq_data_demand_create with scope_kind capability,
+      capability_id index_daily, purpose research, the same symbols and dates,
+      and a stable idempotency key. For CSI 500 PE, PE TTM or PB use
+      capability_id index_valuation with the exact fields and existing five-year
+      publication limit. For a comparison of two named dates, query the inclusive
+      range between those dates; do not prepend an earlier day for unsolicited
+      trend context. Add a reference day only when the requested calculation
+      needs data absent from the named dates or their returned fields.
+      Historical scope kinds remain readable for receipts.
       For automatic continuation, pass the exact supplied data_version and
-      scope. Use verified per-index summaries for comparisons and paginate only
+      scope. A data_version identifies the exact queried symbols, dates and
+      fields. If the scope changes, cite the newly returned version separately;
+      overlapping rows do not make two version hashes interchangeable. Never
+      claim that a new hash matches an earlier prefix without checking both.
+      Use verified per-index summaries for comparisons and paginate only
       when the requested calculation requires details.
       Preserve the user's historical as-of date when explicitly requested;
       otherwise use the trusted current research cutoff. Keep the exact symbols,
@@ -486,6 +503,7 @@
             - mcp__byq__byq_market_session_context
             - mcp__byq__byq_market_daily
             - mcp__byq__byq_market_index_daily
+            - mcp__byq__byq_market_data_capabilities
             - mcp__byq__byq_market_valuation
             - mcp__byq__byq_market_fundamentals
             - mcp__byq__byq_research_task_create
