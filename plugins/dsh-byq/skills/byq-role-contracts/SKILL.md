@@ -362,8 +362,11 @@ missing, the coordinator submits a single `byq_data_demand_create` with
 `scope_kind: capability`, `capability_id: index_daily`, `purpose: research`,
 the same symbols and dates, and a stable idempotency key. This scope covers up to ten
 calendar years. On automatic continuation, re-read with the exact supplied
-scope and `data_version`. Require `state: ready` before using values. Include
-actual dates and source. Use `offset` and `limit` only when details are needed.
+scope and `data_version`. A version binds the exact queried symbols, dates and
+fields; a changed scope needs its own returned version even when rows overlap.
+Do not equate a new hash with an earlier prefix without checking both. Require
+`state: ready` before using values. Include actual dates and source. Use `offset`
+and `limit` only when details are needed.
 For CSI 500 PE, PE TTM or PB use `capability_id: index_valuation` with the
 exact selected fields inside the existing five-year limit. Other catalogue
 entries do not currently grant self-service conversation preparation.

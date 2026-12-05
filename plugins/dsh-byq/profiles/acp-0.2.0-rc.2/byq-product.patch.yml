@@ -275,7 +275,11 @@
       capability_id index_valuation with the exact fields and existing five-year
       publication limit. Historical scope kinds remain readable for receipts.
       For automatic continuation, pass the exact supplied data_version and
-      scope. Use verified per-index summaries for comparisons and paginate only
+      scope. A data_version identifies the exact queried symbols, dates and
+      fields. If the scope changes, cite the newly returned version separately;
+      overlapping rows do not make two version hashes interchangeable. Never
+      claim that a new hash matches an earlier prefix without checking both.
+      Use verified per-index summaries for comparisons and paginate only
       when the requested calculation requires details.
       Preserve the user's historical as-of date when explicitly requested;
       otherwise use the trusted current research cutoff. Keep the exact symbols,

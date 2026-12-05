@@ -192,3 +192,40 @@ PE、PE TTM、PB，会话 `conversation_74f3b8cd995d4425afcec217b26370ab`、
 `settled`；答案引用 6 个交易日 × 3 字段、无缺口及确切 `data_version`。
 这证明已覆盖的估值热读 PASS，未发生补数申请，因此不作为估值冷补数证据。
 回执保存在同目录 `valuation-session.json`。
+
+### 同会话恢复、版本表述与浏览器关页复验（2026-12-05）
+
+上一冷补数会话 `conversation_1df74db5156144f0bd76611bf21b49ca` 的两根
+均已 `completed/closed`，持久需求仍为 `ready`。空闲释放后，普通用户对原会话
+只提交一次有界续问，Gateway 返回 202，根
+`7182edb4f82343c0994a4ff07cf10321`。Product 事件出现
+`session.reattached`，随后只读 `byq_market_index_daily`，答案持久化，
+工具入口 `settled` 且根 `completed/closed`。同会话恢复与再次发问 PASS；
+此前只读重放的 `status=unknown` 未阻止受保护的恢复，不作为运行仍活跃的证明。
+回执保存在维护状态目录 `pr450-096-first-slice/same-session-followup.json`。
+
+这次公开回答有一项**版本表述 FAIL**：首轮含 11/24 基点的读取实际版本为
+`1b5e5a4181ed149a50c83ff610e44684a6033e16eead0c0149dd65d7d4bb5f33`，
+续问 11/25–12/03 范围的版本为
+`d0eacf403cfe9ce8525aec6103a0e45ad175e742cd01e7490c455476766e4a4c`。
+Backend 的 ready-input 哈希包含精确需求指纹，范围不同即不可把两次哈希
+称为同一个版本；助手却把后者说成前者前缀的完整值。已收紧 Product 角色
+说明并同步身份哈希，本地 ACP 架构检查 14 PASS、独立审查 PASS。
+
+用仓库现有统一 ACP 构建入口生成候选镜像
+`sha256:6b0d0b1a9e8c64f3aec7a7cbd8879390fde59b62d855bb04a84630a6be5a4f3c`；
+隔离栈配置比较仅三个 ACP 服务的镜像引用变化，更新后三者健康，其他服务和卷
+保持原样。原会话只提交一次版本核对续问，根
+`a3bb84e95fda403795a79ef27b181bd8` 202 接受、`completed/closed`；
+Backend 工具入口记录两次 `byq_market_index_daily` 均 `settled`，版本分别为
+7 交易日范围的 `d0eacf40…4a4c` 与 8 交易日范围的 `1b5e5a41…5f33`。
+真实回答明确给出各自标的、日期、完整哈希，指出两者并非同一版本。
+此定向 Product 复验 PASS；回执保存在维护状态目录
+`pr450-096-first-slice/version-scope-retest.json`。
+
+尝试以 Chromium 在新估值冷区间提交后关页：首次采集把登录 URL 的
+`redirect=/agent` 误判为已登录，未提交；核对路由后仅重试一次，
+等待提交响应超时。Gateway 日志、会话表与根运行表均无新的创建或提问，
+所以没有模型调用、补数请求或产品失败回执。按测试采集错误停止该浏览器批次，
+估值冷补数与关页中途续研仍为 NOT_RUN；不重发同一问题。原测试栈、
+当前浏览器页面、旧失败回执及卷均保留。

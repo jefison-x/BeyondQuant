@@ -11,11 +11,11 @@
   "profiles": {
     "product": {
       "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.patch.yml",
-      "sha256": "d71ef9e62ada37ea8d375d1eb709087c615e8eb96f7cf5b6fa32671f735ed2dd"
+      "sha256": "0a0dff9c82de54e5cc5dff032e13dbc4263fcb104217fb4f2294c4d345fee576"
     },
     "product_identity": {
       "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.identity.json",
-      "sha256": "969750fb986ab9cafefdf50b059747bbffcabd0763813ea6e901b6bc30442fef"
+      "sha256": "ce8fc367332cef0450f1c60ca1127538c92ef124e3198a6b2483d617f208c1df"
     },
     "judgment": {
       "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-research-judgment.patch.yml",
