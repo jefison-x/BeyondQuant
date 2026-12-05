@@ -2,7 +2,7 @@
 
 - 基线：`0.9.5-rc1` / `ca3a36c0`；本切片从同步后的 `origin/main` 建立。
 - 授权：维护者接受 ADR-0122 并明确授权本计划的开发、PR 与测试操作；新数据品类仍按各自范围核验和 ADR 定界，合并与发布遵守现有门禁。
-- 状态：能力发现与两种既有指数能力的通用申请已实现；真实 Product 热读与冷补数续研已取得回执，关页中途续研、回测并发和新增品类仍待验收。通用申请见 Accepted [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增品类仍须分别核验并定界。
+- 状态：能力发现与两种既有指数能力的通用申请已实现；真实 Product 热读、冷补数续研及已批准回测共享冷缺口已取得回执，关页中途续研和新增品类仍待验收。通用申请见 Accepted [ADR-0122](../architecture/adr/ADR-0122-data-capability-discovery-and-bounded-demand.md)，新增品类仍须分别核验并定界。
 
 ## 现有纵向路径
 
@@ -283,3 +283,66 @@ Gateway `/readyz` PASS。其他服务、卷及当前浏览器页面保持原样�
 
 此前浏览器采集错误的批次继续停止；关页中途续研、研究与回测并发、
 新数据品类仍为 NOT_RUN。本次未执行生产部署，也不宣称 0.9.6 完成。
+
+### 研究与已批准回测共享冷缺口（2026-12-06）
+
+隔离栈先以普通账号对沪深300 12-03 至 12-04 进行真实 Product 研究与已批准
+策略的信号准备。研究会话 `conversation_4dd6b6aa90104a97ae99180d48d22cd8`
+冷补数及原会话续研完成；信号任务
+`signaljob_5180a466a4f24bd281c3978411ac16ab`、回测
+`backtest_d02f423fd6d1410b84a57a3e8509ed04` 完成，冻结的两日基准收盘
+4059.9323、4005.7912 与研究答案一致。但研究修复在回测修复创建前已完成，
+这次只证明已落库数据复用，不能作为严格并发证据。
+
+随后选用仍缺 12-04 日线的中证500（000905.SH），并复用现有已批准策略、
+股票池及普通账号。确认无其他活动根、补数、信号和回测后，仅在该隔离栈短暂停止
+Data Worker，让信号准备与自然语言研究的两项请求都形成持久回执后立即恢复；
+Worker 恢复已核实。信号任务
+`signaljob_ec18ee8016e14636a15a1d89672fda65` 与需求
+`datademand_d1a360e1a46f4ff89940560423dac554` 分别绑定不同的修复请求。
+两请求创建于 UTC 22:59:34.357 与 22:59:44.985，Worker 首次领取于
+22:59:45.051，故两者在处理开始前均已排队。回测准备所需的指数行
+`000905.SH/20261204` 由 Tushare `index_daily` 在 22:59:45.204 写入一次；
+其修复 22:59:45.223 完成，研究修复于 22:59:45.227 领取、
+22:59:45.231 完成。Worker 对已就绪需求先核验并跳过供应商取数，
+`_sync_missing_index_daily` 还以每指数事务锁保护缺口检查与导入。
+因此这次同一冷缺口的缺口同步路径复用 PASS；两个调用方保有各自回执。
+供应商 HTTP 请求次数没有独立计数回执，保留为 NOT_MEASURED；
+“无第二次缺口取数”依据上述持久时序和当前 Worker 的 ready 短路、
+每指数事务锁实现，不冒充独立供应商调用计量。
+
+研究会话 `conversation_3cea1c207b4345ecbd4e2bc9f49cf664` 的两根均
+`completed/closed`；已批准策略的信号任务及回测
+`backtest_ff02e4610d8a4711ad86345816a03f04` 均完成。Product API 回测清单
+冻结 12-03/12-04 中证500收盘 6594.3071、6415.0383，估值证明版本
+`c0bb01c2b521021e806dfafa828ce3a5bfcf628616edddfa1116fd387868d3a8`；
+研究最终答案使用相同的两日收盘和独立的指数日线版本。
+请求提交回执保存在维护状态目录
+`pr450-096-first-slice/controlled-index-backtest-20261206.json`；
+修复时序、任务终态、指数行来源、工具结算、Product 最终答案和回测冻结清单的
+只读权威对账保存在同目录
+`controlled-index-backtest-reconcile-20261206.json`。
+
+**公开回答准确性 FAIL**：研究续研的最终答案同时称 `state=ready`、返回两行，
+却把上轮缺口的 `missing_count=1` 带入新答案，并附加了未请求且换算错误的
+成交额描述。Backend 的 ready 判定要求缺口为零，数据行与回测冻结值一致；
+这是 Product 角色的表述问题。已最小收紧续研覆盖计数和非请求字段规则，
+本地权威版本检查 14 PASS、独立审查 PASS。原错误回答保留，
+不能用上游共享取数 PASS 冲抵。
+
+统一 ACP 候选镜像
+`sha256:064438b784e31d9148c526ee9fe0b4bc0259dedc027482b3e37c5d40b9058c62`
+构建通过；隔离栈配置对账仅三个 ACP 服务镜像变化，更新前三者无活动根，
+更新后三者健康，Gateway `/readyz` PASS。原会话只提交一次自然续问，根
+`8a643fe3f1494fc2a59b93a7d9ac4452` 202 接受、`completed/closed`，
+`byq_market_index_daily` 入口 `settled` 并返回同一两日版本
+`6bc76e5edca4c246cafa1ea88bd32d2e3eae9cb3de3b91436c2341d7561ee053`。
+新持久答案核对两日收盘 6594.3071、6415.0383，明确
+`state=ready`、`required_cell_count=2`、返回 2 行、`missing_count=0`，
+并更正前次矛盾；没有附加成交额换算。针对该公开回答问题的 Product
+复验 PASS；续问 202 提交回执在维护状态目录
+`pr450-096-first-slice/ready-coverage-retest-20261206.json`，
+工具结算和持久答案在上述 `controlled-index-backtest-reconcile-20261206.json`
+只读对账中。
+关页中途续研、新增品类及其他尚未运行的负向场景仍为 NOT_RUN；
+本次未执行生产部署或 0.9.6 发布。

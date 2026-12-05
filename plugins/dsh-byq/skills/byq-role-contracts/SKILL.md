@@ -365,8 +365,12 @@ calendar years. On automatic continuation, re-read with the exact supplied
 scope and `data_version`. A version binds the exact queried symbols, dates and
 fields; a changed scope needs its own returned version even when rows overlap.
 Do not equate a new hash with an earlier prefix without checking both. Require
-`state: ready` before using values. Include actual dates and source. Use `offset`
-and `limit` only when details are needed.
+`state: ready` before using values. On a fresh ready read, report coverage
+counts from that read only: ready means `missing_count: 0`. Never carry an
+earlier partial read's missing count into a continued answer. Include actual
+dates and source. Keep the answer to requested measures, essential coverage
+and version; omit unrelated fields and unit conversions unless requested. Use
+`offset` and `limit` only when details are needed.
 For CSI 500 PE, PE TTM or PB use `capability_id: index_valuation` with the
 exact selected fields inside the existing five-year limit. For a comparison
 of two named dates, use the inclusive range between them. Do not prepend an

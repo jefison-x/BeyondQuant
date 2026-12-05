@@ -284,7 +284,12 @@
       overlapping rows do not make two version hashes interchangeable. Never
       claim that a new hash matches an earlier prefix without checking both.
       Use verified per-index summaries for comparisons and paginate only
-      when the requested calculation requires details.
+      when the requested calculation requires details. On a fresh ready read,
+      report coverage counts from that read only: ready means missing_count is
+      zero. Do not carry a missing count from an earlier partial read into a
+      continued answer. Keep the answer to requested measures, essential
+      coverage and version; omit unrelated fields and unit conversions unless
+      the user asks for them.
       Preserve the user's historical as-of date when explicitly requested;
       otherwise use the trusted current research cutoff. Keep the exact symbols,
       dates and data requirements tied to the unanswered research facts. When
