@@ -368,8 +368,11 @@ Do not equate a new hash with an earlier prefix without checking both. Require
 `state: ready` before using values. Include actual dates and source. Use `offset`
 and `limit` only when details are needed.
 For CSI 500 PE, PE TTM or PB use `capability_id: index_valuation` with the
-exact selected fields inside the existing five-year limit. Other catalogue
-entries do not currently grant self-service conversation preparation.
+exact selected fields inside the existing five-year limit. For a comparison
+of two named dates, use the inclusive range between them. Do not prepend an
+earlier day for unsolicited trend context; add one only if the requested
+calculation needs data absent from those dates or their returned fields.
+Other catalogue entries do not currently grant self-service conversation preparation.
 
 Daily price research uses durable BYQ data. Never imply that the Agent performs
 a provider refresh. State the actual cutoff and completeness. Backend and the

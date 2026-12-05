@@ -253,3 +253,33 @@ PE 33.3271、PE TTM 28.0742、PB 2.0546，以及与 12-02 的差值。
 12-01 至 12-03，额外取了 12-01 一天。虽然未越过 Backend 的授权上限，
 仍不符合计划中“仅提交分析所需范围”的断言。本次不能作为精确最小范围验收
 PASS，也不能代替已停止的浏览器关页批次；后者仍为 NOT_RUN。
+
+### 两个指定日期的精确范围复验（2026-12-05）
+
+针对上述范围精度 FAIL，Product 角色说明增加有界规则：比较两个指定日期时，
+以两日期间的闭区间查询；只有计算确实缺少参考日数据时才扩展日期，
+不为未请求的趋势背景额外前移一天。同步更新角色技能、身份及权威清单哈希。
+本地 ACP 权威版本检查 14 PASS，独立审查 PASS。原失败回执保留。
+
+统一 ACP 候选镜像 `sha256:f5fcb48ba4228a0094a37b753da38f8659102993b55679f09fa9cbdd906b5738`
+构建通过。隔离栈配置对账证明仅 `runtime-adapter`、`acp-product-runner`、
+`acp-judgment-runner` 的镜像变化；更新前三者无活动根，更新后三者健康，
+Gateway `/readyz` PASS。其他服务、卷及当前浏览器页面保持原样。
+
+普通用户经 Gateway/Product API 只提交一次自然语言问题，比较中证500
+2026-12-03 与 12-04 的 PE、PE TTM、PB。会话
+`conversation_846aec9639434a6aa9ba11bf3351ec22` 的持久需求
+`datademand_36f8fe6601bc416e9f55de9f4ccb44` 精确绑定
+`000905.SH`、`index_valuation` 三字段、2026-12-03 至 12-04，
+没有额外日期；范围精度复验 PASS。共享修复请求
+`datarepair_692fcd66331f484ab25d84cb122a5c36` 为 `completed`，
+需求 `ready`；两根 `b8bfda3a37144afa98944c100fd994db` 和
+`c7b61e76c9294741824dd0bd0e8485b8` 均 `completed/closed`，
+发现、申请及复读工具入口均 `settled`。首轮回答明确等待 12-04 日历核验，
+续研回答给出两日三字段、差值、实际覆盖和精确范围版本
+`d1eac42589ef74eb87fa08dd8737fe13e8d1d02c0976a4bdfb5d96e9d3660aba`。
+真实 Product 精确范围与冷补数续研 PASS。会话回执保存在维护状态目录
+`pr450-096-first-slice/exact-dates-product.json`。
+
+此前浏览器采集错误的批次继续停止；关页中途续研、研究与回测并发、
+新数据品类仍为 NOT_RUN。本次未执行生产部署，也不宣称 0.9.6 完成。

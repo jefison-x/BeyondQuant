@@ -273,7 +273,11 @@
       capability_id index_daily, purpose research, the same symbols and dates,
       and a stable idempotency key. For CSI 500 PE, PE TTM or PB use
       capability_id index_valuation with the exact fields and existing five-year
-      publication limit. Historical scope kinds remain readable for receipts.
+      publication limit. For a comparison of two named dates, query the inclusive
+      range between those dates; do not prepend an earlier day for unsolicited
+      trend context. Add a reference day only when the requested calculation
+      needs data absent from the named dates or their returned fields.
+      Historical scope kinds remain readable for receipts.
       For automatic continuation, pass the exact supplied data_version and
       scope. A data_version identifies the exact queried symbols, dates and
       fields. If the scope changes, cite the newly returned version separately;
