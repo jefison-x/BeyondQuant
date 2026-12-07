@@ -784,6 +784,8 @@ export interface MarketDataCapabilities {
   coverage_completeness_claimed: false;
   datasets: Array<{
     id: string;
+    capability_id: string;
+    asset_type: "stock" | "index";
     label: string;
     endpoint: string;
     market: string;
@@ -796,6 +798,24 @@ export interface MarketDataCapabilities {
     observed_coverage: {
       date_field: "trade_date" | "announcement_date";
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
+    };
+    availability: {
+      provider_access: { status: "unknown"; checked_at: null; source: null };
+      persisted_coverage: {
+        status: "bounds_observed" | "no_rows_observed";
+        checked_at: string;
+        source: "byq_database_snapshot";
+      };
+      generic_preparation: {
+        status: "bounded_scope_registered" | "not_registered";
+        checked_at: string;
+        source: "byq_capability_registry";
+      };
+      backtest_eligibility: {
+        status: "requires_approved_strategy";
+        checked_at: null;
+        source: null;
+      };
     };
   }>;
 }

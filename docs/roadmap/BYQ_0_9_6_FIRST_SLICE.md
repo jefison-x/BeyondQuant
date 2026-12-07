@@ -346,3 +346,17 @@ Worker 恢复已核实。信号任务
 只读对账中。
 关页中途续研、新增品类及其他尚未运行的负向场景仍为 NOT_RUN；
 本次未执行生产部署或 0.9.6 发布。
+
+### 目录状态分项合同（2026-12-07）
+
+按 ADR-0122 给现有五项能力添加稳定 `capability_id`、显式标的类型和四项独立状态：
+供应商权限仍为 `unknown`，不把历史账号样本当作当前权限；持久覆盖只表示本次只读
+数据库快照观察到日期边界或暂无记录，附 UTC 核验时间，不宣称区间完整；通用补数状态
+调用与实际准入相同的 Accepted scope 映射；回测资格明确仍需已批准策略。
+Product API 与 MCP 继续转发同一 Backend 目录，原有 `id`、`observed_coverage` 和权限
+判断不变。发布日期、分页和版本限制的完整登记仍待后续切片。
+
+本地只读镜像内五项目录状态合同 PASS；Python AST 语法、`git diff --check` 与前端
+`vue-tsc --noEmit` PASS；独立审查对本次增量功能及架构 PASS。当前提交的 Backend
+数据库用例、远端 CI 和真实 Product/browser 验收仍为 NOT_RUN。前一提交的 CI 和
+Product 证据不冒充本次目录增量的验收。

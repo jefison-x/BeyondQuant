@@ -560,6 +560,19 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
         {"start_date": "20240102", "end_date": "20240102"}
     ]
     assert datasets["index_daily"]["observed_coverage"]["windows"] == []
+    assert all(item["capability_id"] == item["id"] for item in datasets.values())
+    assert datasets["index_daily"]["asset_type"] == "index"
+    assert datasets["stock_daily"]["asset_type"] == "stock"
+    assert datasets["index_daily"]["availability"]["provider_access"] == {
+        "status": "unknown", "checked_at": None, "source": None,
+    }
+    assert datasets["index_daily"]["availability"]["persisted_coverage"]["status"] == "no_rows_observed"
+    assert datasets["stock_daily"]["availability"]["persisted_coverage"]["status"] == "bounds_observed"
+    checked_at = datasets["stock_daily"]["availability"]["persisted_coverage"]["checked_at"]
+    assert datetime.fromisoformat(checked_at).tzinfo is not None
+    assert datasets["index_daily"]["availability"]["generic_preparation"]["status"] == "bounded_scope_registered"
+    assert datasets["stock_daily"]["availability"]["generic_preparation"]["status"] == "not_registered"
+    assert datasets["index_daily"]["availability"]["backtest_eligibility"]["status"] == "requires_approved_strategy"
     assert "phase39-secret-token" not in capabilities.text
     monkeypatch.setattr(
         main.ml_training_store, "list_recent",

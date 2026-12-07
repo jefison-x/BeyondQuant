@@ -58,6 +58,18 @@ Only index entries with `preparation_scope` currently support capability-based
 conversation preparation; other catalogue entries remain discoverable but are
 not thereby authorized for self-service preparation.
 
+Each dataset also has a stable `capability_id` (equal to its existing `id`),
+`asset_type`, and separate `availability` facts. Provider access remains
+`unknown` with no check time until a credential-scoped probe is recorded.
+Persisted coverage reports only whether date bounds were observed in the current
+read-only database snapshot, with a UTC `checked_at`; it never claims all dates
+or fields inside those bounds are present. Generic preparation reports whether
+an Accepted bounded scope is registered, not whether a particular request is
+ready or authorized. Backtest eligibility remains
+`requires_approved_strategy`; the catalogue does not approve a strategy or
+freeze an input version. These facts do not change the existing read and demand
+authorization checks.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

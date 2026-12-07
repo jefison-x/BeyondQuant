@@ -1,5 +1,7 @@
 """Read-only catalogue of supported market-data queries and observed storage."""
 
+from datetime import datetime, timezone
+
 from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
 from .db import execute, fetch_one
 from .index_history import SUPPORTED_INDEX_HISTORY_SYMBOLS
@@ -9,14 +11,14 @@ from .index_valuation import INDEX_VALUATION_FIELDS, INDEX_VALUATION_SYMBOL
 _DATASETS = (
     {
         "id": "stock_daily", "label": "A 股日线", "endpoint": "daily",
-        "market": "沪深 A 股", "modes": ["trade_date", "series"],
+        "market": "沪深 A 股", "asset_type": "stock", "modes": ["trade_date", "series"],
         "fields": ["open", "high", "low", "close", "volume", "amount"],
         "units": {"price": "cny", "volume": "lots", "amount": "thousand_cny"},
         "read_tool": "byq_market_daily", "backtest_use": "bars",
     },
     {
         "id": "stock_valuation", "label": "A 股单日估值", "endpoint": "daily_basic",
-        "market": "沪深 A 股", "modes": ["trade_date"],
+        "market": "沪深 A 股", "asset_type": "stock", "modes": ["trade_date"],
         "fields": list(DAILY_BASIC_FIELDS[2:]),
         "units": {
             **dict.fromkeys(("turnover_rate", "turnover_rate_f", "dv_ratio", "dv_ttm"), "percent"),
@@ -28,7 +30,7 @@ _DATASETS = (
     },
     {
         "id": "stock_fundamentals", "label": "A 股时点财务", "endpoint": "fina_indicator",
-        "market": "沪深 A 股", "modes": ["as_of"],
+        "market": "沪深 A 股", "asset_type": "stock", "modes": ["as_of"],
         "fields": list(FINANCIAL_INDICATOR_FIELDS[3:-1]),
         "units": {
             **dict.fromkeys(FINANCIAL_INDICATOR_FIELDS[3:-1], "percent"),
@@ -38,7 +40,7 @@ _DATASETS = (
     },
     {
         "id": "index_daily", "label": "宽基指数日线", "endpoint": "index_daily",
-        "market": "沪深 300、中证 500", "modes": ["series"],
+        "market": "沪深 300、中证 500", "asset_type": "index", "modes": ["series"],
         "symbols": sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS),
         "fields": ["open", "high", "low", "close", "pre_close", "volume", "amount"],
         "units": {"price": "index_point", "volume": "lots", "amount": "thousand_cny"},
@@ -47,7 +49,7 @@ _DATASETS = (
     },
     {
         "id": "index_valuation", "label": "指数历史估值", "endpoint": "index_dailybasic",
-        "market": "中证 500", "modes": ["series"], "symbols": [INDEX_VALUATION_SYMBOL],
+        "market": "中证 500", "asset_type": "index", "modes": ["series"], "symbols": [INDEX_VALUATION_SYMBOL],
         "fields": sorted(INDEX_VALUATION_FIELDS), "units": dict.fromkeys(sorted(INDEX_VALUATION_FIELDS), "ratio"),
         "read_tool": "byq_market_index_daily", "backtest_use": "declared_fields",
         "preparation_scope": "conversation_index_valuation",
@@ -103,13 +105,36 @@ def market_data_capabilities(connection) -> dict[str, object]:
         } for dataset, (date_field, result) in bounds.items()
     }
     observations["index_daily"] = {"date_field": "trade_date", "windows": index_windows}
+    checked_at = datetime.now(timezone.utc).isoformat()
+
+    def catalog_entry(dataset: dict[str, object]) -> dict[str, object]:
+        observed = observations[dataset["id"]]
+        generic_scope = capability_preparation_scope(dataset["id"])
+        return {
+            **dataset,
+            "capability_id": dataset["id"],
+            "observed_coverage": observed,
+            "availability": {
+                "provider_access": {"status": "unknown", "checked_at": None, "source": None},
+                "persisted_coverage": {
+                    "status": "bounds_observed" if observed["windows"] else "no_rows_observed",
+                    "checked_at": checked_at, "source": "byq_database_snapshot",
+                },
+                "generic_preparation": {
+                    "status": "bounded_scope_registered" if generic_scope else "not_registered",
+                    "checked_at": checked_at, "source": "byq_capability_registry",
+                },
+                "backtest_eligibility": {
+                    "status": "requires_approved_strategy", "checked_at": None,
+                    "source": None,
+                },
+            },
+        }
+
     return {
         "schema_version": "market-data-capabilities.v1",
         "provider": "tushare",
         "provider_access_checked": False,
         "coverage_completeness_claimed": False,
-        "datasets": [
-            {**dataset, "observed_coverage": observations[dataset["id"]]}
-            for dataset in _DATASETS
-        ],
+        "datasets": [catalog_entry(dataset) for dataset in _DATASETS],
     }
