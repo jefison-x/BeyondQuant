@@ -573,6 +573,15 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     assert datasets["index_daily"]["availability"]["generic_preparation"]["status"] == "bounded_scope_registered"
     assert datasets["stock_daily"]["availability"]["generic_preparation"]["status"] == "not_registered"
     assert datasets["index_daily"]["availability"]["backtest_eligibility"]["status"] == "requires_approved_strategy"
+    daily_contract = datasets["index_daily"]["research_contract"]
+    valuation_contract = datasets["index_valuation"]["research_contract"]
+    assert daily_contract["pagination"] == {"default_limit": 20, "max_limit": 200, "max_offset": 7500}
+    assert daily_contract["version"]["required_after_first_page"] is True
+    assert daily_contract["publication"]["applies_to"] == ["preparation"]
+    assert daily_contract["publication"]["allow_verified_closed_session"] is False
+    assert valuation_contract["publication"]["applies_to"] == ["preparation", "unsealed_read"]
+    assert valuation_contract["publication"]["allow_verified_closed_session"] is True
+    assert "research_contract" not in datasets["stock_daily"]
     assert "phase39-secret-token" not in capabilities.text
     monkeypatch.setattr(
         main.ml_training_store, "list_recent",

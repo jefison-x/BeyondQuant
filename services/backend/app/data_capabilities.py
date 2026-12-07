@@ -4,7 +4,13 @@ from datetime import datetime, timezone
 
 from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
 from .db import execute, fetch_one
-from .index_history import SUPPORTED_INDEX_HISTORY_SYMBOLS
+from .index_history import (
+    INDEX_PAGE_DEFAULT,
+    INDEX_PAGE_MAX,
+    INDEX_PAGE_MAX_OFFSET,
+    INDEX_PUBLICATION_EARLIEST_TIME,
+    SUPPORTED_INDEX_HISTORY_SYMBOLS,
+)
 from .index_valuation import INDEX_VALUATION_FIELDS, INDEX_VALUATION_SYMBOL
 
 
@@ -55,6 +61,20 @@ _DATASETS = (
         "preparation_scope": "conversation_index_valuation",
     },
 )
+
+_INDEX_RESEARCH_CONTRACT = {
+    "date_range": "inclusive_trade_dates",
+    "pagination": {
+        "default_limit": INDEX_PAGE_DEFAULT, "max_limit": INDEX_PAGE_MAX,
+        "max_offset": INDEX_PAGE_MAX_OFFSET,
+    },
+    "version": {
+        "parameter": "data_version", "format": "sha256",
+        "required_after_first_page": True,
+        "scope": ["symbols", "start_date", "end_date", "fields"],
+        "on_mismatch": "version_changed",
+    },
+}
 
 
 def capability_preparation_scope(capability_id: object) -> str | None:
@@ -110,8 +130,24 @@ def market_data_capabilities(connection) -> dict[str, object]:
     def catalog_entry(dataset: dict[str, object]) -> dict[str, object]:
         observed = observations[dataset["id"]]
         generic_scope = capability_preparation_scope(dataset["id"])
+        index_contract = {}
+        if generic_scope:
+            valuation = generic_scope == "conversation_index_valuation"
+            index_contract = {
+                "research_contract": {
+                    **_INDEX_RESEARCH_CONTRACT,
+                    "publication": {
+                        "applies_to": ["preparation", "unsealed_read"] if valuation else ["preparation"],
+                        "timezone": "Asia/Shanghai",
+                        "earliest_scheduled_time": INDEX_PUBLICATION_EARLIEST_TIME,
+                        "wait_for_configured_schedule": True,
+                        "allow_verified_closed_session": valuation,
+                    },
+                },
+            }
         return {
             **dataset,
+            **index_contract,
             "capability_id": dataset["id"],
             "observed_coverage": observed,
             "availability": {

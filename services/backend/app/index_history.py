@@ -10,6 +10,10 @@ from datetime import date, datetime
 
 INDEX_HISTORY_REQUIREMENT_SCHEMA = "index-history-requirement.v1"
 SUPPORTED_INDEX_HISTORY_SYMBOLS = frozenset({"000300.SH", "000905.SH"})
+INDEX_PAGE_DEFAULT = 20
+INDEX_PAGE_MAX = 200
+INDEX_PAGE_MAX_OFFSET = 7_500
+INDEX_PUBLICATION_EARLIEST_TIME = "18:30"
 _DATE = re.compile(r"^(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})$")
 
 

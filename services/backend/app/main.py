@@ -16,7 +16,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 from .domain_call_admission import DomainValidationRejected, _canonical_acp_arguments
 from .research_data_continuation import ResearchDataContinuationStore
-from .index_history import build_index_history_requirement
+from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, build_index_history_requirement
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
 from .business_job import project_business_job
@@ -1646,14 +1646,14 @@ def research_index_daily(payload: dict[str, Any], request: Request) -> dict[str,
                 if _index_publication_pending(str(requirement["end_date"]), local, allow_closed_session=True):
                     return {"state": "not_published", "data_version": None, "rows": [], "total": 0, "has_more": False}
             return market_readiness_store.index_indicators.history_query(
-                requirement, offset=payload.get("offset", 0), limit=payload.get("limit", 20),
+                requirement, offset=payload.get("offset", 0), limit=payload.get("limit", INDEX_PAGE_DEFAULT),
                 data_version=payload.get("data_version"),
             )
         requirement = build_index_history_requirement(
             payload.get("symbols"), payload.get("start_date"), payload.get("end_date"),
         )
         return market_readiness_store.index_history_query(
-            requirement, offset=payload.get("offset", 0), limit=payload.get("limit", 20),
+            requirement, offset=payload.get("offset", 0), limit=payload.get("limit", INDEX_PAGE_DEFAULT),
             data_version=payload.get("data_version"),
         )
 
@@ -2559,7 +2559,7 @@ def _index_publication_pending(end_date: str, local: datetime, *, allow_closed_s
     if end_date != today:
         return end_date > today
     config = _market_automation_call(market_automation_store.get_config)
-    if local.strftime("%H:%M") >= max("18:30", config["schedule_time"]):
+    if local.strftime("%H:%M") >= max(INDEX_PUBLICATION_EARLIEST_TIME, config["schedule_time"]):
         return False
     if allow_closed_session:
         context = _market_automation_call(lambda: market_automation_store.market_session_context(now=local))

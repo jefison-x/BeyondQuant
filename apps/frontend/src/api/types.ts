@@ -799,6 +799,24 @@ export interface MarketDataCapabilities {
       date_field: "trade_date" | "announcement_date";
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
     };
+    research_contract?: {
+      date_range: "inclusive_trade_dates";
+      pagination: { default_limit: number; max_limit: number; max_offset: number };
+      version: {
+        parameter: "data_version";
+        format: "sha256";
+        required_after_first_page: true;
+        scope: string[];
+        on_mismatch: "version_changed";
+      };
+      publication: {
+        applies_to: Array<"preparation" | "unsealed_read">;
+        timezone: "Asia/Shanghai";
+        earliest_scheduled_time: string;
+        wait_for_configured_schedule: true;
+        allow_verified_closed_session: boolean;
+      };
+    };
     availability: {
       provider_access: { status: "unknown"; checked_at: null; source: null };
       persisted_coverage: {

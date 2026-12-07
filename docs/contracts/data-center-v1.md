@@ -70,6 +70,20 @@ ready or authorized. Backtest eligibility remains
 freeze an input version. These facts do not change the existing read and demand
 authorization checks.
 
+The two index datasets supply `research_contract` for the existing read
+tool. Date bounds are inclusive and coverage is checked against trading
+sessions. The first page defaults to 20 rows and each page allows up to 200,
+with an offset of at most 7,500. Positive offsets require the SHA-256
+`data_version` returned for the same symbols, dates, and requested fields.
+A mismatch returns `version_changed`.
+
+The publication policy describes the guard for same-day requests, in
+Asia/Shanghai time. It normally waits until the later of 18:30 and the
+configured synchronization time. Index valuation preparation and unsealed
+valuation reads may also proceed after a verified market close. These rules
+describe when BYQ may proceed, rather than certifying that the provider has
+published data or that a range is ready.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

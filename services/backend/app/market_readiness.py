@@ -1743,13 +1743,13 @@ class MarketReadinessStore(PgStoreMixin):
         data_version: str | None = None,
     ) -> dict[str, object]:
         """Read a verified history page, pinned to the readiness digest across pages."""
-        from .index_history import validate_index_history_requirement
+        from .index_history import INDEX_PAGE_MAX, INDEX_PAGE_MAX_OFFSET, validate_index_history_requirement
 
         frozen = validate_index_history_requirement(requirement)
-        if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 7_500:
-            raise ValueError("offset must be between 0 and 7500")
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
-            raise ValueError("limit must be between 1 and 200")
+        if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= INDEX_PAGE_MAX_OFFSET:
+            raise ValueError(f"offset must be between 0 and {INDEX_PAGE_MAX_OFFSET}")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= INDEX_PAGE_MAX:
+            raise ValueError(f"limit must be between 1 and {INDEX_PAGE_MAX}")
         if offset > 0 and data_version is None:
             raise ValueError("data_version is required when offset is greater than zero")
         if data_version is not None and (
