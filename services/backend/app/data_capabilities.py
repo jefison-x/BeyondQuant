@@ -157,7 +157,7 @@ def market_data_capabilities(connection) -> dict[str, object]:
                 "research_contract": {
                     **_INDEX_RESEARCH_CONTRACT,
                     "publication": {
-                        "applies_to": ["preparation", "unsealed_read"] if valuation else ["preparation"],
+                        "applies_to": ["preparation", "unsealed_read"],
                         "timezone": "Asia/Shanghai",
                         "earliest_scheduled_time": INDEX_PUBLICATION_EARLIEST_TIME,
                         "wait_for_configured_schedule": True,

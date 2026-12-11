@@ -1514,7 +1514,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_session_context",
     {
-      description: "Read today's verified SSE trading-session state and the latest complete persisted BYQ market-data session. This never calls a live provider and is distinct from the runtime wall clock.",
+      description: "Read the verified SSE trading calendar and latest complete persisted BYQ market-data session. current_session.state describes the calendar date: open means a scheduled trading date. Use current_session.pre_open for the scheduled pre-open period and evaluated_at for its clock. This never calls a live provider.",
       inputSchema: {},
     },
     (args) => byqMarketSessionContext(args, trustedContext),
@@ -1643,6 +1643,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         "If an active personal research conversation needs valuation data and the result reports missing coverage, request conversation_index_valuation with the same range and fields.",
         "When ready, present verified_summary_markdown unchanged. For valuations it includes documented field definitions, exact percentile counts and the source.",
         "Add only requested, evidence-based valuation interpretation. Do not invent an index calculation formula or infer future returns or provider activity from this cached read.",
+        "When state is not_published, report the returned request dates and no rows or version for that request. A ready read for another window does not replace it.",
         "Keep the same symbols, dates, fields and data_version when paging or resuming.",
       ].join(" "),
       inputSchema: z.object({
@@ -1665,7 +1666,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         "For prepared historical membership and breadth, send mode=breadth without fields for the same dates.",
         "Breadth reports base membership, gainers/losers/flat, median adjusted return and excluded counts; ratios use participants as denominator.",
         "Use an optional single industry_code for a page of base member returns or exclusions. Keep that industry, window and returned version when paging.",
-        "Keep industry index performance separate from member statistics. An unavailable window requires administrator preparation.",
+        "Keep industry index performance separate from member statistics. If state is not_published, report the returned request dates without rows or version. If state is not_prepared, an administrator prepares the window.",
       ].join(" "),
       inputSchema: z.object({
         start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

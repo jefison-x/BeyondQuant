@@ -1453,6 +1453,10 @@ class MarketAutomationStore(PgStoreMixin):
             else "open" if bool(current_session["is_open"])
             else "closed"
         )
+        # SSE's scheduled opening call auction begins at 09:15 local time.
+        pre_open = None if current_session is None else (
+            session_state == "open" and (local.hour, local.minute) < (9, 15)
+        )
         return {
             "schema_version": "market-session-context.v1",
             "exchange": "SSE",
@@ -1461,6 +1465,7 @@ class MarketAutomationStore(PgStoreMixin):
             "current_date": current_date,
             "current_session": {
                 "state": session_state,
+                "pre_open": pre_open,
                 "calendar_verified": current_session is not None,
                 "previous_open_date": (
                     None if current_session is None else current_session["previous_open_date"]

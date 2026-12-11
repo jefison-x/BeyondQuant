@@ -242,3 +242,58 @@ def test_breadth_pages_keep_the_requested_historical_version(byq_test_engine, mo
     assert store.read_breadth(*scope, data_version=first["data_version"])["state"] == "version_changed"
     calendar["20261127"] = "c" * 64
     assert store.read_breadth(*scope, industry_code=code, data_version=first["data_version"])["state"] == "not_prepared"
+
+
+@pytest.mark.parametrize(("end_date", "hour", "minute", "expected"), [
+    ("2026-12-02", 8, 45, "ready"),
+    ("2026-12-03", 8, 45, "not_published"),
+    ("2026-12-03", 18, 30, "not_published"),
+    ("2026-12-03", 19, 0, "ready"),
+    ("2026-12-04", 19, 0, "not_published"),
+])
+def test_foreground_industry_and_index_history_share_publication_cutoff(
+        byq_test_engine, monkeypatch, end_date, hour, minute, expected) -> None:
+    from datetime import datetime
+    from unittest.mock import Mock
+    from zoneinfo import ZoneInfo
+
+    from app import main
+
+    now = datetime(2026, 12, 3, hour, minute, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(main, "datetime", Mock(wraps=datetime, now=Mock(return_value=now)))
+    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {})
+    monkeypatch.setattr(main.market_automation_store, "get_config", lambda: {"schedule_time": "19:00"})
+    history = Mock(return_value={"state": "ready", "data_version": "d" * 64})
+    industry = Mock(return_value={"state": "ready", "data_version": "d" * 64})
+    monkeypatch.setattr(main.market_readiness_store, "index_history_query", history)
+    monkeypatch.setattr(main.industry_market_data_store, "read_comparison", industry)
+    monkeypatch.setattr(main.research_data_continuation_store, "read_index_history",
+                        lambda _scope, _observation, _payload, read, **_kwargs: read(False))
+
+    client = TestClient(main.app)
+    headers = {"x-byq-acp-observation-id": "a" * 32}
+    scope = {"start_date": "2026-11-26", "end_date": end_date, "data_version": "d" * 64}
+    routes = [
+        ("/v1/data/research/index-daily", {"symbols": ["000300.SH", "000905.SH"]}, history),
+        ("/v1/data/research/industry-comparison", {"fields": ["close"]}, industry),
+    ]
+    for route, filters, store_read in routes:
+        result = client.post(route, json={**scope, **filters}, headers=headers)
+        assert result.status_code == 200
+        assert result.json()["state"] == expected
+        if expected == "not_published":
+            assert result.json()["data_version"] is None
+            assert result.json()["start_date"] == "20261126"
+            assert result.json()["end_date"] == end_date.replace("-", "")
+            assert not result.json().get("rows") and not result.json().get("industry_rows")
+            store_read.assert_not_called()
+        else:
+            assert result.json()["data_version"] == "d" * 64
+            store_read.assert_called_once()
+    if expected == "not_published":
+        monkeypatch.setattr(main.research_data_continuation_store, "read_index_history",
+                            lambda _scope, _observation, _payload, read: read(True))
+        route, filters, store_read = routes[0]
+        reply = client.post(route, json={**scope, **filters}, headers=headers)
+        assert reply.json()["state"] == "ready"
+        store_read.assert_called_once()

@@ -77,12 +77,19 @@ with an offset of at most 7,500. Positive offsets require the SHA-256
 `data_version` returned for the same symbols, dates, and requested fields.
 A mismatch returns `version_changed`.
 
-The publication policy describes the guard for same-day requests, in
-Asia/Shanghai time. It normally waits until the later of 18:30 and the
-configured synchronization time. Index valuation preparation and unsealed
-valuation reads may also proceed after a verified market close. These rules
-describe when BYQ may proceed, rather than certifying that the provider has
-published data or that a range is ready.
+Unsealed broad-index history reads and SW2021 comparison or breadth reads
+apply the same publication cutoff in Asia/Shanghai time. A range ending today
+waits until the later of 18:30 and the configured synchronization time, even
+if rows are already stored. Future end dates are also unpublished. A
+`not_published` response includes the requested dates and no data version.
+In the SSE session context, `current_session.state` describes the trading
+calendar date. `current_session.pre_open` describes the period before the
+scheduled 09:15 opening auction on a verified trading date. An unverified
+calendar returns null for `pre_open`. Sealed continuations keep their verified,
+version-bound input. Index valuation preparation and unsealed valuation reads
+may also proceed on a calendar-verified non-trading date. Publication checks
+control when BYQ may proceed. Provider publication and complete data coverage
+are verified separately.
 
 ## SW2021 and broad-index preparation
 

@@ -1639,23 +1639,21 @@ def research_index_daily(payload: dict[str, Any], request: Request) -> dict[str,
     _closed_market_research_payload(payload, {"symbols", "start_date", "end_date", "offset", "limit", "data_version", "fields"})
 
     def read(sealed: bool):
-        if "fields" in payload:
-            requirement = build_index_valuation_requirement(
-                payload.get("symbols"), payload.get("start_date"), payload.get("end_date"), payload["fields"],
-            )
-            if not sealed:
-                local = datetime.now(ZoneInfo("Asia/Shanghai"))
+        valuation = "fields" in payload
+        scope_args = (payload.get("symbols"), payload.get("start_date"), payload.get("end_date"))
+        if valuation:
+            requirement = build_index_valuation_requirement(*scope_args, payload["fields"])
+        else:
+            requirement = build_index_history_requirement(*scope_args)
+        if not sealed:
+            local = datetime.now(ZoneInfo("Asia/Shanghai"))
+            if valuation:
                 _require_recent_index_valuation(requirement, local)
-                if _index_publication_pending(str(requirement["end_date"]), local, allow_closed_session=True):
-                    return {"state": "not_published", "data_version": None, "rows": [], "total": 0, "has_more": False}
-            return market_readiness_store.index_indicators.history_query(
-                requirement, offset=payload.get("offset", 0), limit=payload.get("limit", INDEX_PAGE_DEFAULT),
-                data_version=payload.get("data_version"),
-            )
-        requirement = build_index_history_requirement(
-            payload.get("symbols"), payload.get("start_date"), payload.get("end_date"),
-        )
-        return market_readiness_store.index_history_query(
+            if _index_publication_pending(str(requirement["end_date"]), local, allow_closed_session=valuation):
+                return {**_unpublished_index_read(requirement), "rows": [], "total": 0, "has_more": False}
+        query = (market_readiness_store.index_indicators.history_query if valuation
+                 else market_readiness_store.index_history_query)
+        return query(
             requirement, offset=payload.get("offset", 0), limit=payload.get("limit", INDEX_PAGE_DEFAULT),
             data_version=payload.get("data_version"),
         )
@@ -1692,7 +1690,7 @@ def research_industry_comparison(payload: dict[str, Any], request: Request) -> d
             "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
         })
         if _index_publication_pending(requirement["end_date"], datetime.now(ZoneInfo("Asia/Shanghai"))):
-            return {"state": "not_published", "data_version": None}
+            return _unpublished_index_read(requirement)
         if mode == "breadth":
             return _market_research_read(lambda: industry_market_data_store.read_breadth(
                 requirement["start_date"], requirement["end_date"], industry_code=payload.get("industry_code"),
@@ -2593,6 +2591,15 @@ def _require_recent_index_valuation(requirement: dict[str, object], local: datet
         earliest = today.replace(year=today.year - 5, day=28)
     if str(requirement["start_date"]) < earliest.strftime("%Y%m%d"):
         raise ValueError("中证 500 估值查询限最近五个公历年。")
+
+
+def _unpublished_index_read(requirement: dict[str, object]) -> dict[str, object]:
+    return {
+        "state": "not_published",
+        "start_date": requirement["start_date"],
+        "end_date": requirement["end_date"],
+        "data_version": None,
+    }
 
 
 def _index_publication_pending(end_date: str, local: datetime, *, allow_closed_session: bool = False) -> bool:
