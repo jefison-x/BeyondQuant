@@ -19,6 +19,7 @@ from .research_data_continuation import ResearchDataContinuationStore
 from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, build_index_history_requirement
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
+from .industry_preparation import INDUSTRY_REPAIR_KIND, industry_preparation_requirement
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
 
@@ -2753,6 +2754,12 @@ def create_research_preparation(payload: dict[str, Any], request: Request) -> di
     """Queue one admin-confirmed, bounded research data requirement idempotently."""
 
     actor, _role = _require_data_admin(request)
+    if payload.get("scope_kind") == INDUSTRY_REPAIR_KIND:
+        requirement = _market_research_read(lambda: industry_preparation_requirement(payload))
+        record = _market_automation_call(lambda: market_automation_store.request_data_repair(
+            requirement=requirement, requested_by=f"research-preparation:{actor}", retry_terminal=False,
+        ))
+        return _research_preparation_receipt(record)
     evidence = _market_research_read(lambda: _assess_data_readiness(
         payload, max_calendar_days=MAX_PARTITION_CHUNK_DAYS, research_preparation=True,
     ))
@@ -2811,6 +2818,12 @@ def _research_preparation_receipt(record: dict[str, object]) -> dict[str, object
     error = record.get("error_message")
     if error is not None:
         failure_messages = {
+            "sw2021_not_published": "指定日期尚未到数据发布窗口。",
+            "sw2021_calendar_incomplete": "交易日历覆盖不足，无法验证行业数据。",
+            "sw2021_no_sessions": "指定区间没有经核验的开市日。",
+            "sw2021_too_many_sessions": "行业对照窗口最多包含 20 个交易日。",
+            "sw2021_coverage_incomplete": "行业数据仍有缺行、缺字段或分类不一致。",
+            "sw2021_benchmark_incomplete": "宽基指数数据仍有缺行。",
             "session_repair_failed": "目标交易日数据同步失败；检查数据中心同步任务后，可确认范围并重试。",
             "readiness_not_satisfied": "任务结束后该范围仍有缺项；请复查缺项，再确认是否重新准备。",
             "readiness_assessment_failed": "数据就绪检查暂时失败；请检查数据服务状态后再重试。",
@@ -2852,14 +2865,15 @@ def retry_research_preparation(
     requirement = record.get("requirement_json")
     if not isinstance(requirement, dict):
         raise HTTPException(status_code=503, detail="market data requirement is unavailable")
-    try:
-        assessment = market_readiness_store.assess(requirement)
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail="该任务范围无法复核，请重新检查范围后再准备。") from error
-    except MarketReadinessPersistenceError as error:
-        raise HTTPException(status_code=503, detail="market research data is unavailable") from error
-    if _research_preparation_ready(assessment):
-        return {"request_id": None, "status": "ready"}
+    if requirement.get("kind") != INDUSTRY_REPAIR_KIND:
+        try:
+            assessment = market_readiness_store.assess(requirement)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="该任务范围无法复核，请重新检查范围后再准备。") from error
+        except MarketReadinessPersistenceError as error:
+            raise HTTPException(status_code=503, detail="market research data is unavailable") from error
+        if _research_preparation_ready(assessment):
+            return {"request_id": None, "status": "ready"}
 
     try:
         _resolved_tushare_provider()

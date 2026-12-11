@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .data_provider import SW2021_LEVEL1_COUNT, SwIndustryCatalogue, SwIndustryDailyResult
@@ -26,7 +26,34 @@ class IndustryMarketDataStore(PgStoreMixin):
             snapshot_json JSONB NOT NULL,
             imported_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )""",
+        """CREATE INDEX IF NOT EXISTS market_sw2021_level1_sessions_date
+            ON market_sw2021_level1_sessions(trade_date, imported_at DESC, data_version)""",
     ]
+
+    def open_sessions(self, start: str, end: str) -> dict[str, str] | None:
+        """Return open dates and content proofs for a verified calendar interval."""
+        first, last = (datetime.strptime(value, "%Y%m%d").date() for value in (start, end))
+        rows = self._execute("""SELECT trade_date, is_open, exchange, previous_open_date,
+                data_source, request_fingerprint, retrieved_at, content_sha256
+            FROM market_trading_sessions WHERE trade_date BETWEEN :start AND :end ORDER BY trade_date""",
+            {"start": start, "end": end})
+        expected = [(first + timedelta(days=offset)).strftime("%Y%m%d")
+                    for offset in range((last - first).days + 1)]
+        if [row["trade_date"] for row in rows] != expected:
+            return None
+        sessions = [_verified_calendar_document(row) for row in rows]
+        if any(session is None for session in sessions):
+            return None
+        return {row["trade_date"]: row["content_sha256"] for row in rows if row["is_open"]}
+
+    def latest_session(self, trade_date: str) -> dict[str, object] | None:
+        row = self._fetch_one("""SELECT snapshot.data_version
+            FROM market_sw2021_level1_sessions snapshot
+            JOIN market_trading_sessions calendar USING (trade_date)
+            WHERE snapshot.trade_date=:date AND calendar.is_open
+                AND snapshot.snapshot_json->'calendar'->>'content_sha256'=calendar.content_sha256
+            ORDER BY snapshot.imported_at DESC, snapshot.data_version DESC LIMIT 1""", {"date": trade_date})
+        return self.read_session(trade_date, row["data_version"]) if row else None
 
     @staticmethod
     def _verified_session(connection, trade_date: str) -> dict[str, object]:

@@ -1,0 +1,91 @@
+"""Bounded administrator preparation for ADR-0123 index comparisons."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .index_history import INDEX_PUBLICATION_EARLIEST_TIME
+from .market_automation import _sync_missing_index_daily
+from .market_readiness import _hash, _research_date
+
+
+INDUSTRY_REPAIR_KIND = "sw2021_comparison"
+COMPARISON_INDEXES = ("000300.SH", "000905.SH", "000852.SH")
+MAX_COMPARISON_SESSIONS = 20
+# Bound calendar verification and provider calls even on malformed or sparse calendars.
+_MAX_CALENDAR_DAYS = 60
+
+
+def industry_preparation_requirement(payload: dict) -> dict:
+    if set(payload) != {"scope_kind", "start_date", "end_date"} or payload["scope_kind"] != INDUSTRY_REPAIR_KIND:
+        raise ValueError("SW2021 preparation requires only scope_kind, start_date and end_date")
+    start, end = (_research_date(payload[key], key) for key in ("start_date", "end_date"))
+    span = (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days + 1
+    if not 1 <= span <= _MAX_CALENDAR_DAYS:
+        raise ValueError("SW2021 preparation requires an ordered interval of at most 60 calendar days")
+    requirement = {
+        "kind": INDUSTRY_REPAIR_KIND,
+        "schema_version": "sw2021-comparison-preparation.v1",
+        "start_date": start,
+        "end_date": end,
+    }
+    return {**requirement, "requirement_sha256": _hash(requirement)}
+
+
+def prepare_industry_comparison(
+    requirement: dict, *, automation, readiness, industry, provider_factory,
+) -> str | None:
+    """Prepare one claimed repair using the existing worker and provider budget."""
+    start, end = requirement.get("start_date"), requirement.get("end_date")
+    if industry_preparation_requirement({
+        "scope_kind": requirement.get("kind"), "start_date": start, "end_date": end,
+    }) != requirement:
+        raise ValueError("SW2021 preparation scope does not match its frozen requirement")
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    today = now.strftime("%Y%m%d")
+    if end > today or (end == today and now.strftime("%H:%M") <
+                       max(INDEX_PUBLICATION_EARLIEST_TIME, automation.get_config()["schedule_time"])):
+        return "sw2021_not_published"
+
+    provider = None
+    sessions = industry.open_sessions(start, end)
+    if sessions is None:
+        provider = provider_factory()
+        automation.refresh_calendar(provider, start_date=start, end_date=end, only_missing=True)
+        sessions = industry.open_sessions(start, end)
+    if sessions is None:
+        return "sw2021_calendar_incomplete"
+    if not sessions:
+        return "sw2021_no_sessions"
+    if len(sessions) > MAX_COMPARISON_SESSIONS:
+        return "sw2021_too_many_sessions"
+
+    snapshots = {day: industry.latest_session(day) for day in sessions}
+    gaps = [day for day, snapshot in snapshots.items() if (snapshot or {}).get("state") != "ready"]
+    if gaps:
+        if provider is None:
+            provider = provider_factory()
+        catalogue = provider.fetch_sw2021_level1()
+        for day in gaps:
+            snapshots[day] = industry.import_session(day, catalogue, provider.fetch_sw2021_level1_daily(day, catalogue))
+    baseline = snapshots[next(iter(sessions))]
+    if any(snapshot is not None and snapshot["calendar"]["content_sha256"] != sessions[day]
+           for day, snapshot in snapshots.items()):
+        return "sw2021_calendar_incomplete"
+    if baseline is None or any(
+        snapshot is None or snapshot["state"] != "ready" or snapshot["industries"] != baseline["industries"]
+        for snapshot in snapshots.values()
+    ):
+        return "sw2021_coverage_incomplete"
+
+    for symbol in COMPARISON_INDEXES:
+        if readiness.index_daily_missing_ranges(symbol, start, end):
+            if provider is None:
+                provider = provider_factory()
+            _sync_missing_index_daily(symbol, start, end, provider=provider, readiness_store=readiness)
+    if any(readiness.index_daily_missing_ranges(symbol, start, end) for symbol in COMPARISON_INDEXES):
+        return "sw2021_benchmark_incomplete"
+    if industry.open_sessions(start, end) != sessions:
+        return "sw2021_calendar_incomplete"
+    return None

@@ -1,13 +1,16 @@
 from dataclasses import replace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.data_provider import (
-    Provenance, SwIndustry, SwIndustryCatalogue, SwIndustryDailyBar, SwIndustryDailyResult,
+    IndexDailyBar, IndexDailyResult, Provenance, SwIndustry, SwIndustryCatalogue, SwIndustryDailyBar, SwIndustryDailyResult,
     TradingCalendarResult, TradingSession,
 )
 from app.industry_market_data import IndustryMarketDataStore
+from app.industry_preparation import COMPARISON_INDEXES, prepare_industry_comparison
 from app.market_automation import MarketAutomationStore
+from app.market_readiness import MarketReadinessStore
 
 
 _DAY = "20261203"
@@ -64,3 +67,73 @@ def test_industry_snapshots_preserve_partial_and_complete_verified_versions(byq_
             WHERE data_version=:version""", {"version": complete["data_version"]})
     with pytest.raises(ValueError, match="cannot be verified"):
         store.read_session(_DAY, complete["data_version"])
+
+
+def test_admin_preparation_reuses_repair_queue_and_verified_comparison_data(byq_test_engine, monkeypatch) -> None:
+    from app import main
+
+    industry, readiness, automation = IndustryMarketDataStore(), MarketReadinessStore(), MarketAutomationStore()
+    client = TestClient(main.app)
+    path = "/v1/data-center/research-preparations"
+    payload = {"scope_kind": "sw2021_comparison", "start_date": "2026-12-03", "end_date": "2026-12-03"}
+    roles = {"x-byq-actor-principal": "fixture", "x-byq-actor-role": "user"}
+    assert client.post(path, headers=roles, json=payload).status_code == 403
+    roles["x-byq-actor-role"] = "admin"
+    assert client.post(path, headers=roles, json={**payload, "symbols": ["000852.SH"]}).status_code == 422
+    queued = client.post(path, headers=roles, json=payload)
+    assert queued.status_code == 200
+    request_id = queued.json()["request_id"]
+    assert client.post(path, headers=roles, json=payload).json()["request_id"] == request_id
+    repair = automation.claim_data_repair()
+    assert repair["request_id"] == request_id and repair["requested_by"] == "research-preparation:fixture"
+
+    calls = []
+
+    class Provider(_CalendarProvider):
+        def fetch_sw2021_level1(self):
+            calls.append("catalogue")
+            return SwIndustryCatalogue(tuple(
+                SwIndustry(f"{801010 + i * 10}.SI", f"行业{i}") for i in range(31)
+            ), _proof("index_classify", 31))
+
+        def fetch_sw2021_level1_daily(self, day, catalogue):
+            assert day == _DAY
+            calls.append(day)
+            return SwIndustryDailyResult(tuple(
+                SwIndustryDailyBar(item.index_code, day, 100.0, 50.0, 10.0, 2.0)
+                for item in catalogue.industries
+            ), _proof("sw_daily", 438))
+
+        def fetch_index_daily(self, symbol, start, end):
+            assert start == end == _DAY
+            calls.append(symbol)
+            return IndexDailyResult((IndexDailyBar(
+                symbol, _DAY, 100.0, 102.0, 99.0, 101.0, 100.0, 1.0, 1.0, 1000.0, 100000.0,
+            ),), _proof("index_daily", 1))
+
+    args = {"automation": automation, "readiness": readiness, "industry": industry}
+    requirement = repair["requirement_json"]
+    with pytest.raises(ValueError, match="frozen requirement"):
+        prepare_industry_comparison({**requirement, "end_date": "20261204"}, **args,
+                                    provider_factory=lambda: pytest.fail("invalid work must not call provider"))
+    result = prepare_industry_comparison(requirement, **args, provider_factory=Provider)
+    assert result is None
+    automation.complete_data_repair(request_id, error=result)
+    assert client.get(f"{path}/{request_id}", headers=roles).json()["status"] == "completed"
+    assert calls == ["catalogue", _DAY, *COMPARISON_INDEXES]
+    assert industry.latest_session(_DAY)["state"] == "ready"
+    assert all(not readiness.index_daily_missing_ranges(symbol, _DAY, _DAY) for symbol in COMPARISON_INDEXES)
+    assert prepare_industry_comparison(requirement, **args,
+                                       provider_factory=lambda: pytest.fail("ready data must not call provider")) is None
+
+    original_missing_ranges = readiness.index_daily_missing_ranges
+
+    def correct_calendar_during_benchmark_check(symbol, start, end):
+        monkeypatch.setattr(readiness, "index_daily_missing_ranges", original_missing_ranges)
+        automation.refresh_calendar(_CalendarProvider("20261201"), start_date=_DAY, end_date=_DAY)
+        return original_missing_ranges(symbol, start, end)
+
+    monkeypatch.setattr(readiness, "index_daily_missing_ranges", correct_calendar_during_benchmark_check)
+    assert prepare_industry_comparison(requirement, **args,
+                                       provider_factory=lambda: pytest.fail("no expected provider calls")
+                                       ) == "sw2021_calendar_incomplete"

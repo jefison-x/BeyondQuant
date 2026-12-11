@@ -84,6 +84,23 @@ valuation reads may also proceed after a verified market close. These rules
 describe when BYQ may proceed, rather than certifying that the provider has
 published data or that a range is ready.
 
+## SW2021 and broad-index preparation
+
+Under [ADR-0123](../architecture/adr/ADR-0123-sw2021-and-csi1000-read-only-research.md),
+an administrator may submit `scope_kind=sw2021_comparison` and inclusive
+`start_date` / `end_date` to the existing
+`POST /api/product/data-center/research-preparations` route. The physical
+request is limited to 60 calendar days and at most 20 verified open sessions.
+The same preparation receipt and retry routes apply.
+
+The Data Worker verifies the SSE calendar and publication window before
+fetching industry bars. It prepares the SW2021 level-one catalogue and four
+industry fields alongside canonical close data for CSI 300, CSI 500 and CSI
+1000. Completion requires verified coverage on the same open dates across
+the industry catalogue and all three benchmarks. A partial snapshot remains
+available by its original stored version for inspection. An administrator
+preparation receipt does not grant any new conversation or backtest permission.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：
