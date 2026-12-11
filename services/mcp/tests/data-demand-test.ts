@@ -123,6 +123,22 @@ const indexValuationReady = await fetchByqDataDemandCreate("http://backend", ind
   return Response.json({ preparation: { request_id: null, status: "ready", scope: indexValuationScope } });
 });
 assert.equal(JSON.parse(indexValuationReady.content[0].text).preparation.status, "ready");
+const capabilityDaily = { ...indexRequest, scope_kind: "capability", capability_id: "index_daily",
+  idempotency_key: "capability-index-daily-1" };
+const capabilityReady = await fetchByqDataDemandCreate("http://backend", capabilityDaily,
+  async (url, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)), capabilityDaily);
+    return Response.json({ preparation: { request_id: null, status: "ready", scope: indexScope } });
+  });
+assert.equal(JSON.parse(capabilityReady.content[0].text).preparation.status, "ready");
+const capabilityValuation = { ...indexValuationRequest, scope_kind: "capability",
+  capability_id: "index_valuation", idempotency_key: "capability-index-valuation-1" };
+const capabilityValuationReady = await fetchByqDataDemandCreate("http://backend", capabilityValuation,
+  async () => Response.json({ preparation: { request_id: null, status: "ready", scope: indexValuationScope } }));
+assert.equal(JSON.parse(capabilityValuationReady.content[0].text).preparation.status, "ready");
+const capabilityWrongFields = await fetchByqDataDemandCreate("http://backend", capabilityValuation,
+  async () => Response.json({ preparation: { request_id: null, status: "ready", scope: indexScope } }));
+assert.equal(JSON.parse(capabilityWrongFields.content[0].text).status, "outcome_unknown");
 const wrongIndexValuationScope = await fetchByqDataDemandCreate("http://backend", indexValuationRequest, async () =>
   Response.json({ preparation: { request_id: null, status: "ready", scope: {
     ...indexValuationScope, data_requirements: { index_valuation: ["pb", "pe"] },

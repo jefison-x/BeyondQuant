@@ -51,6 +51,39 @@ current provider entitlement. The response sets `coverage_completeness_claimed`
 and `provider_access_checked` to false. The catalogue uses a read-only database
 snapshot. It creates no jobs and performs no provider calls.
 
+Product MCP `byq_market_data_capabilities` reads this same Backend catalogue
+for the authenticated Agent context. It is discovery only; individual reads and
+preparation requests retain their own scope, authorization and version checks.
+Only index entries with `preparation_scope` currently support capability-based
+conversation preparation; other catalogue entries remain discoverable but are
+not thereby authorized for self-service preparation.
+
+Each dataset also has a stable `capability_id` (equal to its existing `id`),
+`asset_type`, and separate `availability` facts. Provider access remains
+`unknown` with no check time until a credential-scoped probe is recorded.
+Persisted coverage reports only whether date bounds were observed in the current
+read-only database snapshot, with a UTC `checked_at`; it never claims all dates
+or fields inside those bounds are present. Generic preparation reports whether
+an Accepted bounded scope is registered, not whether a particular request is
+ready or authorized. Backtest eligibility remains
+`requires_approved_strategy`; the catalogue does not approve a strategy or
+freeze an input version. These facts do not change the existing read and demand
+authorization checks.
+
+The two index datasets supply `research_contract` for the existing read
+tool. Date bounds are inclusive and coverage is checked against trading
+sessions. The first page defaults to 20 rows and each page allows up to 200,
+with an offset of at most 7,500. Positive offsets require the SHA-256
+`data_version` returned for the same symbols, dates, and requested fields.
+A mismatch returns `version_changed`.
+
+The publication policy describes the guard for same-day requests, in
+Asia/Shanghai time. It normally waits until the later of 18:30 and the
+configured synchronization time. Index valuation preparation and unsealed
+valuation reads may also proceed after a verified market close. These rules
+describe when BYQ may proceed, rather than certifying that the provider has
+published data or that a range is ready.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

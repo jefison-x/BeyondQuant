@@ -77,7 +77,8 @@ def test_cipher_authenticates_aad_and_tamper() -> None:
         cipher.decrypt(envelope, aad=b"record-b")
 
     tampered = dict(envelope)
-    tampered["ciphertext"] = bytes(envelope["ciphertext"])[:-1] + b"\x00"
+    ciphertext = bytes(envelope["ciphertext"])
+    tampered["ciphertext"] = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
     with pytest.raises(CredentialUnavailable, match="authentication"):
         cipher.decrypt(tampered, aad=b"record-a")
 

@@ -784,6 +784,8 @@ export interface MarketDataCapabilities {
   coverage_completeness_claimed: false;
   datasets: Array<{
     id: string;
+    capability_id: string;
+    asset_type: "stock" | "index";
     label: string;
     endpoint: string;
     market: string;
@@ -796,6 +798,42 @@ export interface MarketDataCapabilities {
     observed_coverage: {
       date_field: "trade_date" | "announcement_date";
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
+    };
+    research_contract?: {
+      date_range: "inclusive_trade_dates";
+      pagination: { default_limit: number; max_limit: number; max_offset: number };
+      version: {
+        parameter: "data_version";
+        format: "sha256";
+        required_after_first_page: true;
+        scope: string[];
+        on_mismatch: "version_changed";
+      };
+      publication: {
+        applies_to: Array<"preparation" | "unsealed_read">;
+        timezone: "Asia/Shanghai";
+        earliest_scheduled_time: string;
+        wait_for_configured_schedule: true;
+        allow_verified_closed_session: boolean;
+      };
+    };
+    availability: {
+      provider_access: { status: "unknown"; checked_at: null; source: null };
+      persisted_coverage: {
+        status: "bounds_observed" | "no_rows_observed";
+        checked_at: string;
+        source: "byq_database_snapshot";
+      };
+      generic_preparation: {
+        status: "bounded_scope_registered" | "not_registered";
+        checked_at: string;
+        source: "byq_capability_registry";
+      };
+      backtest_eligibility: {
+        status: "requires_approved_strategy";
+        checked_at: null;
+        source: null;
+      };
     };
   }>;
 }

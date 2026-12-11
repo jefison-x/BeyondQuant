@@ -102,6 +102,7 @@ import {
   fetchByqMarketIndexDaily,
   fetchByqMarketFundamentals,
   fetchByqMarketSessionContext,
+  fetchByqMarketDataCapabilities,
   fetchByqMarketValuation,
   type MarketDailyRequest,
   type MarketIndexDailyRequest,
@@ -204,6 +205,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_daily",
   "byq_market_index_daily",
   "byq_market_session_context",
+  "byq_market_data_capabilities",
   "byq_market_valuation",
   "byq_market_fundamentals",
 ]);
@@ -544,6 +546,7 @@ async function byqDataDemandCreate(args: DataDemandRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
   const needsProof = args.scope_kind === "conversation_index_history" || args.scope_kind === "conversation_index_valuation" ||
+    args.scope_kind === "capability" ||
     (args.scope_kind === "conversation_research" && context[privateAuth]?.kind === "acp-agent");
   const fetcher = needsProof
     ? acpBackendProofFetcher(context)
@@ -962,6 +965,13 @@ async function byqMarketSessionContext(_args: Record<string, never>, extra: unkn
   const context = completeAgentContext(extra);
   return context
     ? fetchByqMarketSessionContext(BACKEND_URL, trustedBackendFetcher(context))
+    : agentContextUnavailable();
+}
+
+async function byqMarketDataCapabilities(_args: Record<string, never>, extra: unknown) {
+  const context = completeAgentContext(extra);
+  return context
+    ? fetchByqMarketDataCapabilities(BACKEND_URL, trustedBackendFetcher(context))
     : agentContextUnavailable();
 }
 
@@ -1500,9 +1510,17 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     (args) => byqMarketSessionContext(args, trustedContext),
   );
   registerTool(
+    "byq_market_data_capabilities",
+    {
+      description: "Discover BYQ's currently registered market-data datasets, fields, units, query modes and observed storage dates before planning a data request. Date bounds do not prove complete coverage or provider permission. This read does not prepare data or call Tushare.",
+      inputSchema: {},
+    },
+    (args) => byqMarketDataCapabilities(args, trustedContext),
+  );
+  registerTool(
     "byq_data_demand_create",
     {
-      description: "Ask BYQ Data Center to prepare a frozen scope. In an active personal conversation use conversation_research for stock gaps (20 stocks, 180 calendar days and 5 missing full sessions), conversation_index_history for 000300.SH and 000905.SH daily bars and calendar (up to ten calendar years), or conversation_index_valuation for 000905.SH PE, PE TTM and PB (within the rolling five-year limit). Backend checks ownership and scope. The Data Worker accesses the provider.",
+      description: "Ask BYQ Data Center to prepare a frozen scope. Discover capabilities first, then use scope_kind=capability with capability_id=index_daily for 000300.SH/000905.SH daily bars (up to ten years) or index_valuation for 000905.SH PE/PE TTM/PB (rolling five years). Existing conversation_research and historical index scopes remain available. Backend checks ownership and scope; only the Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1540,6 +1558,23 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         z.object({
           purpose: z.literal("research"),
           scope_kind: z.literal("conversation_index_valuation"),
+          symbols: z.tuple([z.literal("000905.SH")]),
+          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          fields: indexValuationFields,
+          idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          purpose: z.literal("research"),
+          scope_kind: z.literal("capability"),
+          capability_id: z.literal("index_daily"),
+          ...indexHistoryScope,
+          idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          purpose: z.literal("research"),
+          scope_kind: z.literal("capability"),
+          capability_id: z.literal("index_valuation"),
           symbols: z.tuple([z.literal("000905.SH")]),
           start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

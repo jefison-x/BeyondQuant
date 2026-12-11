@@ -553,10 +553,35 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     datasets = {item["id"]: item for item in payload["datasets"]}
     assert set(datasets) == {"stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation"}
     assert datasets["index_valuation"]["symbols"] == ["000905.SH"]
+    assert datasets["index_daily"]["preparation_scope"] == "conversation_index_history"
+    assert datasets["index_valuation"]["preparation_scope"] == "conversation_index_valuation"
+    assert "preparation_scope" not in datasets["stock_daily"]
     assert datasets["stock_daily"]["observed_coverage"]["windows"] == [
         {"start_date": "20240102", "end_date": "20240102"}
     ]
     assert datasets["index_daily"]["observed_coverage"]["windows"] == []
+    assert all(item["capability_id"] == item["id"] for item in datasets.values())
+    assert datasets["index_daily"]["asset_type"] == "index"
+    assert datasets["stock_daily"]["asset_type"] == "stock"
+    assert datasets["index_daily"]["availability"]["provider_access"] == {
+        "status": "unknown", "checked_at": None, "source": None,
+    }
+    assert datasets["index_daily"]["availability"]["persisted_coverage"]["status"] == "no_rows_observed"
+    assert datasets["stock_daily"]["availability"]["persisted_coverage"]["status"] == "bounds_observed"
+    checked_at = datasets["stock_daily"]["availability"]["persisted_coverage"]["checked_at"]
+    assert datetime.fromisoformat(checked_at).tzinfo is not None
+    assert datasets["index_daily"]["availability"]["generic_preparation"]["status"] == "bounded_scope_registered"
+    assert datasets["stock_daily"]["availability"]["generic_preparation"]["status"] == "not_registered"
+    assert datasets["index_daily"]["availability"]["backtest_eligibility"]["status"] == "requires_approved_strategy"
+    daily_contract = datasets["index_daily"]["research_contract"]
+    valuation_contract = datasets["index_valuation"]["research_contract"]
+    assert daily_contract["pagination"] == {"default_limit": 20, "max_limit": 200, "max_offset": 7500}
+    assert daily_contract["version"]["required_after_first_page"] is True
+    assert daily_contract["publication"]["applies_to"] == ["preparation"]
+    assert daily_contract["publication"]["allow_verified_closed_session"] is False
+    assert valuation_contract["publication"]["applies_to"] == ["preparation", "unsealed_read"]
+    assert valuation_contract["publication"]["allow_verified_closed_session"] is True
+    assert "research_contract" not in datasets["stock_daily"]
     assert "phase39-secret-token" not in capabilities.text
     monkeypatch.setattr(
         main.ml_training_store, "list_recent",
