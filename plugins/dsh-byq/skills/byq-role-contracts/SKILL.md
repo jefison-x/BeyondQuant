@@ -355,7 +355,12 @@ The delegated market researcher remains read-only and must hand the exact gap
 back to the coordinator; it never submits a preparation or calls a provider.
 
 For history of CSI 300 (000300.SH) and CSI 500 (000905.SH), authorize and read
-`byq_market_data_capabilities` before selecting the data scope. Catalogue date
+`byq_market_data_capabilities` before selecting the data scope. For the registered
+SW2021 and broad-index comparison, the foreground coordinator can authorize and
+read `byq_market_industry_comparison` with the exact dates and fields. Use a common
+base only with ready coverage. Report explicit gaps and preserve the industry
+amount unit of ten thousand CNY. This capability has no Agent preparation path.
+Catalogue date
 bounds do not prove complete coverage or provider permission. Then read
 `byq_market_index_daily` using the exact inclusive dates. If coverage is
 missing, the coordinator submits a single `byq_data_demand_create` with

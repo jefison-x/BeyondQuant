@@ -101,6 +101,19 @@ the industry catalogue and all three benchmarks. A partial snapshot remains
 available by its original stored version for inspection. An administrator
 preparation receipt does not grant any new conversation or backtest permission.
 
+The catalogue publishes `sw2021_comparison` for the ordinary foreground
+research coordinator. Its read-only MCP tool `byq_market_industry_comparison`
+accepts inclusive dates, one or more of `close`, `amount_ten_thousand_cny`,
+`pe`, and `pb`, and an optional `data_version`. Business reads require the
+exact active conversation ingress. They do not call Tushare.
+
+The response aligns selected industry fields and CSI 300/500/1000 closes
+to the same SSE sessions, with the first session as the common base. Only
+complete coverage yields a version. A pinned read returns missing evidence
+without substitute rows if coverage is lost, or `version_changed` if a
+different complete version is available. Membership history, breadth,
+automatic continuation and backtest inputs are outside this query.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

@@ -794,7 +794,7 @@ export interface MarketDataCapabilities {
     fields: string[];
     units: Record<string, string>;
     read_tool: string;
-    backtest_use: "bars" | "declared_fields" | "benchmark";
+    backtest_use: "bars" | "declared_fields" | "benchmark" | "not_eligible";
     observed_coverage: {
       date_field: "trade_date" | "announcement_date";
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
@@ -830,7 +830,7 @@ export interface MarketDataCapabilities {
         source: "byq_capability_registry";
       };
       backtest_eligibility: {
-        status: "requires_approved_strategy";
+        status: "requires_approved_strategy" | "not_eligible";
         checked_at: null;
         source: null;
       };

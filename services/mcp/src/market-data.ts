@@ -19,6 +19,13 @@ export type MarketIndexDailyRequest = {
   limit?: number;
 };
 
+export type MarketIndustryComparisonRequest = {
+  start_date: string;
+  end_date: string;
+  fields: Array<"close" | "amount_ten_thousand_cny" | "pe" | "pb">;
+  data_version?: string;
+};
+
 export type MarketValuationRequest = {
   symbols: string[];
   trade_date: string;
@@ -173,7 +180,7 @@ export async function fetchByqMarketDataCapabilities(
 async function fetchPersistedResearch(
   backendUrl: string,
   path: string,
-  request: MarketValuationRequest | MarketFundamentalsRequest | MarketIndexDailyRequest,
+  request: MarketValuationRequest | MarketFundamentalsRequest | MarketIndexDailyRequest | MarketIndustryComparisonRequest,
   fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   try {
@@ -216,6 +223,12 @@ export function fetchByqMarketIndexDaily(
   fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   return fetchPersistedResearch(backendUrl, "/v1/data/research/index-daily", request, fetcher);
+}
+
+export function fetchByqMarketIndustryComparison(
+  backendUrl: string, request: MarketIndustryComparisonRequest, fetcher: Fetcher = fetch,
+): Promise<ByqMarketDailyResult> {
+  return fetchPersistedResearch(backendUrl, "/v1/data/research/industry-comparison", request, fetcher);
 }
 
 export async function fetchByqMarketFundamentals(

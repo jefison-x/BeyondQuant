@@ -54,6 +54,7 @@ _CAPABILITIES: dict[str, tuple[str, str]] = {
     "byq_market_index_daily": ("select", "读取指数历史行情"),
     "byq_market_session_context": ("select", "确认交易日与数据截止"),
     "byq_market_data_capabilities": ("select", "查询数据能力目录"),
+    "byq_market_industry_comparison": ("select", "查询行业与宽基对照"),
     "byq_market_valuation": ("select", "读取估值数据"),
     "byq_market_fundamentals": ("select", "读取基本面数据"),
     "byq_web_evidence_create": ("select", "保存网页研究来源"),

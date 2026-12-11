@@ -640,6 +640,7 @@ ROLE_CATALOG: tuple[AgentRole, ...] = (
             "byq_agent_roles",
             "byq_market_session_context",
             "byq_market_data_capabilities",
+            "byq_market_industry_comparison",
             "byq_market_daily",
             "byq_market_index_daily",
             "byq_market_valuation",

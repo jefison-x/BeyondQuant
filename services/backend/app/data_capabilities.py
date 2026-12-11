@@ -12,6 +12,7 @@ from .index_history import (
     SUPPORTED_INDEX_HISTORY_SYMBOLS,
 )
 from .index_valuation import INDEX_VALUATION_FIELDS, INDEX_VALUATION_SYMBOL
+from .industry_preparation import COMPARISON_INDEXES, MAX_COMPARISON_SESSIONS
 
 
 _DATASETS = (
@@ -59,6 +60,16 @@ _DATASETS = (
         "fields": sorted(INDEX_VALUATION_FIELDS), "units": dict.fromkeys(sorted(INDEX_VALUATION_FIELDS), "ratio"),
         "read_tool": "byq_market_index_daily", "backtest_use": "declared_fields",
         "preparation_scope": "conversation_index_valuation",
+    },
+    {
+        "id": "sw2021_comparison", "label": "申万一级与宽基对照", "endpoint": "sw_daily",
+        "market": "申万一级、沪深 300、中证 500、中证 1000", "asset_type": "index", "modes": ["series"],
+        "symbols": list(COMPARISON_INDEXES),
+        "fields": ["close", "amount_ten_thousand_cny", "pe", "pb"],
+        "units": {"close": "index_point", "amount_ten_thousand_cny": "ten_thousand_cny", "pe": "ratio", "pb": "ratio"},
+        "read_tool": "byq_market_industry_comparison", "backtest_use": "not_eligible",
+        "max_verified_sessions": MAX_COMPARISON_SESSIONS,
+        "benchmark_fields": ["close"],
     },
 )
 
@@ -109,6 +120,10 @@ def market_data_capabilities(connection) -> dict[str, object]:
             SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
             FROM market_index_daily_basic WHERE index_symbol=:symbol AND data_source='tushare'
         """, {"symbol": INDEX_VALUATION_SYMBOL})),
+        "sw2021_comparison": ("trade_date", fetch_one(connection, """
+            SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
+            FROM market_sw2021_level1_sessions
+        """)),
     }
     index_windows = []
     for symbol in sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS):
@@ -161,7 +176,8 @@ def market_data_capabilities(connection) -> dict[str, object]:
                     "checked_at": checked_at, "source": "byq_capability_registry",
                 },
                 "backtest_eligibility": {
-                    "status": "requires_approved_strategy", "checked_at": None,
+                    "status": "not_eligible" if dataset["backtest_use"] == "not_eligible" else "requires_approved_strategy",
+                    "checked_at": None,
                     "source": None,
                 },
             },

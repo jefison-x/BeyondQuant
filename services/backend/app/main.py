@@ -19,6 +19,7 @@ from .research_data_continuation import ResearchDataContinuationStore
 from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, build_index_history_requirement
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
+from .industry_market_data import IndustryMarketDataStore
 from .industry_preparation import INDUSTRY_REPAIR_KIND, industry_preparation_requirement
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
@@ -432,6 +433,7 @@ ml_prediction_store = MLPredictionRunStore.from_env()
 data_sync_store = DataSyncStore.from_env()
 data_demand_store = DataDemandStore.from_env()
 market_automation_store = MarketAutomationStore.from_env()
+industry_market_data_store = IndustryMarketDataStore.from_env()
 security_master_store = SecurityMasterStore.from_env()
 conversation_store = ConversationCatalogStore.from_env()
 research_data_continuation_store = ResearchDataContinuationStore.from_env()
@@ -1666,6 +1668,31 @@ def research_index_daily(payload: dict[str, Any], request: Request) -> dict[str,
         return _data_demand_call(operation)
     except AgentUnauthorized as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+
+
+@app.post("/v1/data/research/industry-comparison")
+def research_industry_comparison(payload: dict[str, Any], request: Request) -> dict[str, object]:
+    scope = _acp_private_scope(request)
+    observation = request.headers.get("x-byq-acp-observation-id", "")
+    if re.fullmatch(r"[0-9a-f]{32}", observation) is None:
+        raise HTTPException(status_code=403, detail="exact industry comparison observation required")
+    _closed_market_research_payload(payload, {"start_date", "end_date", "fields", "data_version"})
+
+    def read(_sealed):
+        requirement = industry_preparation_requirement({
+            "scope_kind": INDUSTRY_REPAIR_KIND,
+            "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
+        })
+        if _index_publication_pending(requirement["end_date"], datetime.now(ZoneInfo("Asia/Shanghai"))):
+            return {"state": "not_published", "data_version": None}
+        return industry_market_data_store.read_comparison(
+            requirement["start_date"], requirement["end_date"], payload.get("fields"),
+            data_version=payload.get("data_version"),
+        )
+
+    return _data_demand_call(lambda: research_data_continuation_store.read_index_history(
+        scope, observation, payload, read, foreground_tool="byq_market_industry_comparison",
+    ))
 
 
 @app.post("/v1/data/research/fundamentals")

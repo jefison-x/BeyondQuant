@@ -10,7 +10,9 @@ from zoneinfo import ZoneInfo
 
 from .data_provider import SW2021_LEVEL1_COUNT, SwIndustryCatalogue, SwIndustryDailyResult
 from .db import PgStoreMixin, execute, fetch_one
-from .market_readiness import _hash, _source_provenance, _source_timestamp, _verified_calendar_document
+from .market_readiness import (
+    _hash, _source_provenance, _source_timestamp, _verified_calendar_document, _verified_index_daily_document,
+)
 
 
 _CODE = re.compile(r"[0-9]{6}\.SI")
@@ -30,13 +32,14 @@ class IndustryMarketDataStore(PgStoreMixin):
             ON market_sw2021_level1_sessions(trade_date, imported_at DESC, data_version)""",
     ]
 
-    def open_sessions(self, start: str, end: str) -> dict[str, str] | None:
+    def open_sessions(self, start: str, end: str, *, connection=None) -> dict[str, str] | None:
         """Return open dates and content proofs for a verified calendar interval."""
         first, last = (datetime.strptime(value, "%Y%m%d").date() for value in (start, end))
-        rows = self._execute("""SELECT trade_date, is_open, exchange, previous_open_date,
+        query = """SELECT trade_date, is_open, exchange, previous_open_date,
                 data_source, request_fingerprint, retrieved_at, content_sha256
-            FROM market_trading_sessions WHERE trade_date BETWEEN :start AND :end ORDER BY trade_date""",
-            {"start": start, "end": end})
+            FROM market_trading_sessions WHERE trade_date BETWEEN :start AND :end ORDER BY trade_date"""
+        params = {"start": start, "end": end}
+        rows = self._execute(query, params) if connection is None else execute(connection, query, params)
         expected = [(first + timedelta(days=offset)).strftime("%Y%m%d")
                     for offset in range((last - first).days + 1)]
         if [row["trade_date"] for row in rows] != expected:
@@ -47,13 +50,18 @@ class IndustryMarketDataStore(PgStoreMixin):
         return {row["trade_date"]: row["content_sha256"] for row in rows if row["is_open"]}
 
     def latest_session(self, trade_date: str) -> dict[str, object] | None:
-        row = self._fetch_one("""SELECT snapshot.data_version
+        with self._transaction() as connection:
+            execute(connection, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            return self._latest_session(connection, trade_date)
+
+    def _latest_session(self, connection, trade_date: str) -> dict[str, object] | None:
+        row = fetch_one(connection, """SELECT snapshot.data_version, snapshot.snapshot_json
             FROM market_sw2021_level1_sessions snapshot
             JOIN market_trading_sessions calendar USING (trade_date)
             WHERE snapshot.trade_date=:date AND calendar.is_open
                 AND snapshot.snapshot_json->'calendar'->>'content_sha256'=calendar.content_sha256
             ORDER BY snapshot.imported_at DESC, snapshot.data_version DESC LIMIT 1""", {"date": trade_date})
-        return self.read_session(trade_date, row["data_version"]) if row else None
+        return self._read_snapshot(row["snapshot_json"], trade_date, row["data_version"]) if row else None
 
     @staticmethod
     def _verified_session(connection, trade_date: str) -> dict[str, object]:
@@ -131,16 +139,86 @@ class IndustryMarketDataStore(PgStoreMixin):
                 {"date": trade_date, "version": data_version})
             if row is None:
                 return None
-            snapshot = row["snapshot_json"]
-            # Historical reads validate the original calendar proof sealed at import.
-            # The current calendar is used when preparing or selecting a new version.
-            calendar = _verified_calendar_document(snapshot["calendar"])
-            if (_hash(snapshot) != data_version or snapshot["trade_date"] != trade_date
-                    or calendar is None or calendar["trade_date"] != trade_date or not calendar["is_open"]):
-                raise ValueError("SW2021 snapshot cannot be verified")
-            _source_provenance(snapshot["source"]["catalogue"], endpoint="index_classify")
-            _source_provenance(snapshot["source"]["daily"], endpoint="sw_daily")
+            return self._read_snapshot(row["snapshot_json"], trade_date, data_version)
+
+    def _read_snapshot(self, snapshot: dict, trade_date: str, data_version: str) -> dict[str, object]:
+        # Explicit historical reads verify the original calendar proof, not the mutable current row.
+        calendar = _verified_calendar_document(snapshot["calendar"])
+        if (_hash(snapshot) != data_version or snapshot["trade_date"] != trade_date
+                or calendar is None or calendar["trade_date"] != trade_date or not calendar["is_open"]):
+            raise ValueError("SW2021 snapshot cannot be verified")
+        _source_provenance(snapshot["source"]["catalogue"], endpoint="index_classify")
+        _source_provenance(snapshot["source"]["daily"], endpoint="sw_daily")
         return self._project(snapshot, data_version)
+
+    def read_comparison(self, start: str, end: str, fields: list[str], *, data_version=None) -> dict[str, object]:
+        from .industry_preparation import COMPARISON_INDEXES, MAX_COMPARISON_SESSIONS, industry_preparation_requirement
+
+        scope = industry_preparation_requirement({"scope_kind": "sw2021_comparison", "start_date": start, "end_date": end})
+        start, end = scope["start_date"], scope["end_date"]
+        if (not isinstance(fields, list) or not 1 <= len(fields) <= len(_FIELDS)
+                or any(field not in _FIELDS for field in fields) or len(set(fields)) != len(fields)):
+            raise ValueError("select one or more unique SW2021 research fields")
+        if data_version is not None and (not isinstance(data_version, str) or not _VERSION.fullmatch(data_version)):
+            raise ValueError("data_version must be a SHA-256 digest")
+        fields = [field for field in _FIELDS if field in fields]
+        with self._transaction() as connection:
+            execute(connection, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            sessions = self.open_sessions(start, end, connection=connection)
+            if sessions is None:
+                return {"state": "calendar_incomplete", "data_version": None}
+            if not sessions:
+                return {"state": "no_sessions", "data_version": None}
+            if len(sessions) > MAX_COMPARISON_SESSIONS:
+                raise ValueError("SW2021 comparison allows at most 20 verified sessions")
+            snapshots = {day: self._latest_session(connection, day) for day in sessions}
+            catalogue = next((snapshot["industries"] for snapshot in snapshots.values() if snapshot), [])
+            if any(snapshot and snapshot["industries"] != catalogue for snapshot in snapshots.values()):
+                return {"state": "catalogue_changed", "data_version": None}
+            rows = execute(connection, """SELECT index_symbol,trade_date,open,high,low,close,pre_close,volume,
+                    amount,data_source,provenance_json,content_sha256 FROM market_index_daily
+                WHERE index_symbol IN (SELECT jsonb_array_elements_text(:symbols))
+                  AND trade_date BETWEEN :start AND :end ORDER BY trade_date,index_symbol""",
+                {"symbols": list(COMPARISON_INDEXES), "start": start, "end": end})
+            benchmarks = {(row["trade_date"], row["index_symbol"]): row for row in rows
+                          if row["trade_date"] in sessions and _verified_index_daily_document(row) is not None}
+
+        dates = list(sessions)
+        missing_dates = [day for day, snapshot in snapshots.items() if snapshot is None]
+        missing = [{"trade_date": day, "index_code": code, "fields": fields}
+                   for day, snapshot in snapshots.items() if snapshot for code in snapshot["missing_rows"]]
+        missing.extend(
+            {"trade_date": day, "index_code": row["index_code"], "fields": absent}
+            for day, snapshot in snapshots.items() if snapshot for row in snapshot["rows"]
+            if (absent := [field for field in fields if row[field] is None])
+        )
+        missing_benchmarks = [{"trade_date": day, "symbol": symbol} for day in dates
+                              for symbol in COMPARISON_INDEXES if (day, symbol) not in benchmarks]
+        state = "partial" if missing_dates or missing or missing_benchmarks else "ready"
+        version = _hash({
+            "schema_version": "sw2021-comparison.v1", "scope": scope, "fields": fields,
+            "calendar": sessions, "industry": [snapshot["data_version"] for snapshot in snapshots.values()],
+            "benchmarks": [row["content_sha256"] for row in benchmarks.values()],
+        }) if state == "ready" else None
+        if state == "ready" and data_version is not None and version != data_version:
+            return {"state": "version_changed", "data_version": version}
+        include_rows = state == "ready" or data_version is None
+        units = next((snapshot["units"] for snapshot in snapshots.values() if snapshot), {})
+        return {
+            "state": state, "data_version": version, "session_dates": dates, "base_date": dates[0],
+            "industries": catalogue, "fields": fields, "units": {field: units[field] for field in fields if field in units},
+            "source": {"industry": "Tushare sw_daily / SW2021", "benchmarks": "Tushare index_daily"},
+            "benchmark_close_unit": "index_point",
+            "industry_columns": ["trade_date", "index_code", *fields],
+            "industry_rows": [[day, row["index_code"], *(row[field] for field in fields)]
+                              for day, snapshot in snapshots.items() if snapshot for row in snapshot["rows"]]
+            if include_rows else [],
+            "benchmark_columns": ["trade_date", "symbol", "close"],
+            "benchmark_rows": [[day, symbol, row["close"]] for (day, symbol), row in benchmarks.items()]
+            if include_rows else [],
+            "missing_industry_dates": missing_dates, "missing_industry_fields": missing,
+            "missing_benchmarks": missing_benchmarks,
+        }
 
     @staticmethod
     def _project(snapshot: dict, data_version: str) -> dict[str, object]:

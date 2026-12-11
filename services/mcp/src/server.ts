@@ -103,9 +103,11 @@ import {
   fetchByqMarketFundamentals,
   fetchByqMarketSessionContext,
   fetchByqMarketDataCapabilities,
+  fetchByqMarketIndustryComparison,
   fetchByqMarketValuation,
   type MarketDailyRequest,
   type MarketIndexDailyRequest,
+  type MarketIndustryComparisonRequest,
   type MarketFundamentalsRequest,
   type MarketValuationRequest,
 } from "./market-data.js";
@@ -206,6 +208,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_index_daily",
   "byq_market_session_context",
   "byq_market_data_capabilities",
+  "byq_market_industry_comparison",
   "byq_market_valuation",
   "byq_market_fundamentals",
 ]);
@@ -961,6 +964,12 @@ async function byqMarketIndexDaily(args: MarketIndexDailyRequest, extra: unknown
   return fetcher ? fetchByqMarketIndexDaily(BACKEND_URL, args, fetcher) : agentContextUnavailable();
 }
 
+async function byqMarketIndustryComparison(args: MarketIndustryComparisonRequest, extra: unknown) {
+  const context = completeAgentContext(extra);
+  const fetcher = context && acpBackendProofFetcher(context);
+  return fetcher ? fetchByqMarketIndustryComparison(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+}
+
 async function byqMarketSessionContext(_args: Record<string, never>, extra: unknown) {
   const context = completeAgentContext(extra);
   return context
@@ -1169,7 +1178,8 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                       toolArgs, callContext, ...callArgs.slice(2));
                   }
                 } else if (auth.kind === "acp-agent" && (name === "byq_backtest_task_create"
-                    || name === "byq_data_demand_create" || name === "byq_market_index_daily")) {
+                    || name === "byq_data_demand_create" || name === "byq_market_index_daily"
+                    || name === "byq_market_industry_comparison")) {
                   // These callbacks bind the Backend operation to its exact tool ingress.
                   const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
                   handlerResult = await (callback as (...args: unknown[]) => unknown)(
@@ -1645,6 +1655,20 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         || args.symbols.length === 1 && args.symbols[0] === "000905.SH"),
     },
     (args, extra) => byqMarketIndexDaily(args, extra),
+  );
+  registerTool(
+    "byq_market_industry_comparison",
+    {
+      description: "Read verified SW2021 level-one industry fields and CSI 300, CSI 500, CSI 1000 closes on the same trading sessions. Use the first returned session as a common base only when coverage permits. Up to 20 verified open sessions; closed dates are skipped. Amount is in ten thousand CNY. This does not request preparation or expose member breadth or backtest input.",
+      inputSchema: z.object({
+        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        fields: z.array(z.enum(["close", "amount_ten_thousand_cny", "pe", "pb"])).min(1).max(4)
+          .refine(fields => new Set(fields).size === fields.length),
+        data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      }).strict(),
+    },
+    (args, extra) => byqMarketIndustryComparison(args, extra),
   );
   registerTool(
     "byq_market_valuation",

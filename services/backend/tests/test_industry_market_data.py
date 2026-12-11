@@ -126,6 +126,19 @@ def test_admin_preparation_reuses_repair_queue_and_verified_comparison_data(byq_
     assert prepare_industry_comparison(requirement, **args,
                                        provider_factory=lambda: pytest.fail("ready data must not call provider")) is None
 
+    comparison = industry.read_comparison(_DAY, _DAY, ["close", "pb"])
+    assert comparison["state"] == "ready" and comparison["base_date"] == _DAY
+    assert len(comparison["industries"]) == len(comparison["industry_rows"]) == 31
+    assert comparison["industry_columns"] == ["trade_date", "index_code", "close", "pb"]
+    assert {row[1] for row in comparison["benchmark_rows"]} == set(COMPARISON_INDEXES)
+    assert industry.read_comparison(_DAY, _DAY, ["pb", "close"], data_version=comparison["data_version"]) == comparison
+    mismatch = industry.read_comparison(_DAY, _DAY, ["close"], data_version=comparison["data_version"])
+    assert mismatch["state"] == "version_changed"
+    assert "industry_rows" not in mismatch
+    protected = client.post("/v1/data/research/industry-comparison", headers=roles,
+                            json={"start_date": _DAY, "end_date": _DAY, "fields": ["close"]})
+    assert protected.status_code == 401
+
     original_missing_ranges = readiness.index_daily_missing_ranges
 
     def correct_calendar_during_benchmark_check(symbol, start, end):
@@ -137,3 +150,9 @@ def test_admin_preparation_reuses_repair_queue_and_verified_comparison_data(byq_
     assert prepare_industry_comparison(requirement, **args,
                                        provider_factory=lambda: pytest.fail("no expected provider calls")
                                        ) == "sw2021_calendar_incomplete"
+    after_correction = industry.read_comparison(_DAY, _DAY, ["close"])
+    assert after_correction["state"] == "partial"
+    assert after_correction["missing_industry_dates"] == [_DAY]
+    pinned = industry.read_comparison(_DAY, _DAY, ["close", "pb"], data_version=comparison["data_version"])
+    assert pinned["state"] == "partial" and pinned["missing_industry_dates"] == [_DAY]
+    assert pinned["data_version"] is None and pinned["industry_rows"] == pinned["benchmark_rows"] == []
