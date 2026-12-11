@@ -279,10 +279,11 @@ class ResearchDataContinuationStore(PgStoreMixin):
             result["instruction"] = instruction
         return result
 
-    def read_index_history(self, scope, observation_id, arguments, read):
+    def read_index_history(self, scope, observation_id, arguments, read, *, foreground_tool=None):
         """Read only through the exact ingress and its sealed scope, if any."""
         digest, _ = _canonical_acp_arguments(arguments)
-        params = {**scope, "observation": observation_id, "arguments": digest, "tool": _INDEX_HISTORY_TOOL}
+        params = {**scope, "observation": observation_id, "arguments": digest,
+                  "tool": foreground_tool or _INDEX_HISTORY_TOOL}
         with self._transaction() as connection:
             ingress = fetch_one(connection, """SELECT i.origin,i.depth FROM agent_acp_tool_ingress_observations i
                 JOIN agent_runtime_turns t ON t.root_run_id=i.root_run_id
@@ -297,6 +298,16 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 raise DataDemandConflict("指数行情读取没有匹配的当前会话授权。")
             continuation = fetch_one(connection, """SELECT * FROM research_data_continuations
                 WHERE dispatch_root_id=:root FOR SHARE""", params)
+            if foreground_tool is not None:
+                conversation = fetch_one(connection, """SELECT conversation_id FROM product_conversations
+                    WHERE owner_principal=:owner AND workspace_id=:workspace AND runtime_session_id=:session
+                      AND trace_id=:trace AND status='active' FOR SHARE""", params)
+                if continuation is not None or ingress != {"origin": "root", "depth": 0} or conversation is None:
+                    raise DataDemandConflict("行业对照读取仅适用于当前已授权的研究会话。")
+                self._require_active_conversation(connection, conversation["conversation_id"], {
+                    "owner_principal": scope["owner"], "workspace_id": scope["workspace"],
+                    "session_id": scope["session"], "trace_id": scope["trace"],
+                }, lock=False)
             if continuation is None:
                 return read(False)
             if (continuation["status"] != "bound" or ingress != {"origin": "root", "depth": 0}

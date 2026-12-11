@@ -411,6 +411,15 @@ const backend = createServer(async (req, res) => {
     send(200, { state: "ready", data_version: body?.data_version, rows: [{ symbol: "000300.SH" }] });
     return;
   }
+  if (req.url === "/v1/data/research/industry-comparison" && req.method === "POST") {
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
+    assert.ok(observed);
+    assert.equal(observed.receipt.tool_name, "byq_market_industry_comparison");
+    assert.deepEqual(body, observed.arguments);
+    send(200, { state: "partial", missing_industry_dates: ["20261203"] });
+    return;
+  }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
     const authorization = entry.headers.get("authorization");
     if (authorization === `Bearer ${backendProof}`) {
@@ -704,6 +713,16 @@ try {
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexRead].body?.mcp_request_id);
   assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
+
+  const beforeComparison = requests.length;
+  const comparison = await acp.value.callTool({ name: "byq_market_industry_comparison", arguments: {
+    start_date: "2026-12-03", end_date: "2026-12-03", fields: ["close", "pb"],
+  } });
+  assert.equal(comparison.isError, false);
+  assert.deepEqual(requests.slice(beforeComparison).map(request => request.path), [
+    "/internal/acp/tool-ingress-observe", "/v1/data/research/industry-comparison", "/internal/acp/tool-ingress-settle",
+  ]);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
 
   const beforeIndexValuationRead = requests.length;
   const indexValuationRead = await acp.value.callTool({ name: "byq_market_index_daily", arguments: {

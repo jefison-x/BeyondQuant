@@ -19,6 +19,8 @@ from .research_data_continuation import ResearchDataContinuationStore
 from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, build_index_history_requirement
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
+from .industry_market_data import IndustryMarketDataStore
+from .industry_preparation import INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, industry_preparation_requirement
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
 
@@ -431,6 +433,7 @@ ml_prediction_store = MLPredictionRunStore.from_env()
 data_sync_store = DataSyncStore.from_env()
 data_demand_store = DataDemandStore.from_env()
 market_automation_store = MarketAutomationStore.from_env()
+industry_market_data_store = IndustryMarketDataStore.from_env()
 security_master_store = SecurityMasterStore.from_env()
 conversation_store = ConversationCatalogStore.from_env()
 research_data_continuation_store = ResearchDataContinuationStore.from_env()
@@ -1636,23 +1639,21 @@ def research_index_daily(payload: dict[str, Any], request: Request) -> dict[str,
     _closed_market_research_payload(payload, {"symbols", "start_date", "end_date", "offset", "limit", "data_version", "fields"})
 
     def read(sealed: bool):
-        if "fields" in payload:
-            requirement = build_index_valuation_requirement(
-                payload.get("symbols"), payload.get("start_date"), payload.get("end_date"), payload["fields"],
-            )
-            if not sealed:
-                local = datetime.now(ZoneInfo("Asia/Shanghai"))
+        valuation = "fields" in payload
+        scope_args = (payload.get("symbols"), payload.get("start_date"), payload.get("end_date"))
+        if valuation:
+            requirement = build_index_valuation_requirement(*scope_args, payload["fields"])
+        else:
+            requirement = build_index_history_requirement(*scope_args)
+        if not sealed:
+            local = datetime.now(ZoneInfo("Asia/Shanghai"))
+            if valuation:
                 _require_recent_index_valuation(requirement, local)
-                if _index_publication_pending(str(requirement["end_date"]), local, allow_closed_session=True):
-                    return {"state": "not_published", "data_version": None, "rows": [], "total": 0, "has_more": False}
-            return market_readiness_store.index_indicators.history_query(
-                requirement, offset=payload.get("offset", 0), limit=payload.get("limit", INDEX_PAGE_DEFAULT),
-                data_version=payload.get("data_version"),
-            )
-        requirement = build_index_history_requirement(
-            payload.get("symbols"), payload.get("start_date"), payload.get("end_date"),
-        )
-        return market_readiness_store.index_history_query(
+            if _index_publication_pending(str(requirement["end_date"]), local, allow_closed_session=valuation):
+                return {**_unpublished_index_read(requirement), "rows": [], "total": 0, "has_more": False}
+        query = (market_readiness_store.index_indicators.history_query if valuation
+                 else market_readiness_store.index_history_query)
+        return query(
             requirement, offset=payload.get("offset", 0), limit=payload.get("limit", INDEX_PAGE_DEFAULT),
             data_version=payload.get("data_version"),
         )
@@ -1665,6 +1666,44 @@ def research_index_daily(payload: dict[str, Any], request: Request) -> dict[str,
         return _data_demand_call(operation)
     except AgentUnauthorized as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+
+
+@app.post("/v1/data/research/industry-comparison")
+def research_industry_comparison(payload: dict[str, Any], request: Request) -> dict[str, object]:
+    scope = _acp_private_scope(request)
+    observation = request.headers.get("x-byq-acp-observation-id", "")
+    if re.fullmatch(r"[0-9a-f]{32}", observation) is None:
+        raise HTTPException(status_code=403, detail="exact industry comparison observation required")
+    mode = payload.get("mode", "comparison")
+    if mode == "breadth":
+        _closed_market_research_payload(payload, {
+            "mode", "start_date", "end_date", "data_version", "industry_code", "offset", "limit",
+        })
+    elif mode == "comparison":
+        _closed_market_research_payload(payload, {"start_date", "end_date", "fields", "data_version"})
+    else:
+        raise HTTPException(status_code=422, detail="invalid SW2021 comparison mode")
+
+    def read(_sealed):
+        requirement = industry_preparation_requirement({
+            "scope_kind": INDUSTRY_REPAIR_KIND,
+            "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
+        })
+        if _index_publication_pending(requirement["end_date"], datetime.now(ZoneInfo("Asia/Shanghai"))):
+            return _unpublished_index_read(requirement)
+        if mode == "breadth":
+            return _market_research_read(lambda: industry_market_data_store.read_breadth(
+                requirement["start_date"], requirement["end_date"], industry_code=payload.get("industry_code"),
+                offset=payload.get("offset"), limit=payload.get("limit"), data_version=payload.get("data_version"),
+            ))
+        return industry_market_data_store.read_comparison(
+            requirement["start_date"], requirement["end_date"], payload.get("fields"),
+            data_version=payload.get("data_version"),
+        )
+
+    return _data_demand_call(lambda: research_data_continuation_store.read_index_history(
+        scope, observation, payload, read, foreground_tool="byq_market_industry_comparison",
+    ))
 
 
 @app.post("/v1/data/research/fundamentals")
@@ -2554,6 +2593,15 @@ def _require_recent_index_valuation(requirement: dict[str, object], local: datet
         raise ValueError("中证 500 估值查询限最近五个公历年。")
 
 
+def _unpublished_index_read(requirement: dict[str, object]) -> dict[str, object]:
+    return {
+        "state": "not_published",
+        "start_date": requirement["start_date"],
+        "end_date": requirement["end_date"],
+        "data_version": None,
+    }
+
+
 def _index_publication_pending(end_date: str, local: datetime, *, allow_closed_session: bool = False) -> bool:
     today = local.strftime("%Y%m%d")
     if end_date != today:
@@ -2753,6 +2801,12 @@ def create_research_preparation(payload: dict[str, Any], request: Request) -> di
     """Queue one admin-confirmed, bounded research data requirement idempotently."""
 
     actor, _role = _require_data_admin(request)
+    if payload.get("scope_kind") in INDUSTRY_REPAIR_KINDS:
+        requirement = _market_research_read(lambda: industry_preparation_requirement(payload))
+        record = _market_automation_call(lambda: market_automation_store.request_data_repair(
+            requirement=requirement, requested_by=f"research-preparation:{actor}", retry_terminal=False,
+        ))
+        return _research_preparation_receipt(record)
     evidence = _market_research_read(lambda: _assess_data_readiness(
         payload, max_calendar_days=MAX_PARTITION_CHUNK_DAYS, research_preparation=True,
     ))
@@ -2811,6 +2865,13 @@ def _research_preparation_receipt(record: dict[str, object]) -> dict[str, object
     error = record.get("error_message")
     if error is not None:
         failure_messages = {
+            "sw2021_not_published": "指定日期尚未到数据发布窗口。",
+            "sw2021_calendar_incomplete": "交易日历覆盖不足，无法验证行业数据。",
+            "sw2021_no_sessions": "指定区间没有经核验的开市日。",
+            "sw2021_breadth_requires_two_sessions": "行业广度至少需要两个已核验的开市日。",
+            "sw2021_too_many_sessions": "行业对照窗口最多包含 20 个交易日。",
+            "sw2021_coverage_incomplete": "行业数据仍有缺行、缺字段或分类不一致。",
+            "sw2021_benchmark_incomplete": "宽基指数数据仍有缺行。",
             "session_repair_failed": "目标交易日数据同步失败；检查数据中心同步任务后，可确认范围并重试。",
             "readiness_not_satisfied": "任务结束后该范围仍有缺项；请复查缺项，再确认是否重新准备。",
             "readiness_assessment_failed": "数据就绪检查暂时失败；请检查数据服务状态后再重试。",
@@ -2852,14 +2913,15 @@ def retry_research_preparation(
     requirement = record.get("requirement_json")
     if not isinstance(requirement, dict):
         raise HTTPException(status_code=503, detail="market data requirement is unavailable")
-    try:
-        assessment = market_readiness_store.assess(requirement)
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail="该任务范围无法复核，请重新检查范围后再准备。") from error
-    except MarketReadinessPersistenceError as error:
-        raise HTTPException(status_code=503, detail="market research data is unavailable") from error
-    if _research_preparation_ready(assessment):
-        return {"request_id": None, "status": "ready"}
+    if requirement.get("kind") not in INDUSTRY_REPAIR_KINDS:
+        try:
+            assessment = market_readiness_store.assess(requirement)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="该任务范围无法复核，请重新检查范围后再准备。") from error
+        except MarketReadinessPersistenceError as error:
+            raise HTTPException(status_code=503, detail="market research data is unavailable") from error
+        if _research_preparation_ready(assessment):
+            return {"request_id": None, "status": "ready"}
 
     try:
         _resolved_tushare_provider()

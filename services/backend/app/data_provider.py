@@ -61,6 +61,11 @@ INDEX_DAILY_FIELDS = (
     "change", "pct_chg", "vol", "amount",
 )
 INDEX_WEIGHT_FIELDS = ("index_code", "con_code", "trade_date", "weight")
+SW2021_LEVEL1_FIELDS = ("index_code", "industry_name", "level", "src")
+SW_DAILY_RESEARCH_FIELDS = ("ts_code", "trade_date", "close", "amount", "pe", "pb")
+SW2021_LEVEL1_COUNT = 31
+MAX_SW_DAILY_ROWS = 4_000
+_SW_INDEX_CODE = re.compile(r"[0-9]{6}\.SI")
 DAILY_BASIC_FIELDS = (
     "ts_code", "trade_date", "turnover_rate", "turnover_rate_f", "volume_ratio",
     "pe", "pe_ttm", "pb", "ps", "ps_ttm", "dv_ratio", "dv_ttm",
@@ -514,6 +519,16 @@ def _finite_values(values: dict[str, Any], fields: tuple[str, ...]) -> dict[str,
     return rendered
 
 
+def _sw_row(fields: list[str], row: list[Any], required: tuple[str, ...]) -> dict[str, Any]:
+    try:
+        values = dict(zip(fields, row, strict=True))
+    except ValueError as error:
+        raise ProviderProtocolError("provider SW row does not match its fields") from error
+    if len(values) != len(fields) or not set(required).issubset(values):
+        raise ProviderProtocolError("provider SW response has missing or duplicate fields")
+    return values
+
+
 @dataclass(frozen=True)
 class IndexDailyBar:
     ts_code: str
@@ -629,6 +644,34 @@ class FinancialIndicator:
 @dataclass(frozen=True)
 class IndexDailyResult:
     bars: tuple[IndexDailyBar, ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True)
+class SwIndustry:
+    index_code: str
+    industry_name: str
+
+
+@dataclass(frozen=True)
+class SwIndustryCatalogue:
+    industries: tuple[SwIndustry, ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True)
+class SwIndustryDailyBar:
+    index_code: str
+    trade_date: str
+    close: float
+    amount_ten_thousand_cny: float | None
+    pe: float | None
+    pb: float | None
+
+
+@dataclass(frozen=True)
+class SwIndustryDailyResult:
+    bars: tuple[SwIndustryDailyBar, ...]
     provenance: Provenance
 
 
@@ -1456,6 +1499,113 @@ class TushareProvider:
         if len({item.trade_date for item in bars}) != len(bars):
             raise ProviderProtocolError("provider returned duplicate index-daily rows")
         return IndexDailyResult(tuple(sorted(bars, key=lambda item: item.trade_date)), provenance)
+
+    def fetch_sw2021_level1(self) -> SwIndustryCatalogue:
+        fields, rows, provenance = self._fetch_bounded_dataset(
+            "index_classify", {"level": "L1", "src": "SW2021"},
+            SW2021_LEVEL1_FIELDS, SW2021_LEVEL1_COUNT,
+        )
+        industries = {}
+        for row in rows:
+            values = _sw_row(fields, row, SW2021_LEVEL1_FIELDS)
+            code, name = values["index_code"], values["industry_name"]
+            if (not isinstance(code, str) or not _SW_INDEX_CODE.fullmatch(code)
+                    or not isinstance(name, str) or not name.strip() or len(name) > 80
+                    or values["level"] != "L1" or values["src"] != "SW2021" or code in industries):
+                raise ProviderProtocolError("provider returned invalid or duplicate SW2021 level-one classifications")
+            industries[code] = SwIndustry(code, name.strip())
+        if len(industries) != SW2021_LEVEL1_COUNT:
+            raise ProviderProtocolError("provider returned an incomplete SW2021 level-one catalogue")
+        return SwIndustryCatalogue(tuple(industries[key] for key in sorted(industries)), provenance)
+
+    def fetch_sw2021_level1_members(self, index_code: str):
+        """Fetch exact current and historical partitions with a verified page end."""
+        if not _SW_INDEX_CODE.fullmatch(index_code):
+            raise ValueError("a SW2021 level-one index code is required")
+        contract = ("l1_code", "l2_code", "l3_code", "ts_code", "in_date", "out_date", "is_new")
+        members, evidence = [], []
+        for status in ("Y", "N"):
+            params = {"l1_code": index_code, "is_new": status, "limit": "2000", "offset": "0"}
+            fields, rows, proof = self._fetch_bounded_dataset("index_member_all", params, contract, 2000)
+            evidence.append(proof)
+            partition = {}
+            # Non-saturated one-shot partitions have the documented endpoint's full result.
+            # A full first page needs a second page; fail on ignored offsets or a hard cap.
+            for page in range(5):
+                for raw in rows:
+                    row = _sw_row(fields, raw, contract)
+                    start = _provider_date(row["in_date"], "in_date")
+                    end = _optional_provider_date(row["out_date"], "out_date")
+                    symbol = row["ts_code"]
+                    if (row["l1_code"] != index_code or row["is_new"] != status
+                            or not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{1,12}\.[A-Z]{2}", symbol)
+                            or not all(isinstance(row[key], str) and _SW_INDEX_CODE.fullmatch(row[key])
+                                       for key in ("l2_code", "l3_code"))
+                            or (end is None) != (status == "Y") or (end is not None and end <= start)):
+                        raise ProviderProtocolError("provider returned an invalid SW2021 membership interval")
+                    key = (symbol, row["l2_code"], row["l3_code"], start, end)
+                    if key in partition:
+                        raise ProviderProtocolError("provider returned duplicate or overlapping SW2021 membership pages")
+                    partition[key] = {**row, "in_date": start, "out_date": end}
+                if len(rows) < 2000:
+                    break
+                if page == 4:
+                    raise ProviderProtocolError("SW2021 membership pagination exceeds the verified bound")
+                fields, rows, proof = self._fetch_bounded_dataset(
+                    "index_member_all", {**params, "offset": str((page + 1) * 2000)}, contract, 2000,
+                )
+                evidence.append(proof)
+            if status == "Y" and not partition:
+                raise ProviderProtocolError("provider returned an empty current SW2021 membership partition")
+            members.extend(partition.values())
+        return members, evidence
+
+    def fetch_sw2021_breadth_closes(self, trade_date: str):
+        date = _validate_date(trade_date, "trade_date")
+        assert date is not None
+        contract = ("ts_code", "trade_date", "close")
+        fields, rows, proof = self._fetch_exact_session_dataset("daily", date, contract, maximum=MAX_DAILY_ROWS)
+        if not rows or len(rows) == MAX_DAILY_ROWS:
+            raise ProviderProtocolError("provider returned an empty or possibly truncated breadth session")
+        closes = {}
+        for raw in rows:
+            row = _sw_row(fields, raw, contract)
+            symbol, close = row["ts_code"], _number(row["close"])
+            if (not isinstance(symbol, str) or not _SYMBOL_PATTERN.fullmatch(symbol)
+                    or row["trade_date"] != date or close is None or not math.isfinite(close) or close <= 0
+                    or symbol in closes):
+                raise ProviderProtocolError("provider returned an invalid or duplicate breadth close")
+            closes[symbol] = close
+        return closes, proof
+
+    def fetch_sw2021_level1_daily(
+        self, trade_date: str, catalogue: SwIndustryCatalogue,
+    ) -> SwIndustryDailyResult:
+        date = _validate_date(trade_date, "trade_date")
+        if date is None:
+            raise ValueError("trade_date is required")
+        codes = {item.index_code for item in catalogue.industries}
+        fields, rows, provenance = self._fetch_bounded_dataset(
+            "sw_daily", {"trade_date": date}, SW_DAILY_RESEARCH_FIELDS, MAX_SW_DAILY_ROWS,
+        )
+        bars = {}
+        for row in rows:
+            values = _sw_row(fields, row, SW_DAILY_RESEARCH_FIELDS)
+            code = values["ts_code"]
+            if not isinstance(code, str) or not _SW_INDEX_CODE.fullmatch(code):
+                raise ProviderProtocolError("provider returned an invalid SW index code")
+            if _provider_date(values["trade_date"], "trade_date") != date:
+                raise ProviderProtocolError("provider returned SW industry data outside the requested date")
+            if code not in codes:
+                continue
+            if code in bars:
+                raise ProviderProtocolError("provider returned duplicate SW2021 level-one daily rows")
+            numbers = _finite_values(values, SW_DAILY_RESEARCH_FIELDS[2:])
+            close, amount = numbers["close"], numbers["amount"]
+            if close is None or close <= 0 or (amount is not None and amount < 0):
+                raise ProviderProtocolError("provider returned invalid SW2021 close or amount")
+            bars[code] = SwIndustryDailyBar(code, date, close, amount, numbers["pe"], numbers["pb"])
+        return SwIndustryDailyResult(tuple(bars[key] for key in sorted(bars)), provenance)
 
     def fetch_index_weights(self, index_symbol: str, start_date: str, end_date: str) -> IndexWeightResult:
         symbol = str(index_symbol).strip().upper()

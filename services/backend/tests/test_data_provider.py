@@ -66,6 +66,40 @@ def provider(transport: FakeTransport, **kwargs: object) -> TushareProvider:
     )
 
 
+def test_sw2021_adapter_limits_the_daily_snapshot_to_verified_level_one() -> None:
+    codes = [f"{801010 + index * 10:06d}.SI" for index in range(31)]
+    catalogue_rows = [[code, f"行业 {index}", "L1", "SW2021"] for index, code in enumerate(codes)]
+    transport = FakeTransport([
+        TransportResponse(200, envelope(catalogue_rows, fields=["index_code", "industry_name", "level", "src"])),
+        TransportResponse(200, envelope([
+            ["850001.SI", "20261203", 10, 20, 12, 3],
+            [codes[0], "20261203", 100, 200, None, -3],
+        ], fields=["ts_code", "trade_date", "close", "amount", "pe", "pb"])),
+    ])
+    client = provider(transport, request_interval_seconds=0)
+    catalogue = client.fetch_sw2021_level1()
+    daily = client.fetch_sw2021_level1_daily("20261203", catalogue)
+
+    assert len(catalogue.industries) == 31
+    assert transport.calls[0][1]["params"] == {"level": "L1", "src": "SW2021"}
+    assert transport.calls[1][1]["params"] == {"trade_date": "20261203"}
+    assert daily.provenance.endpoint == "sw_daily"
+    assert len(daily.bars) == 1
+    assert daily.bars[0].index_code == codes[0]
+    assert daily.bars[0].amount_ten_thousand_cny == 200
+    assert daily.bars[0].pe is None
+    assert daily.bars[0].pb == -3
+
+
+def test_sw2021_adapter_rejects_duplicate_level_one_identity() -> None:
+    transport = FakeTransport([TransportResponse(200, envelope(
+        [["801010.SI", "农林牧渔", "L1", "SW2021"]] * 31,
+        fields=["index_code", "industry_name", "level", "src"],
+    ))])
+    with pytest.raises(ProviderProtocolError, match="duplicate"):
+        provider(transport).fetch_sw2021_level1()
+
+
 def test_daily_request_requires_bounded_symbol_or_exact_date() -> None:
     assert DailyRequest(ts_code="000001.sz", start_date="20240101", end_date="20240102").normalized() == DailyRequest(
         ts_code="000001.SZ", start_date="20240101", end_date="20240102"
@@ -736,3 +770,31 @@ def test_financial_revisions_reject_ambiguous_or_unmarked_versions(flags):
         provider(FakeTransport([TransportResponse(
             200, envelope(rows, fields=list(FINANCIAL_INDICATOR_FIELDS)),
         )])).fetch_financial_indicators("000001.SZ", "20260101", "20261113")
+
+
+def test_sw2021_members_include_both_partitions_and_reject_repeated_pages() -> None:
+    code = "801010.SI"
+    fields = ["l1_code", "l2_code", "l3_code", "ts_code", "in_date", "out_date", "is_new"]
+
+    def row(symbol, end=None):
+        return [code, "802010.SI", "851010.SI", symbol, "20261126", end, "N" if end else "Y"]
+
+    responses = FakeTransport([
+        TransportResponse(200, envelope([row("600001.SH")], fields=fields)),
+        TransportResponse(200, envelope([row("600002.SH", "20261203")], fields=fields)),
+    ])
+    members, proofs = provider(responses).fetch_sw2021_level1_members(code)
+    assert [row["out_date"] for row in members] == [None, "20261203"]
+    assert [proof.row_count for proof in proofs] == [1, 1]
+    assert [call[1]["params"] for call in responses.calls] == [
+        {"l1_code": code, "is_new": status, "limit": "2000", "offset": "0"} for status in ("Y", "N")
+    ]
+
+    full = [row(f"{600000 + n:06d}.SH") for n in range(2000)]
+    repeated = FakeTransport([
+        TransportResponse(200, envelope(full, fields=fields)),
+        TransportResponse(200, envelope(full[:1], fields=fields)),
+    ])
+    with pytest.raises(ProviderProtocolError, match="overlapping"):
+        provider(repeated, request_interval_seconds=0).fetch_sw2021_level1_members(code)
+    assert repeated.calls[1][1]["params"]["offset"] == "2000"

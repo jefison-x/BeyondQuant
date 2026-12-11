@@ -245,6 +245,7 @@ const capabilityBacktestUses = {
   bars: "行情输入",
   declared_fields: "策略声明的字段",
   benchmark: "回测基准",
+  not_eligible: "仅研究",
 };
 
 function capabilityDate(value: string) {

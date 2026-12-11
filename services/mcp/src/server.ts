@@ -103,9 +103,11 @@ import {
   fetchByqMarketFundamentals,
   fetchByqMarketSessionContext,
   fetchByqMarketDataCapabilities,
+  fetchByqMarketIndustryComparison,
   fetchByqMarketValuation,
   type MarketDailyRequest,
   type MarketIndexDailyRequest,
+  type MarketIndustryComparisonRequest,
   type MarketFundamentalsRequest,
   type MarketValuationRequest,
 } from "./market-data.js";
@@ -206,6 +208,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_index_daily",
   "byq_market_session_context",
   "byq_market_data_capabilities",
+  "byq_market_industry_comparison",
   "byq_market_valuation",
   "byq_market_fundamentals",
 ]);
@@ -961,6 +964,12 @@ async function byqMarketIndexDaily(args: MarketIndexDailyRequest, extra: unknown
   return fetcher ? fetchByqMarketIndexDaily(BACKEND_URL, args, fetcher) : agentContextUnavailable();
 }
 
+async function byqMarketIndustryComparison(args: MarketIndustryComparisonRequest, extra: unknown) {
+  const context = completeAgentContext(extra);
+  const fetcher = context && acpBackendProofFetcher(context);
+  return fetcher ? fetchByqMarketIndustryComparison(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+}
+
 async function byqMarketSessionContext(_args: Record<string, never>, extra: unknown) {
   const context = completeAgentContext(extra);
   return context
@@ -1169,7 +1178,8 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                       toolArgs, callContext, ...callArgs.slice(2));
                   }
                 } else if (auth.kind === "acp-agent" && (name === "byq_backtest_task_create"
-                    || name === "byq_data_demand_create" || name === "byq_market_index_daily")) {
+                    || name === "byq_data_demand_create" || name === "byq_market_index_daily"
+                    || name === "byq_market_industry_comparison")) {
                   // These callbacks bind the Backend operation to its exact tool ingress.
                   const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
                   handlerResult = await (callback as (...args: unknown[]) => unknown)(
@@ -1504,7 +1514,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_session_context",
     {
-      description: "Read today's verified SSE trading-session state and the latest complete persisted BYQ market-data session. This never calls a live provider and is distinct from the runtime wall clock.",
+      description: "Read the verified SSE trading calendar and latest complete persisted BYQ market-data session. current_session.state describes the calendar date: open means a scheduled trading date. Use current_session.pre_open for the scheduled pre-open period and evaluated_at for its clock. This never calls a live provider.",
       inputSchema: {},
     },
     (args) => byqMarketSessionContext(args, trustedContext),
@@ -1633,6 +1643,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         "If an active personal research conversation needs valuation data and the result reports missing coverage, request conversation_index_valuation with the same range and fields.",
         "When ready, present verified_summary_markdown unchanged. For valuations it includes documented field definitions, exact percentile counts and the source.",
         "Add only requested, evidence-based valuation interpretation. Do not invent an index calculation formula or infer future returns or provider activity from this cached read.",
+        "When state is not_published, report the returned request dates and no rows or version for that request. A ready read for another window does not replace it.",
         "Keep the same symbols, dates, fields and data_version when paging or resuming.",
       ].join(" "),
       inputSchema: z.object({
@@ -1645,6 +1656,33 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         || args.symbols.length === 1 && args.symbols[0] === "000905.SH"),
     },
     (args, extra) => byqMarketIndexDaily(args, extra),
+  );
+  registerTool(
+    "byq_market_industry_comparison",
+    {
+      description: [
+        "Read verified SW2021 level-one industry fields and CSI 300/500/1000 closes on common dates, up to 20 verified open sessions.",
+        "In the comparison request, amount is in ten thousand CNY. Adding a field needs a fresh unpinned projection and its returned data_version.",
+        "For prepared historical membership and breadth, send mode=breadth without fields for the same dates.",
+        "Breadth reports base membership, gainers/losers/flat, median adjusted return and excluded counts; ratios use participants as denominator.",
+        "Use an optional single industry_code for a page of base member returns or exclusions. Keep that industry, window and returned version when paging.",
+        "Keep industry index performance separate from member statistics. If state is not_published, report the returned request dates without rows or version. If state is not_prepared, an administrator prepares the window.",
+      ].join(" "),
+      inputSchema: z.object({
+        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        fields: z.array(z.enum(["close", "amount_ten_thousand_cny", "pe", "pb"])).min(1).max(4)
+          .refine(fields => new Set(fields).size === fields.length).optional(),
+        mode: z.literal("breadth").optional(),
+        industry_code: z.string().regex(/^\d{6}\.SI$/).optional(),
+        offset: z.number().int().min(0).max(10000).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      }).strict().refine(args => args.mode === "breadth"
+        ? args.fields === undefined && (Boolean(args.industry_code) || args.offset === undefined && args.limit === undefined)
+        : args.fields !== undefined && args.industry_code === undefined && args.offset === undefined && args.limit === undefined),
+    },
+    (args, extra) => byqMarketIndustryComparison(args, extra),
   );
   registerTool(
     "byq_market_valuation",

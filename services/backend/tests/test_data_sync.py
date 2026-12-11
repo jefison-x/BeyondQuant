@@ -551,7 +551,12 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     assert payload["provider_access_checked"] is False
     assert payload["coverage_completeness_claimed"] is False
     datasets = {item["id"]: item for item in payload["datasets"]}
-    assert set(datasets) == {"stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation"}
+    assert set(datasets) == {
+        "stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation", "sw2021_comparison",
+    }
+    assert datasets["sw2021_comparison"]["read_tool"] == "byq_market_industry_comparison"
+    assert "preparation_scope" not in datasets["sw2021_comparison"]
+    assert datasets["sw2021_comparison"]["availability"]["backtest_eligibility"]["status"] == "not_eligible"
     assert datasets["index_valuation"]["symbols"] == ["000905.SH"]
     assert datasets["index_daily"]["preparation_scope"] == "conversation_index_history"
     assert datasets["index_valuation"]["preparation_scope"] == "conversation_index_valuation"
@@ -577,7 +582,7 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     valuation_contract = datasets["index_valuation"]["research_contract"]
     assert daily_contract["pagination"] == {"default_limit": 20, "max_limit": 200, "max_offset": 7500}
     assert daily_contract["version"]["required_after_first_page"] is True
-    assert daily_contract["publication"]["applies_to"] == ["preparation"]
+    assert daily_contract["publication"]["applies_to"] == ["preparation", "unsealed_read"]
     assert daily_contract["publication"]["allow_verified_closed_session"] is False
     assert valuation_contract["publication"]["applies_to"] == ["preparation", "unsealed_read"]
     assert valuation_contract["publication"]["allow_verified_closed_session"] is True
@@ -797,6 +802,7 @@ def test_daily_automation_uses_open_sessions_and_full_market_snapshots() -> None
         "current_date": "20260825",
         "current_session": {
             "state": "open",
+            "pre_open": False,
             "calendar_verified": True,
             "previous_open_date": "20260824",
             "calendar_retrieved_at": "2026-08-25T10:31:00+00:00",
@@ -814,6 +820,7 @@ def test_daily_automation_uses_open_sessions_and_full_market_snapshots() -> None
         now=datetime(2026, 8, 23, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
     )
     assert closed_context["current_session"]["state"] == "closed"
+    assert closed_context["current_session"]["pre_open"] is False
     assert closed_context["current_session"]["calendar_verified"] is True
     assert closed_context["current_session"]["previous_open_date"] == "20260821"
     assert closed_context["calendar_through_date"] == "20260823"
@@ -845,6 +852,9 @@ def test_current_calendar_refresh_runs_before_schedule_and_deduplicates_verified
     context = automation.market_session_context(now=before_schedule)
     assert context["current_session"]["state"] == "open"
     assert context["current_session"]["calendar_verified"] is True
+    for hour, minute, pre_open in [(8, 45, True), (9, 14, True), (9, 15, False)]:
+        local = before_schedule.replace(hour=hour, minute=minute)
+        assert automation.market_session_context(now=local)["current_session"]["pre_open"] is pre_open
     assert automation.claim_next_job(worker_id="test-worker", now=before_schedule) is None
 
     assert automation.refresh_current_calendar_if_missing(
@@ -1168,6 +1178,7 @@ def test_market_session_context_reports_unknown_without_inventing_calendar_or_cu
 
     assert context["current_session"] == {
         "state": "unknown",
+        "pre_open": None,
         "calendar_verified": False,
         "previous_open_date": None,
         "calendar_retrieved_at": None,

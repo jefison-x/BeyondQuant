@@ -77,12 +77,63 @@ with an offset of at most 7,500. Positive offsets require the SHA-256
 `data_version` returned for the same symbols, dates, and requested fields.
 A mismatch returns `version_changed`.
 
-The publication policy describes the guard for same-day requests, in
-Asia/Shanghai time. It normally waits until the later of 18:30 and the
-configured synchronization time. Index valuation preparation and unsealed
-valuation reads may also proceed after a verified market close. These rules
-describe when BYQ may proceed, rather than certifying that the provider has
-published data or that a range is ready.
+Unsealed broad-index history reads and SW2021 comparison or breadth reads
+apply the same publication cutoff in Asia/Shanghai time. A range ending today
+waits until the later of 18:30 and the configured synchronization time, even
+if rows are already stored. Future end dates are also unpublished. A
+`not_published` response includes the requested dates and no data version.
+In the SSE session context, `current_session.state` describes the trading
+calendar date. `current_session.pre_open` describes the period before the
+scheduled 09:15 opening auction on a verified trading date. An unverified
+calendar returns null for `pre_open`. Sealed continuations keep their verified,
+version-bound input. Index valuation preparation and unsealed valuation reads
+may also proceed on a calendar-verified non-trading date. Publication checks
+control when BYQ may proceed. Provider publication and complete data coverage
+are verified separately.
+
+## SW2021 and broad-index preparation
+
+Under [ADR-0123](../architecture/adr/ADR-0123-sw2021-and-csi1000-read-only-research.md),
+an administrator may submit `scope_kind=sw2021_comparison` and inclusive
+`start_date` / `end_date` to the existing
+`POST /api/product/data-center/research-preparations` route. The physical
+request is limited to 60 calendar days and at most 20 verified open sessions.
+The same preparation receipt and retry routes apply.
+
+The Data Worker verifies the SSE calendar and publication window before
+fetching industry bars. It prepares the SW2021 level-one catalogue and four
+industry fields alongside canonical close data for CSI 300, CSI 500 and CSI
+1000. Completion requires verified coverage on the same open dates across
+the industry catalogue and all three benchmarks. A partial snapshot remains
+available by its original stored version for inspection. An administrator
+preparation receipt does not grant any new conversation or backtest permission.
+
+The catalogue publishes `sw2021_comparison` for the ordinary foreground
+research coordinator. Its read-only MCP tool `byq_market_industry_comparison`
+accepts inclusive dates, one or more of `close`, `amount_ten_thousand_cny`,
+`pe`, and `pb`, and an optional `data_version`. Business reads require the
+exact active conversation ingress. They do not call Tushare.
+
+The response aligns selected industry fields and CSI 300/500/1000 closes
+to the same SSE sessions, with the first session as the common base. Only
+complete coverage yields a version. The version includes the exact dates and
+field set in canonical order. Changing the projection, including adding turnover
+(`amount_ten_thousand_cny`), requires a fresh unpinned read and the version
+returned for that projection. A pinned read returns missing evidence without
+substitute rows if coverage is lost, or `version_changed` if a different
+complete version is available.
+
+Under ADR-0124 an administrator may use the same preparation route with
+`scope_kind=sw2021_breadth`. The ordinary foreground tool accepts
+`mode=breadth` in place of `fields`. The prepared range requires two to
+20 verified trading sessions. Aggregate results use a fixed base-date
+membership and adjusted endpoint returns, with explicit participant
+and exclusion counts. An empty historical partition is reported as partial
+membership coverage. Statistics for that industry describe evidenced members. A single `industry_code` returns a versioned page
+of base members. Returns and the up ratio are fractions. Industry benchmark
+price returns remain part of the comparison projection. The breadth
+projection is read-only and does not grant self-service preparation,
+automatic continuation or backtest inputs.
 
 ## Task readiness
 
