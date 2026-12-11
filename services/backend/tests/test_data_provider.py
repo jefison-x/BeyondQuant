@@ -9,6 +9,7 @@ from app.data_provider import (
     FundBasicRequest,
     FundDailyRequest,
     FundNavRequest,
+    FundShareRequest,
     IndexDailyBasicRequest,
     ProviderAuthorizationError,
     ProviderCredentialsMissing,
@@ -614,7 +615,7 @@ def test_fund_catalogue_nav_and_daily_translate_and_scan_the_request() -> None:
                     "redm_startdate", "market"],
         )),
         TransportResponse(200, envelope(
-            [["001753.OF", None, "20240329", 1.2345, 2.5, None, None, None, 1.9]],
+            [["001753.OF", "20240330", "20240329", 1.2345, 2.5, None, None, None, 1.9]],
             fields=["ts_code", "ann_date", "nav_date", "unit_nav", "accum_nav", "accum_div",
                     "net_asset", "total_netasset", "adj_nav"],
         )),
@@ -630,6 +631,8 @@ def test_fund_catalogue_nav_and_daily_translate_and_scan_the_request() -> None:
     assert catalogue.rows[0].ts_code == "510330.SH" and catalogue.rows[0].market == "E"
     nav = instance.fetch_fund_nav(FundNavRequest(ts_code="001753.OF", start_date="20240101", end_date="20240331"))
     assert nav.rows[0].unit_nav == 1.2345 and nav.rows[0].nav_date == "20240329"
+    assert nav.rows[0].ann_date == "20240330"
+    assert nav.rows[0].as_dict()["ann_date"] == "20240330"
     daily = instance.fetch_fund_daily(FundDailyRequest("510330.SH", "20240102", "20240102"))
     assert daily.bars[0].close == 3.55
     assert [call[1]["api_name"] for call in transport.calls] == ["fund_basic", "fund_nav", "fund_daily"]
@@ -650,6 +653,108 @@ def test_fund_requests_reject_unbounded_or_invalid_input() -> None:
         FundDailyRequest("BADCODE", "20240101", "20240102").normalized()
     with pytest.raises(ValueError):
         FundNavRequest(market="X", nav_date="20240102").normalized()
+    with pytest.raises(ValueError):
+        FundBasicRequest(market="O", ts_code="512480.SH").normalized()
+    with pytest.raises(ValueError):
+        FundBasicRequest(ts_code="not-a-fund").normalized()
+    with pytest.raises(ValueError):
+        FundShareRequest("001753.OF", "20240101", "20240102").normalized()
+    with pytest.raises(ValueError):
+        FundShareRequest("512480.SH", "20240103", "20240102").normalized()
+
+
+def test_fund_basic_exact_symbol_and_share_history_translate_and_validate() -> None:
+    basic_fields = [
+        "ts_code", "name", "management", "custodian", "fund_type", "found_date",
+        "due_date", "list_date", "issue_date", "delist_date", "issue_amount",
+        "m_fee", "c_fee", "duration_year", "p_value", "min_amount", "exp_return",
+        "benchmark", "status", "invest_type", "type", "trustee", "purc_startdate",
+        "redm_startdate", "market",
+    ]
+    basic_row = [
+        "512480.SH", "半导体ETF", "基金公司", None, "指数型", None, None, "20160516",
+        None, None, None, None, None, None, None, None, None, None, "L", None, None, None,
+        None, None, "E",
+    ]
+    share_fields = ["ts_code", "trade_date", "fd_share"]
+    transport = FakeTransport([
+        TransportResponse(200, envelope([basic_row], fields=basic_fields)),
+        TransportResponse(200, envelope([
+            ["512480.SH", "20241129", 2_366_300.36],
+            ["512480.SH", "20241202", 2_370_000.0],
+        ], fields=share_fields)),
+    ])
+    instance = provider(transport)
+
+    basic = instance.fetch_fund_basic(FundBasicRequest(ts_code="512480.SH"))
+    shares = instance.fetch_fund_share(FundShareRequest("512480.SH", "20241129", "20241202"))
+
+    assert basic.rows[0].ts_code == "512480.SH"
+    assert transport.calls[0][1]["params"] == {"market": "E", "ts_code": "512480.SH"}
+    assert [row.trade_date for row in shares.rows] == ["20241129", "20241202"]
+    assert shares.rows[0].share_ten_thousand == 2_366_300.36
+    assert shares.rows[0].as_dict() == {
+        "ts_code": "512480.SH", "trade_date": "20241129", "share_ten_thousand": 2_366_300.36,
+    }
+    assert shares.provenance.endpoint == "fund_share"
+    assert transport.calls[1][1]["params"] == {
+        "ts_code": "512480.SH", "start_date": "20241129", "end_date": "20241202",
+    }
+
+
+def test_fund_provider_rejects_disclosure_before_nav_and_scope_or_share_violations() -> None:
+    basic_fields = [
+        "ts_code", "name", "management", "custodian", "fund_type", "found_date",
+        "due_date", "list_date", "issue_date", "delist_date", "issue_amount",
+        "m_fee", "c_fee", "duration_year", "p_value", "min_amount", "exp_return",
+        "benchmark", "status", "invest_type", "type", "trustee", "purc_startdate",
+        "redm_startdate", "market",
+    ]
+    wrong_basic_symbol = FakeTransport([TransportResponse(200, envelope([[
+        "512000.SH", "wrong ETF", None, None, "指数型", None, None, None, None, None,
+        None, None, None, None, None, None, None, None, "L", None, None, None, None, None, "E",
+    ]], fields=basic_fields))])
+    with pytest.raises(ProviderProtocolError, match="outside the request"):
+        provider(wrong_basic_symbol).fetch_fund_basic(FundBasicRequest(ts_code="512480.SH"))
+
+    nav_fields = [
+        "ts_code", "ann_date", "nav_date", "unit_nav", "accum_nav", "accum_div",
+        "net_asset", "total_netasset", "adj_nav",
+    ]
+    early_nav = FakeTransport([TransportResponse(200, envelope(
+        [["001753.OF", "20240328", "20240329", 1.2, 1.2, None, None, None, 1.2]],
+        fields=nav_fields,
+    ))])
+    with pytest.raises(ProviderProtocolError, match="before its nav date"):
+        provider(early_nav).fetch_fund_nav(
+            FundNavRequest(ts_code="001753.OF", nav_date="20240329"),
+        )
+
+    share_fields = ["ts_code", "trade_date", "fd_share"]
+    wrong_symbol = FakeTransport([TransportResponse(200, envelope(
+        [["512000.SH", "20241202", 100.0]], fields=share_fields,
+    ))])
+    with pytest.raises(ProviderProtocolError, match="outside the request"):
+        provider(wrong_symbol).fetch_fund_share(
+            FundShareRequest("512480.SH", "20241201", "20241203"),
+        )
+
+    duplicate_date = FakeTransport([TransportResponse(200, envelope([
+        ["512480.SH", "20241202", 100.0],
+        ["512480.SH", "20241202", 101.0],
+    ], fields=share_fields))])
+    with pytest.raises(ProviderProtocolError, match="duplicate fund-share"):
+        provider(duplicate_date).fetch_fund_share(
+            FundShareRequest("512480.SH", "20241201", "20241203"),
+        )
+
+    zero_shares = FakeTransport([TransportResponse(200, envelope(
+        [["512480.SH", "20241202", 0]], fields=share_fields,
+    ))])
+    with pytest.raises(ProviderProtocolError, match="invalid fund share count"):
+        provider(zero_shares).fetch_fund_share(
+            FundShareRequest("512480.SH", "20241201", "20241203"),
+        )
 
 
 INDEX_DAILY_BASIC_TEST_FIELDS = [

@@ -553,7 +553,13 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     datasets = {item["id"]: item for item in payload["datasets"]}
     assert set(datasets) == {
         "stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation", "sw2021_comparison",
+        "fund_nav_research", "etf_price_share_research",
     }
+    for key, symbol in (("fund_nav_research", "015915.OF"), ("etf_price_share_research", "512480.SH")):
+        assert datasets[key]["symbols"] == [symbol]
+        assert datasets[key]["admin_preparation_scope"] == key
+        assert datasets[key]["availability"]["generic_preparation"]["status"] == "not_registered"
+        assert datasets[key]["availability"]["backtest_eligibility"]["status"] == "not_eligible"
     assert datasets["sw2021_comparison"]["read_tool"] == "byq_market_industry_comparison"
     assert "preparation_scope" not in datasets["sw2021_comparison"]
     assert datasets["sw2021_comparison"]["availability"]["backtest_eligibility"]["status"] == "not_eligible"

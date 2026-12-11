@@ -30,6 +30,15 @@ export type MarketIndustryComparisonRequest = {
   data_version?: string;
 };
 
+export type MarketFundResearchRequest = {
+  scope_kind: "fund_nav_research" | "etf_price_share_research";
+  start_date: string;
+  end_date: string;
+  as_of_date?: string;
+  nav_basis?: "unit_nav" | "adj_nav";
+  data_version?: string;
+};
+
 export type MarketValuationRequest = {
   symbols: string[];
   trade_date: string;
@@ -233,6 +242,12 @@ export function fetchByqMarketIndustryComparison(
   backendUrl: string, request: MarketIndustryComparisonRequest, fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   return fetchPersistedResearch(backendUrl, "/v1/data/research/industry-comparison", request, fetcher);
+}
+
+export function fetchByqMarketFundResearch(
+  backendUrl: string, request: MarketFundResearchRequest, fetcher: Fetcher = fetch,
+): Promise<ByqMarketDailyResult> {
+  return fetchPersistedResearch(backendUrl, "/v1/data/research/fund", request, fetcher);
 }
 
 export async function fetchByqMarketFundamentals(

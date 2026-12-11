@@ -104,10 +104,12 @@ import {
   fetchByqMarketSessionContext,
   fetchByqMarketDataCapabilities,
   fetchByqMarketIndustryComparison,
+  fetchByqMarketFundResearch,
   fetchByqMarketValuation,
   type MarketDailyRequest,
   type MarketIndexDailyRequest,
   type MarketIndustryComparisonRequest,
+  type MarketFundResearchRequest,
   type MarketFundamentalsRequest,
   type MarketValuationRequest,
 } from "./market-data.js";
@@ -208,6 +210,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_index_daily",
   "byq_market_session_context",
   "byq_market_data_capabilities",
+  "byq_market_fund_research",
   "byq_market_industry_comparison",
   "byq_market_valuation",
   "byq_market_fundamentals",
@@ -970,6 +973,12 @@ async function byqMarketIndustryComparison(args: MarketIndustryComparisonRequest
   return fetcher ? fetchByqMarketIndustryComparison(BACKEND_URL, args, fetcher) : agentContextUnavailable();
 }
 
+async function byqMarketFundResearch(args: MarketFundResearchRequest, extra: unknown) {
+  const context = completeAgentContext(extra);
+  const fetcher = context && acpBackendProofFetcher(context);
+  return fetcher ? fetchByqMarketFundResearch(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+}
+
 async function byqMarketSessionContext(_args: Record<string, never>, extra: unknown) {
   const context = completeAgentContext(extra);
   return context
@@ -1179,7 +1188,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                   }
                 } else if (auth.kind === "acp-agent" && (name === "byq_backtest_task_create"
                     || name === "byq_data_demand_create" || name === "byq_market_index_daily"
-                    || name === "byq_market_industry_comparison")) {
+                    || name === "byq_market_industry_comparison" || name === "byq_market_fund_research")) {
                   // These callbacks bind the Backend operation to its exact tool ingress.
                   const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
                   handlerResult = await (callback as (...args: unknown[]) => unknown)(
@@ -1683,6 +1692,27 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         : args.fields !== undefined && args.industry_code === undefined && args.offset === undefined && args.limit === undefined),
     },
     (args, extra) => byqMarketIndustryComparison(args, extra),
+  );
+  registerTool(
+    "byq_market_fund_research",
+    {
+      description: [
+        "Read a verified fund research window of up to 60 calendar days and 40 trading sessions.",
+        "fund_nav_research is 015915.OF A shares. Use an explicit end-of-day as_of_date and optional unit_nav or adj_nav basis.",
+        "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Do not convert those changes to cash flows.",
+        "Report unavailable observations and exact data version. Only an administrator prepares missing scopes. This tool does not call a provider.",
+      ].join(" "),
+      inputSchema: z.object({
+        scope_kind: z.enum(["fund_nav_research", "etf_price_share_research"]),
+        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        nav_basis: z.enum(["unit_nav", "adj_nav"]).optional(),
+        data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      }).strict().refine(args => args.scope_kind === "fund_nav_research"
+        ? args.as_of_date !== undefined : args.as_of_date === undefined && args.nav_basis === undefined),
+    },
+    (args, extra) => byqMarketFundResearch(args, extra),
   );
   registerTool(
     "byq_market_valuation",

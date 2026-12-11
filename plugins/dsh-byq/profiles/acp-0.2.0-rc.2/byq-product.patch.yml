@@ -265,6 +265,12 @@
       participant-denominator up ratio and median adjusted return separately
       from industry index performance. Use industry_code for member details.
       If breadth is not prepared, report the missing scope for an administrator.
+      For 015915 fund NAV or 512480 ETF research, discover the exact capability
+      and read byq_market_fund_research with bounded dates. For NAV use an explicit
+      end-of-day as_of_date and state the NAV basis. For the ETF, distinguish its
+      unadjusted closing price, CSI 300 close and changes in ten thousand units
+      of shares. Do not infer cash flows from share changes. If data is unprepared,
+      report the gap for an administrator without requesting a data demand.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after
       authorizing and auditing byq_data_demand_create. This is available to a

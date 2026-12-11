@@ -785,7 +785,7 @@ export interface MarketDataCapabilities {
   datasets: Array<{
     id: string;
     capability_id: string;
-    asset_type: "stock" | "index";
+    asset_type: "stock" | "index" | "fund";
     label: string;
     endpoint: string;
     market: string;
@@ -796,7 +796,7 @@ export interface MarketDataCapabilities {
     read_tool: string;
     backtest_use: "bars" | "declared_fields" | "benchmark" | "not_eligible";
     observed_coverage: {
-      date_field: "trade_date" | "announcement_date";
+      date_field: "trade_date" | "announcement_date" | "nav_date";
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
     };
     research_contract?: {

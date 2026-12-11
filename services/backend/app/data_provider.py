@@ -99,11 +99,14 @@ FUND_DAILY_FIELDS = (
     "ts_code", "trade_date", "open", "high", "low", "close", "pre_close",
     "change", "pct_chg", "vol", "amount",
 )
+FUND_SHARE_FIELDS = ("ts_code", "trade_date", "fd_share")
 MAX_FUND_BASIC_ROWS = 15_000
 MAX_FUND_NAV_ROWS = 10_000
 MAX_FUND_DAILY_ROWS = 5_000
+MAX_FUND_SHARE_ROWS = 2_000
 _MAX_FUND_RANGE_DAYS = 400
 _FUND_SYMBOL_PATTERN = re.compile(r"^[0-9]{6}\.(?:SH|SZ|OF)$")
+_LISTED_FUND_SYMBOL_PATTERN = re.compile(r"^[0-9]{6}\.(?:SH|SZ)$")
 _FUND_MARKETS = {"E", "O"}
 # Tushare index_dailybasic: canonical index identity/date plus valuation and
 # capital figures. Tushare documents money in yuan and shares in shares, so the
@@ -976,6 +979,7 @@ class FundBasicRequest:
 
     market: str = "E"
     status: str | None = None
+    ts_code: str | None = None
 
     def normalized(self) -> "FundBasicRequest":
         market = str(self.market).strip().upper()
@@ -984,12 +988,22 @@ class FundBasicRequest:
         status = None if self.status is None else str(self.status).strip().upper()
         if status is not None and status not in {"D", "I", "L"}:
             raise ValueError("fund status must be D, I or L")
-        return FundBasicRequest(market, status)
+        ts_code = None
+        if self.ts_code is not None and str(self.ts_code).strip():
+            ts_code = str(self.ts_code).strip().upper()
+            if not _FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+                raise ValueError("fund ts_code has invalid format")
+            expected_market = "O" if ts_code.endswith(".OF") else "E"
+            if market != expected_market:
+                raise ValueError("fund ts_code suffix does not match market")
+        return FundBasicRequest(market, status, ts_code)
 
     def provider_params(self) -> dict[str, str]:
         params = {"market": self.market}
         if self.status is not None:
             params["status"] = self.status
+        if self.ts_code is not None:
+            params["ts_code"] = self.ts_code
         return params
 
 
@@ -1048,6 +1062,29 @@ class FundDailyRequest:
         if start > end or (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days > _MAX_FUND_RANGE_DAYS:
             raise ValueError("fund daily range must be ordered and at most 401 days")
         return FundDailyRequest(ts_code, start, end)
+
+
+@dataclass(frozen=True)
+class FundShareRequest:
+    """Bounded share-count request for one listed ETF."""
+
+    ts_code: str
+    start_date: str
+    end_date: str
+
+    def normalized(self) -> "FundShareRequest":
+        ts_code = str(self.ts_code).strip().upper()
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ValueError("fund share ts_code must identify a listed ETF")
+        start = _validate_date(self.start_date, "start_date")
+        end = _validate_date(self.end_date, "end_date")
+        assert start is not None and end is not None
+        if start > end or (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days > _MAX_FUND_RANGE_DAYS:
+            raise ValueError("fund share range must be ordered and at most 401 days")
+        return FundShareRequest(ts_code, start, end)
+
+    def provider_params(self) -> dict[str, str]:
+        return {"ts_code": self.ts_code, "start_date": self.start_date, "end_date": self.end_date}
 
 
 def _fund_values(fields: list[str], row: list[Any], contract: tuple[str, ...], label: str) -> dict[str, Any]:
@@ -1109,6 +1146,7 @@ class FundNavRow:
     unit_nav: float | None
     accum_nav: float | None
     adj_nav: float | None
+    ann_date: str | None = None
 
     @classmethod
     def from_row(cls, fields: list[str], row: list[Any]) -> "FundNavRow":
@@ -1118,18 +1156,25 @@ class FundNavRow:
         if not _FUND_SYMBOL_PATTERN.fullmatch(ts_code):
             raise ProviderProtocolError("provider returned an invalid fund ts_code")
         nav_date = _provider_date(values["nav_date"], "nav_date")
+        try:
+            ann_date = _optional_provider_date(values.get("ann_date"), "ann_date")
+        except ProviderProtocolError as error:
+            raise ProviderProtocolError("provider returned an invalid fund announcement date") from error
+        if ann_date is not None and ann_date < nav_date:
+            raise ProviderProtocolError("provider announced fund nav before its nav date")
         unit = _number(values.get("unit_nav"))
         accum = _number(values.get("accum_nav"))
         adj = _number(values.get("adj_nav"))
         for value in (unit, accum, adj):
             if value is not None and not math.isfinite(value):
                 raise ProviderProtocolError("provider returned a non-finite fund nav")
-        return cls(ts_code, nav_date, unit, accum, adj)
+        return cls(ts_code, nav_date, unit, accum, adj, ann_date)
 
     def as_dict(self) -> dict[str, object]:
         return {
             "ts_code": self.ts_code, "nav_date": self.nav_date,
-            "unit_nav": self.unit_nav, "accum_nav": self.accum_nav, "adj_nav": self.adj_nav,
+            "ann_date": self.ann_date, "unit_nav": self.unit_nav,
+            "accum_nav": self.accum_nav, "adj_nav": self.adj_nav,
         }
 
 
@@ -1165,6 +1210,35 @@ class FundDailyBar:
 
 
 @dataclass(frozen=True)
+class FundShareRow:
+    """Listed ETF shares outstanding, expressed in ten-thousand shares."""
+
+    ts_code: str
+    trade_date: str
+    share_ten_thousand: float
+
+    @classmethod
+    def from_row(cls, fields: list[str], row: list[Any]) -> "FundShareRow":
+        values = _fund_values(fields, row, FUND_SHARE_FIELDS, "fund-share")
+        ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
+        assert ts_code is not None
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ProviderProtocolError("provider returned a non-listed fund share symbol")
+        trade_date = _provider_date(values["trade_date"], "trade_date")
+        share = _number(values.get("fd_share"))
+        if share is None or not math.isfinite(share) or share <= 0:
+            raise ProviderProtocolError("provider returned an invalid fund share count")
+        return cls(ts_code, trade_date, share)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "ts_code": self.ts_code,
+            "trade_date": self.trade_date,
+            "share_ten_thousand": self.share_ten_thousand,
+        }
+
+
+@dataclass(frozen=True)
 class FundBasicResult:
     rows: tuple[FundBasicItem, ...]
     provenance: Provenance
@@ -1179,6 +1253,12 @@ class FundNavResult:
 @dataclass(frozen=True)
 class FundDailyResult:
     bars: tuple[FundDailyBar, ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True)
+class FundShareResult:
+    rows: tuple[FundShareRow, ...]
     provenance: Provenance
 
 
@@ -1912,7 +1992,9 @@ class TushareProvider:
             "fund_basic", normalized.provider_params(), FUND_BASIC_FIELDS, MAX_FUND_BASIC_ROWS,
         )
         items = tuple(FundBasicItem.from_row(fields, row) for row in rows)
-        if any(item.market != normalized.market for item in items):
+        if any(item.market != normalized.market
+               or (normalized.ts_code is not None and item.ts_code != normalized.ts_code)
+               for item in items):
             raise ProviderProtocolError("provider returned fund catalogue rows outside the request")
         if len({item.ts_code for item in items}) != len(items):
             raise ProviderProtocolError("provider returned duplicate fund catalogue rows")
@@ -1949,6 +2031,19 @@ class TushareProvider:
         if len({item.trade_date for item in bars}) != len(bars):
             raise ProviderProtocolError("provider returned duplicate fund-daily rows")
         return FundDailyResult(tuple(sorted(bars, key=lambda item: item.trade_date)), provenance)
+
+    def fetch_fund_share(self, request: FundShareRequest) -> FundShareResult:
+        normalized = request.normalized()
+        fields, rows, provenance = self._fetch_bounded_dataset(
+            "fund_share", normalized.provider_params(), FUND_SHARE_FIELDS, MAX_FUND_SHARE_ROWS,
+        )
+        items = tuple(FundShareRow.from_row(fields, row) for row in rows)
+        if any(item.ts_code != normalized.ts_code
+               or not normalized.start_date <= item.trade_date <= normalized.end_date for item in items):
+            raise ProviderProtocolError("provider returned fund shares outside the request")
+        if len({(item.ts_code, item.trade_date) for item in items}) != len(items):
+            raise ProviderProtocolError("provider returned duplicate fund-share rows")
+        return FundShareResult(tuple(sorted(items, key=lambda item: item.trade_date)), provenance)
 
     def fetch_index_daily_basic(self, request: IndexDailyBasicRequest) -> IndexDailyBasicResult:
         normalized = request.normalized()

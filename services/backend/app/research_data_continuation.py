@@ -303,7 +303,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     WHERE owner_principal=:owner AND workspace_id=:workspace AND runtime_session_id=:session
                       AND trace_id=:trace AND status='active' FOR SHARE""", params)
                 if continuation is not None or ingress != {"origin": "root", "depth": 0} or conversation is None:
-                    raise DataDemandConflict("行业对照读取仅适用于当前已授权的研究会话。")
+                    raise DataDemandConflict("前台行情研究读取仅适用于当前已授权的研究会话。")
                 self._require_active_conversation(connection, conversation["conversation_id"], {
                     "owner_principal": scope["owner"], "workspace_id": scope["workspace"],
                     "session_id": scope["session"], "trace_id": scope["trace"],

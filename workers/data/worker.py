@@ -12,6 +12,7 @@ from app.credentials import CredentialStore
 from app.data_demand import DataDemandStore
 from app.data_sync import DataSyncLeaseLost, DataSyncStore
 from app.industry_market_data import IndustryMarketDataStore
+from app.fund_research import FUND_RESEARCH_KINDS, FundResearchStore
 from app.industry_preparation import INDUSTRY_REPAIR_KINDS, prepare_industry_comparison
 from app.market_automation import (
     CONVERSATION_REPAIR_ACTOR,
@@ -52,6 +53,7 @@ def main() -> int:
     market = MarketDataStore.from_env()
     readiness = MarketReadinessStore.from_env()
     industry = IndustryMarketDataStore.from_env()
+    funds = FundResearchStore.from_env()
     securities = SecurityMasterStore.from_env()
     pool_producers = StockPoolProducerStore.from_env()
     running = True
@@ -115,6 +117,13 @@ def main() -> int:
             if repair is not None:
                 try:
                     requirement = dict(repair["requirement_json"])
+                    if requirement.get("kind") in FUND_RESEARCH_KINDS:
+                        if not str(repair["requested_by"]).startswith("research-preparation:"):
+                            raise ValueError("fund research preparation requires a Data Center administrator")
+                        error = funds.prepare(requirement, automation=automation, calendar=industry,
+                                              provider_factory=provider_factory)
+                        automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        continue
                     if requirement.get("kind") in INDUSTRY_REPAIR_KINDS:
                         if not str(repair["requested_by"]).startswith("research-preparation:"):
                             raise ValueError("SW2021 preparation requires a Data Center administrator")
@@ -346,6 +355,7 @@ def main() -> int:
         data_demands.close()
         research.close()
         readiness.close()
+        funds.close()
         securities.close()
         market.close()
         automation.close()

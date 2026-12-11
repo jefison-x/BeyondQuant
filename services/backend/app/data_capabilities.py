@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
 from .db import execute, fetch_one
+from .fund_research import ETF_PRICE_SHARE_KIND, FUND_NAV_KIND, MAX_FUND_CALENDAR_DAYS, MAX_FUND_SESSIONS
 from .index_history import (
     INDEX_PAGE_DEFAULT,
     INDEX_PAGE_MAX,
@@ -60,6 +61,32 @@ _DATASETS = (
         "fields": sorted(INDEX_VALUATION_FIELDS), "units": dict.fromkeys(sorted(INDEX_VALUATION_FIELDS), "ratio"),
         "read_tool": "byq_market_index_daily", "backtest_use": "declared_fields",
         "preparation_scope": "conversation_index_valuation",
+    },
+    {
+        "id": FUND_NAV_KIND, "label": "永赢医药创新智选混合 A 净值", "endpoint": "fund_nav",
+        "market": "场外基金", "asset_type": "fund", "modes": ["series", "as_of"],
+        "symbols": ["015915.OF"],
+        "fields": ["nav_date", "ann_date", "unit_nav", "accum_nav", "adj_nav",
+                   "return_ratio", "maximum_drawdown_ratio"],
+        "units": {"nav": "cny_per_share", "return_ratio": "ratio", "maximum_drawdown_ratio": "ratio"},
+        "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
+        "admin_preparation_scope": FUND_NAV_KIND,
+        "max_calendar_days": MAX_FUND_CALENDAR_DAYS, "max_verified_sessions": MAX_FUND_SESSIONS,
+    },
+    {
+        "id": ETF_PRICE_SHARE_KIND, "label": "国联安半导体 ETF 价格、份额与沪深 300",
+        "endpoint": "fund_daily", "market": "上交所 ETF", "asset_type": "fund", "modes": ["series"],
+        "symbols": ["512480.SH"],
+        "fields": ["trade_date", "etf_close", "benchmark_close", "share_ten_thousand",
+                   "etf_price_return_ratio", "benchmark_price_return_ratio", "share_change_ten_thousand",
+                   "share_change_ratio"],
+        "units": {"etf_close": "cny_per_share", "benchmark_close": "index_point",
+                  "share_ten_thousand": "ten_thousand_shares", "share_change_ten_thousand": "ten_thousand_shares",
+                  "etf_price_return_ratio": "ratio", "benchmark_price_return_ratio": "ratio",
+                  "share_change_ratio": "ratio"},
+        "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
+        "admin_preparation_scope": ETF_PRICE_SHARE_KIND,
+        "max_calendar_days": MAX_FUND_CALENDAR_DAYS, "max_verified_sessions": MAX_FUND_SESSIONS,
     },
     {
         "id": "sw2021_comparison", "label": "申万一级与宽基对照", "endpoint": "sw_daily",
@@ -130,6 +157,20 @@ def market_data_capabilities(connection) -> dict[str, object]:
             FROM market_sw2021_level1_sessions
         """)),
     }
+    for scope_kind, series, date_field in (
+        (FUND_NAV_KIND, "nav", "nav_date"), (ETF_PRICE_SHARE_KIND, "fund_daily", "trade_date"),
+    ):
+        bounds[scope_kind] = (date_field, fetch_one(connection, """
+            SELECT min(observation.value ->> CAST(:date_field AS text)) AS start_date,
+                   max(observation.value ->> CAST(:date_field AS text)) AS end_date
+            FROM market_fund_research_snapshots AS snapshot
+            CROSS JOIN LATERAL jsonb_array_elements(
+                snapshot.snapshot_json -> 'observations' -> CAST(:series AS text)
+            ) AS observation
+            WHERE snapshot.scope_kind=:scope_kind
+              AND (:series <> 'nav' OR observation.value ->> 'ann_date'
+                  < to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD'))
+        """, {"scope_kind": scope_kind, "series": series, "date_field": date_field}))
     index_windows = []
     for symbol in sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS):
         result = fetch_one(connection, """

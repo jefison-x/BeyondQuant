@@ -420,6 +420,15 @@ const backend = createServer(async (req, res) => {
     send(200, { state: "partial", missing_industry_dates: ["20261203"] });
     return;
   }
+  if (req.url === "/v1/data/research/fund" && req.method === "POST") {
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
+    assert.ok(observed);
+    assert.equal(observed.receipt.tool_name, "byq_market_fund_research");
+    assert.deepEqual(body, observed.arguments);
+    send(200, { state: "ready", data_version: "d".repeat(64) });
+    return;
+  }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
     const authorization = entry.headers.get("authorization");
     if (authorization === `Bearer ${backendProof}`) {
@@ -721,6 +730,17 @@ try {
   assert.equal(comparison.isError, false);
   assert.deepEqual(requests.slice(beforeComparison).map(request => request.path), [
     "/internal/acp/tool-ingress-observe", "/v1/data/research/industry-comparison", "/internal/acp/tool-ingress-settle",
+  ]);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
+  const beforeFundRead = requests.length;
+  const fundRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    scope_kind: "fund_nav_research", start_date: "2026-11-02", end_date: "2026-12-03",
+    as_of_date: "2026-12-03", nav_basis: "unit_nav",
+  } });
+  assert.equal(fundRead.isError, false);
+  assert.deepEqual(requests.slice(beforeFundRead).map(request => request.path), [
+    "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
 

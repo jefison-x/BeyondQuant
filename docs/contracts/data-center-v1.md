@@ -135,6 +135,27 @@ price returns remain part of the comparison projection. The breadth
 projection is read-only and does not grant self-service preparation,
 automatic continuation or backtest inputs.
 
+## Fund and ETF research
+
+[ADR-0125](../architecture/adr/ADR-0125-bounded-fund-etf-research.md) registers
+`fund_nav_research` for 015915.OF A shares and `etf_price_share_research`
+for 512480.SH with the CSI 300 as a broad-index comparator. The existing
+administrator preparation endpoint accepts the scope kind and inclusive
+start/end dates. Windows are bounded to 60 calendar days and 40 verified
+open sessions. Only completed historical dates are prepared.
+
+The ordinary foreground MCP tool `byq_market_fund_research` reads an
+already prepared snapshot. NAV requests include an explicit end-of-day
+`as_of_date`. Each NAV row retains its valuation and announcement dates.
+Only announced values can enter the selected unit NAV or adjusted NAV
+series. Return and maximum drawdown describe that basis and window.
+ETF requests compare unadjusted closing prices and benchmark points on
+the same trading dates and report share changes in ten thousand shares.
+Share changes give no currency flow measure. Missing or unpublished
+observations do not establish complete coverage. Exact versions bind
+the selected scope and visibility. The tool cannot prepare data or
+provide automatic continuation and backtest input.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：
