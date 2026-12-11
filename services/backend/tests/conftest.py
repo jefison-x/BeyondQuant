@@ -34,6 +34,7 @@ from app.data_sync import DataSyncStore
 from app.data_demand import DataDemandStore
 from app.engineering import EngineeringTaskStore
 from app.index_indicators import IndexIndicatorStore
+from app.industry_market_data import IndustryMarketDataStore
 from app.learning_loop import LearningLoopStore
 from app.market_data import MarketDataStore
 from app.market_automation import MarketAutomationStore
@@ -78,6 +79,7 @@ REGISTERED_SCHEMA_DDL: list[str] = [
     *MarketAutomationStore.SCHEMA_DDL,
     *MarketReadinessStore.SCHEMA_DDL,
     *IndexIndicatorStore.SCHEMA_DDL,
+    *IndustryMarketDataStore.SCHEMA_DDL,
     *SignalJobStore.SCHEMA_DDL,
     *MLTrainingRunStore.SCHEMA_DDL,
     *MLPredictionRunStore.SCHEMA_DDL,
