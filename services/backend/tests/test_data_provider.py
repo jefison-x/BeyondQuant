@@ -66,6 +66,40 @@ def provider(transport: FakeTransport, **kwargs: object) -> TushareProvider:
     )
 
 
+def test_sw2021_adapter_limits_the_daily_snapshot_to_verified_level_one() -> None:
+    codes = [f"{801010 + index * 10:06d}.SI" for index in range(31)]
+    catalogue_rows = [[code, f"行业 {index}", "L1", "SW2021"] for index, code in enumerate(codes)]
+    transport = FakeTransport([
+        TransportResponse(200, envelope(catalogue_rows, fields=["index_code", "industry_name", "level", "src"])),
+        TransportResponse(200, envelope([
+            ["850001.SI", "20261203", 10, 20, 12, 3],
+            [codes[0], "20261203", 100, 200, None, -3],
+        ], fields=["ts_code", "trade_date", "close", "amount", "pe", "pb"])),
+    ])
+    client = provider(transport, request_interval_seconds=0)
+    catalogue = client.fetch_sw2021_level1()
+    daily = client.fetch_sw2021_level1_daily("20261203", catalogue)
+
+    assert len(catalogue.industries) == 31
+    assert transport.calls[0][1]["params"] == {"level": "L1", "src": "SW2021"}
+    assert transport.calls[1][1]["params"] == {"trade_date": "20261203"}
+    assert daily.provenance.endpoint == "sw_daily"
+    assert len(daily.bars) == 1
+    assert daily.bars[0].index_code == codes[0]
+    assert daily.bars[0].amount_ten_thousand_cny == 200
+    assert daily.bars[0].pe is None
+    assert daily.bars[0].pb == -3
+
+
+def test_sw2021_adapter_rejects_duplicate_level_one_identity() -> None:
+    transport = FakeTransport([TransportResponse(200, envelope(
+        [["801010.SI", "农林牧渔", "L1", "SW2021"]] * 31,
+        fields=["index_code", "industry_name", "level", "src"],
+    ))])
+    with pytest.raises(ProviderProtocolError, match="duplicate"):
+        provider(transport).fetch_sw2021_level1()
+
+
 def test_daily_request_requires_bounded_symbol_or_exact_date() -> None:
     assert DailyRequest(ts_code="000001.sz", start_date="20240101", end_date="20240102").normalized() == DailyRequest(
         ts_code="000001.SZ", start_date="20240101", end_date="20240102"

@@ -1,6 +1,7 @@
 # ADR-0123：申万一级行业与中证 1000 的只读研究范围
 
-- Status: Proposed
+- Status: Accepted
+- Accepted: 2026-12-08，维护者明确回复“接受 ADR-0123”。
 - Date: 2026-12-08
 - Scope: BYQ 0.9.6 第二批的首个切片。
 - Depends on: [ADR-0122](ADR-0122-data-capability-discovery-and-bounded-demand.md)
@@ -16,7 +17,7 @@
 组合无重复、缺行或超界。收盘、成交额、PE、PB 四个字段均为有限正数。这是给定
 窗口的样本观察，其他时期仍需按所请求范围核验。
 
-## 提议
+## 决定
 
 1. 允许普通账号在已授权 Workspace 的研究会话，经既有 BYQ Product MCP 和 Backend
    能力目录读取数据中心已核验的记录。范围为 SW2021 一级行业目录、行业指数的收盘点位、
