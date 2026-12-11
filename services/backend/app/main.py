@@ -20,7 +20,7 @@ from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, 
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
 from .industry_market_data import IndustryMarketDataStore
-from .industry_preparation import INDUSTRY_REPAIR_KIND, industry_preparation_requirement
+from .industry_preparation import INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, industry_preparation_requirement
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
 
@@ -1676,7 +1676,15 @@ def research_industry_comparison(payload: dict[str, Any], request: Request) -> d
     observation = request.headers.get("x-byq-acp-observation-id", "")
     if re.fullmatch(r"[0-9a-f]{32}", observation) is None:
         raise HTTPException(status_code=403, detail="exact industry comparison observation required")
-    _closed_market_research_payload(payload, {"start_date", "end_date", "fields", "data_version"})
+    mode = payload.get("mode", "comparison")
+    if mode == "breadth":
+        _closed_market_research_payload(payload, {
+            "mode", "start_date", "end_date", "data_version", "industry_code", "offset", "limit",
+        })
+    elif mode == "comparison":
+        _closed_market_research_payload(payload, {"start_date", "end_date", "fields", "data_version"})
+    else:
+        raise HTTPException(status_code=422, detail="invalid SW2021 comparison mode")
 
     def read(_sealed):
         requirement = industry_preparation_requirement({
@@ -1685,6 +1693,11 @@ def research_industry_comparison(payload: dict[str, Any], request: Request) -> d
         })
         if _index_publication_pending(requirement["end_date"], datetime.now(ZoneInfo("Asia/Shanghai"))):
             return {"state": "not_published", "data_version": None}
+        if mode == "breadth":
+            return _market_research_read(lambda: industry_market_data_store.read_breadth(
+                requirement["start_date"], requirement["end_date"], industry_code=payload.get("industry_code"),
+                offset=payload.get("offset"), limit=payload.get("limit"), data_version=payload.get("data_version"),
+            ))
         return industry_market_data_store.read_comparison(
             requirement["start_date"], requirement["end_date"], payload.get("fields"),
             data_version=payload.get("data_version"),
@@ -2781,7 +2794,7 @@ def create_research_preparation(payload: dict[str, Any], request: Request) -> di
     """Queue one admin-confirmed, bounded research data requirement idempotently."""
 
     actor, _role = _require_data_admin(request)
-    if payload.get("scope_kind") == INDUSTRY_REPAIR_KIND:
+    if payload.get("scope_kind") in INDUSTRY_REPAIR_KINDS:
         requirement = _market_research_read(lambda: industry_preparation_requirement(payload))
         record = _market_automation_call(lambda: market_automation_store.request_data_repair(
             requirement=requirement, requested_by=f"research-preparation:{actor}", retry_terminal=False,
@@ -2848,6 +2861,7 @@ def _research_preparation_receipt(record: dict[str, object]) -> dict[str, object
             "sw2021_not_published": "指定日期尚未到数据发布窗口。",
             "sw2021_calendar_incomplete": "交易日历覆盖不足，无法验证行业数据。",
             "sw2021_no_sessions": "指定区间没有经核验的开市日。",
+            "sw2021_breadth_requires_two_sessions": "行业广度至少需要两个已核验的开市日。",
             "sw2021_too_many_sessions": "行业对照窗口最多包含 20 个交易日。",
             "sw2021_coverage_incomplete": "行业数据仍有缺行、缺字段或分类不一致。",
             "sw2021_benchmark_incomplete": "宽基指数数据仍有缺行。",
@@ -2892,7 +2906,7 @@ def retry_research_preparation(
     requirement = record.get("requirement_json")
     if not isinstance(requirement, dict):
         raise HTTPException(status_code=503, detail="market data requirement is unavailable")
-    if requirement.get("kind") != INDUSTRY_REPAIR_KIND:
+    if requirement.get("kind") not in INDUSTRY_REPAIR_KINDS:
         try:
             assessment = market_readiness_store.assess(requirement)
         except ValueError as error:

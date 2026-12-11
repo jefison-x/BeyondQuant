@@ -22,7 +22,11 @@ export type MarketIndexDailyRequest = {
 export type MarketIndustryComparisonRequest = {
   start_date: string;
   end_date: string;
-  fields: Array<"close" | "amount_ten_thousand_cny" | "pe" | "pb">;
+  fields?: Array<"close" | "amount_ten_thousand_cny" | "pe" | "pb">;
+  mode?: "breadth";
+  industry_code?: string;
+  offset?: number;
+  limit?: number;
   data_version?: string;
 };
 

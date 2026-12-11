@@ -156,3 +156,89 @@ def test_admin_preparation_reuses_repair_queue_and_verified_comparison_data(byq_
     pinned = industry.read_comparison(_DAY, _DAY, ["close", "pb"], data_version=comparison["data_version"])
     assert pinned["state"] == "partial" and pinned["missing_industry_dates"] == [_DAY]
     assert pinned["data_version"] is None and pinned["industry_rows"] == pinned["benchmark_rows"] == []
+
+
+def test_breadth_uses_base_members_and_explicit_endpoint_evidence() -> None:
+    from app.industry_breadth import calculate_breadth
+
+    def member(symbol, start="20261120", end=None):
+        return {"ts_code": symbol, "in_date": start, "out_date": end, "l2_code": "x", "l3_code": "y"}
+
+    members = {
+        "801010.SI": [
+            member("600001.SH", start="20261126"),
+            member("600002.SH", end="20261203"),
+            member("600003.SH", end="20261126"),
+            member("600003.SH", start="20261203"),
+            member("600004.SH"),
+            member("600005.SH"),
+            member("600006.SH"),
+            member("600007.SH"),
+            member("T00018.SH"),
+        ],
+        "801020.SI": [member("600007.SH"), member("600008.SH"),
+                      {**member("600008.SH"), "l3_code": "other"}],
+    }
+    securities = {f"60000{n}.SH": ("20261101", None) for n in range(1, 8)}
+    securities["600006.SH"] = ("20261101", "20261203")
+    initial = ({"600001.SH": 100, "600002.SH": 10, "600004.SH": 10, "600005.SH": 10},
+               {"600001.SH": 1, "600002.SH": 1, "600004.SH": 1, "600005.SH": 1}, set())
+    final = ({"600001.SH": 52, "600002.SH": 10, "600005.SH": 12},
+             {"600001.SH": 2, "600002.SH": 1}, {"600004.SH"})
+    result = calculate_breadth(members, securities, initial, final, "20261126", "20261203")
+    group = result["801010.SI"]
+    assert (group["base_members"], group["participants"], group["excluded"]) == (7, 2, 5)
+    assert (group["up"], group["down"], group["flat"]) == (1, 0, 1)
+    assert group["up_ratio"] == 0.5 and group["median_return"] == 0.02
+    assert (group["added_by_end"], group["removed_by_end"]) == (1, 1)
+    assert group["exclusion_reasons"] == {
+        "suspended_without_close": 1, "missing_adjustment_factor": 1,
+        "outside_listed_lifecycle": 1, "ambiguous_membership": 1, "identity_unverified": 1,
+    }
+    assert result["801020.SI"]["up_ratio"] is None
+    assert result["801020.SI"]["exclusion_reasons"] == {"ambiguous_membership": 2}
+
+
+def test_breadth_pages_keep_the_requested_historical_version(byq_test_engine, monkeypatch) -> None:
+    from app.db import execute
+    from app.industry_breadth import METHODOLOGY
+    from app.market_readiness import _hash
+
+    store = IndustryMarketDataStore()
+    calendar = {"20261126": "a" * 64, "20261127": "b" * 64}
+    monkeypatch.setattr(store, "open_sessions", lambda *_args, **_kwargs: calendar)
+    code = "801010.SI"
+
+    def persist(marker, imported):
+        snapshot = {
+            "methodology": METHODOLOGY, "calendar": calendar, "session_dates": sorted(calendar),
+            "industries": [{"index_code": code, "industry_name": "行业"}],
+            "membership": {code: [{"is_new": "Y"}]},
+            "statistics": {code: {"members": [{"symbol": marker}, {"symbol": "600002.SH"}],
+                                  "base_members": 2}},
+        }
+        with byq_test_engine.begin() as connection:
+            execute(connection, """INSERT INTO market_sw2021_breadth_snapshots
+                (data_version,start_date,end_date,snapshot_json,imported_at)
+                VALUES (:version,'20261126','20261127',:snapshot,:imported)""",
+                    {"version": _hash(snapshot), "snapshot": snapshot, "imported": imported})
+
+    scope = ("20261126", "20261127")
+    assert store.read_breadth(*scope)["state"] == "not_prepared"
+    persist("600001.SH", "2026-12-01T00:00:00+00:00")
+    first = store.read_breadth(*scope, industry_code=code, limit=1)
+    assert first["members"] == [{"symbol": "600001.SH"}] and first["has_more"]
+    assert first["membership_coverage"] == "partial"
+    assert first["historical_partitions_without_rows"] == [code]
+    persist("600003.SH", "2026-12-02T00:00:00+00:00")
+    latest = store.read_breadth(*scope, industry_code=code, limit=1)
+    assert latest["data_version"] != first["data_version"]
+    assert latest["members"] == [{"symbol": "600003.SH"}]
+    assert store.read_breadth(*scope, industry_code=code, limit=1, data_version=first["data_version"]) == first
+    next_page = store.read_breadth(*scope, industry_code=code, offset=1, limit=1, data_version=first["data_version"])
+    assert next_page["members"] == [{"symbol": "600002.SH"}] and not next_page["has_more"]
+    with pytest.raises(ValueError, match="member page"):
+        store.read_breadth(*scope, industry_code=code, offset=1)
+    assert store.read_breadth(*scope, data_version=first["data_version"])["state"] == "version_changed"
+    calendar["20261127"] = "c" * 64
+    assert store.read_breadth(*scope, industry_code=code, data_version=first["data_version"])["state"] == "not_prepared"

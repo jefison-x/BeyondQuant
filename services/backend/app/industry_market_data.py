@@ -30,6 +30,15 @@ class IndustryMarketDataStore(PgStoreMixin):
         )""",
         """CREATE INDEX IF NOT EXISTS market_sw2021_level1_sessions_date
             ON market_sw2021_level1_sessions(trade_date, imported_at DESC, data_version)""",
+        """CREATE TABLE IF NOT EXISTS market_sw2021_breadth_snapshots (
+            data_version TEXT PRIMARY KEY CHECK (data_version ~ '^[0-9a-f]{64}$'),
+            start_date TEXT NOT NULL CHECK (start_date ~ '^[0-9]{8}$'),
+            end_date TEXT NOT NULL CHECK (end_date ~ '^[0-9]{8}$'),
+            snapshot_json JSONB NOT NULL,
+            imported_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )""",
+        """CREATE INDEX IF NOT EXISTS market_sw2021_breadth_scope
+            ON market_sw2021_breadth_snapshots(start_date, end_date, imported_at DESC, data_version)""",
     ]
 
     def open_sessions(self, start: str, end: str, *, connection=None) -> dict[str, str] | None:
@@ -219,6 +228,98 @@ class IndustryMarketDataStore(PgStoreMixin):
             "missing_industry_dates": missing_dates, "missing_industry_fields": missing,
             "missing_benchmarks": missing_benchmarks,
         }
+
+    def prepare_breadth(self, start, end, calendar, provider):
+        from .industry_breadth import prepare_breadth_snapshot
+
+        catalogue = provider.fetch_sw2021_level1()
+        baseline = self.latest_session(min(calendar))
+        if baseline is None or [asdict(row) for row in catalogue.industries] != baseline["industries"]:
+            return "sw2021_coverage_incomplete"
+        snapshot = prepare_breadth_snapshot(provider, catalogue, calendar)
+        with self._transaction() as connection:
+            if self.open_sessions(start, end, connection=connection) != calendar:
+                return "sw2021_calendar_incomplete"
+            execute(connection, """INSERT INTO market_sw2021_breadth_snapshots
+                (data_version,start_date,end_date,snapshot_json) VALUES (:version,:start,:end,:snapshot)
+                ON CONFLICT(data_version) DO NOTHING""",
+                {"version": _hash(snapshot), "start": start, "end": end, "snapshot": snapshot})
+        return None
+
+    def read_breadth(self, start, end, *, industry_code=None, offset=None, limit=None, data_version=None):
+        from .industry_breadth import METHODOLOGY
+
+        if industry_code is not None and (not isinstance(industry_code, str) or not _CODE.fullmatch(industry_code)):
+            raise ValueError("industry_code must be a canonical SW2021 industry code")
+        if industry_code is None and (offset is not None or limit is not None):
+            raise ValueError("member paging requires one SW2021 industry")
+        offset = 0 if offset is None else offset
+        limit = 50 if limit is None else limit
+        if (type(offset) is not int or not 0 <= offset <= 10000
+                or type(limit) is not int or not 1 <= limit <= 200
+                or (offset and data_version is None)):
+            raise ValueError("invalid SW2021 member page")
+        if data_version is not None and (not isinstance(data_version, str) or not _VERSION.fullmatch(data_version)):
+            raise ValueError("invalid SW2021 breadth version")
+        def version_for(snapshot_version):
+            return _hash({"kind": "sw2021-breadth", "input_version": snapshot_version,
+                          "industry_code": industry_code})
+
+        with self._transaction() as connection:
+            execute(connection, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            calendar = self.open_sessions(start, end, connection=connection)
+            if not calendar:
+                return {"state": "not_prepared", "data_version": None}
+            available = execute(connection, """SELECT data_version FROM market_sw2021_breadth_snapshots
+                WHERE start_date=:start AND end_date=:end AND snapshot_json->'calendar'=:calendar
+                ORDER BY imported_at DESC,data_version DESC""",
+                {"start": start, "end": end, "calendar": calendar})
+            if not available:
+                return {"state": "not_prepared", "data_version": None}
+            latest = available[0]["data_version"]
+            selected = latest
+            if data_version is not None:
+                selected = next((item["data_version"] for item in available
+                                 if version_for(item["data_version"]) == data_version), None)
+                if selected is None:
+                    return {"state": "version_changed", "data_version": version_for(latest)}
+            row = fetch_one(connection, """SELECT snapshot_json FROM market_sw2021_breadth_snapshots
+                WHERE data_version=:version""", {"version": selected})
+        snapshot = row["snapshot_json"]
+        if (_hash(snapshot) != selected or snapshot["methodology"] != METHODOLOGY
+                or snapshot["session_dates"] != sorted(calendar)):
+            raise ValueError("SW2021 breadth snapshot cannot be verified")
+        statistics = snapshot["statistics"]
+        if industry_code is not None and industry_code not in statistics:
+            raise ValueError("industry_code is not in the verified SW2021 catalogue")
+        version = version_for(selected)
+        groups = []
+        historical_gaps = []
+        for entry in snapshot["industries"]:
+            code = entry["index_code"]
+            if industry_code is not None and code != industry_code:
+                continue
+            historical_rows = sum(row["is_new"] == "N" for row in snapshot["membership"][code])
+            if not historical_rows:
+                historical_gaps.append(code)
+            groups.append({**entry, "historical_membership_rows": historical_rows,
+                           **{key: value for key, value in statistics[code].items() if key != "members"}})
+        response = {
+            "state": "ready", "data_version": version, "methodology": METHODOLOGY,
+            "session_dates": snapshot["session_dates"], "base_date": snapshot["session_dates"][0],
+            "end_date": snapshot["session_dates"][-1], "industries": groups,
+            "returns_unit": "ratio", "up_ratio_denominator": "participants",
+            "membership_coverage": "partial" if historical_gaps else "observed_partitions",
+            "historical_partitions_without_rows": historical_gaps,
+            "source": {"membership": "Tushare index_member_all / SW2021",
+                       "prices": "Tushare daily / adj_factor", "suspensions": "Tushare suspend_d",
+                       "lifecycle": "Tushare stock_basic"},
+        }
+        if industry_code is not None:
+            details = statistics[industry_code]["members"]
+            response.update({"members":details[offset:offset + limit], "total":len(details),
+                             "offset":offset, "has_more":offset + limit < len(details)})
+        return response
 
     @staticmethod
     def _project(snapshot: dict, data_version: str) -> dict[str, object]:

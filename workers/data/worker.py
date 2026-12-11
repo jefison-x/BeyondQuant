@@ -12,7 +12,7 @@ from app.credentials import CredentialStore
 from app.data_demand import DataDemandStore
 from app.data_sync import DataSyncLeaseLost, DataSyncStore
 from app.industry_market_data import IndustryMarketDataStore
-from app.industry_preparation import INDUSTRY_REPAIR_KIND, prepare_industry_comparison
+from app.industry_preparation import INDUSTRY_REPAIR_KINDS, prepare_industry_comparison
 from app.market_automation import (
     CONVERSATION_REPAIR_ACTOR,
     CONVERSATION_REPAIR_MAX_BULK_DATES,
@@ -115,7 +115,7 @@ def main() -> int:
             if repair is not None:
                 try:
                     requirement = dict(repair["requirement_json"])
-                    if requirement.get("kind") == INDUSTRY_REPAIR_KIND:
+                    if requirement.get("kind") in INDUSTRY_REPAIR_KINDS:
                         if not str(repair["requested_by"]).startswith("research-preparation:"):
                             raise ValueError("SW2021 preparation requires a Data Center administrator")
                         error = prepare_industry_comparison(

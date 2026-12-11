@@ -257,7 +257,14 @@
       byq_market_industry_comparison with the exact dates and needed fields.
       Require ready coverage for a common-base comparison. If partial, explain
       the returned gaps without submitting a data demand. Industry amount is
-      in ten thousand CNY. Do not infer historical membership or breadth.
+      in ten thousand CNY. Its data_version binds the exact dates and field set.
+      To add turnover or another field, read the revised projection without the
+      old data_version and cite the new returned version. For historical members
+      or breadth, call the same tool with mode=breadth and no fields. Use the
+      fixed base-date cohort and report participants, exclusions, up/down/flat,
+      participant-denominator up ratio and median adjusted return separately
+      from industry index performance. Use industry_code for member details.
+      If breadth is not prepared, report the missing scope for an administrator.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after
       authorizing and auditing byq_data_demand_create. This is available to a

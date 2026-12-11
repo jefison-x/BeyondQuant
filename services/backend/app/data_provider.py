@@ -1518,6 +1518,66 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned an incomplete SW2021 level-one catalogue")
         return SwIndustryCatalogue(tuple(industries[key] for key in sorted(industries)), provenance)
 
+    def fetch_sw2021_level1_members(self, index_code: str):
+        """Fetch exact current and historical partitions with a verified page end."""
+        if not _SW_INDEX_CODE.fullmatch(index_code):
+            raise ValueError("a SW2021 level-one index code is required")
+        contract = ("l1_code", "l2_code", "l3_code", "ts_code", "in_date", "out_date", "is_new")
+        members, evidence = [], []
+        for status in ("Y", "N"):
+            params = {"l1_code": index_code, "is_new": status, "limit": "2000", "offset": "0"}
+            fields, rows, proof = self._fetch_bounded_dataset("index_member_all", params, contract, 2000)
+            evidence.append(proof)
+            partition = {}
+            # Non-saturated one-shot partitions have the documented endpoint's full result.
+            # A full first page needs a second page; fail on ignored offsets or a hard cap.
+            for page in range(5):
+                for raw in rows:
+                    row = _sw_row(fields, raw, contract)
+                    start = _provider_date(row["in_date"], "in_date")
+                    end = _optional_provider_date(row["out_date"], "out_date")
+                    symbol = row["ts_code"]
+                    if (row["l1_code"] != index_code or row["is_new"] != status
+                            or not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{1,12}\.[A-Z]{2}", symbol)
+                            or not all(isinstance(row[key], str) and _SW_INDEX_CODE.fullmatch(row[key])
+                                       for key in ("l2_code", "l3_code"))
+                            or (end is None) != (status == "Y") or (end is not None and end <= start)):
+                        raise ProviderProtocolError("provider returned an invalid SW2021 membership interval")
+                    key = (symbol, row["l2_code"], row["l3_code"], start, end)
+                    if key in partition:
+                        raise ProviderProtocolError("provider returned duplicate or overlapping SW2021 membership pages")
+                    partition[key] = {**row, "in_date": start, "out_date": end}
+                if len(rows) < 2000:
+                    break
+                if page == 4:
+                    raise ProviderProtocolError("SW2021 membership pagination exceeds the verified bound")
+                fields, rows, proof = self._fetch_bounded_dataset(
+                    "index_member_all", {**params, "offset": str((page + 1) * 2000)}, contract, 2000,
+                )
+                evidence.append(proof)
+            if status == "Y" and not partition:
+                raise ProviderProtocolError("provider returned an empty current SW2021 membership partition")
+            members.extend(partition.values())
+        return members, evidence
+
+    def fetch_sw2021_breadth_closes(self, trade_date: str):
+        date = _validate_date(trade_date, "trade_date")
+        assert date is not None
+        contract = ("ts_code", "trade_date", "close")
+        fields, rows, proof = self._fetch_exact_session_dataset("daily", date, contract, maximum=MAX_DAILY_ROWS)
+        if not rows or len(rows) == MAX_DAILY_ROWS:
+            raise ProviderProtocolError("provider returned an empty or possibly truncated breadth session")
+        closes = {}
+        for raw in rows:
+            row = _sw_row(fields, raw, contract)
+            symbol, close = row["ts_code"], _number(row["close"])
+            if (not isinstance(symbol, str) or not _SYMBOL_PATTERN.fullmatch(symbol)
+                    or row["trade_date"] != date or close is None or not math.isfinite(close) or close <= 0
+                    or symbol in closes):
+                raise ProviderProtocolError("provider returned an invalid or duplicate breadth close")
+            closes[symbol] = close
+        return closes, proof
+
     def fetch_sw2021_level1_daily(
         self, trade_date: str, catalogue: SwIndustryCatalogue,
     ) -> SwIndustryDailyResult:

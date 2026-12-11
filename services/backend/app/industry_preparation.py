@@ -1,4 +1,4 @@
-"""Bounded administrator preparation for ADR-0123 index comparisons."""
+"""Bounded administrator preparation for SW2021 comparisons and breadth."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from .market_readiness import _hash, _research_date
 
 
 INDUSTRY_REPAIR_KIND = "sw2021_comparison"
+BREADTH_REPAIR_KIND = "sw2021_breadth"
+INDUSTRY_REPAIR_KINDS = (INDUSTRY_REPAIR_KIND, BREADTH_REPAIR_KIND)
 COMPARISON_INDEXES = ("000300.SH", "000905.SH", "000852.SH")
 MAX_COMPARISON_SESSIONS = 20
 # Bound calendar verification and provider calls even on malformed or sparse calendars.
@@ -18,15 +20,16 @@ _MAX_CALENDAR_DAYS = 60
 
 
 def industry_preparation_requirement(payload: dict) -> dict:
-    if set(payload) != {"scope_kind", "start_date", "end_date"} or payload["scope_kind"] != INDUSTRY_REPAIR_KIND:
+    if set(payload) != {"scope_kind", "start_date", "end_date"} or payload["scope_kind"] not in INDUSTRY_REPAIR_KINDS:
         raise ValueError("SW2021 preparation requires only scope_kind, start_date and end_date")
     start, end = (_research_date(payload[key], key) for key in ("start_date", "end_date"))
     span = (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days + 1
     if not 1 <= span <= _MAX_CALENDAR_DAYS:
         raise ValueError("SW2021 preparation requires an ordered interval of at most 60 calendar days")
+    kind = payload["scope_kind"]
     requirement = {
-        "kind": INDUSTRY_REPAIR_KIND,
-        "schema_version": "sw2021-comparison-preparation.v1",
+        "kind": kind,
+        "schema_version": kind.replace("_", "-") + "-preparation.v1",
         "start_date": start,
         "end_date": end,
     }
@@ -58,6 +61,8 @@ def prepare_industry_comparison(
         return "sw2021_calendar_incomplete"
     if not sessions:
         return "sw2021_no_sessions"
+    if requirement["kind"] == BREADTH_REPAIR_KIND and len(sessions) < 2:
+        return "sw2021_breadth_requires_two_sessions"
     if len(sessions) > MAX_COMPARISON_SESSIONS:
         return "sw2021_too_many_sessions"
 
@@ -78,6 +83,11 @@ def prepare_industry_comparison(
         for snapshot in snapshots.values()
     ):
         return "sw2021_coverage_incomplete"
+
+    if requirement["kind"] == BREADTH_REPAIR_KIND:
+        if industry.read_breadth(start, end)["state"] == "ready":
+            return None
+        return industry.prepare_breadth(start, end, sessions, provider or provider_factory())
 
     for symbol in COMPARISON_INDEXES:
         if readiness.index_daily_missing_ranges(symbol, start, end):

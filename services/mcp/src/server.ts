@@ -1659,14 +1659,27 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_industry_comparison",
     {
-      description: "Read verified SW2021 level-one industry fields and CSI 300, CSI 500, CSI 1000 closes on the same trading sessions. Use the first returned session as a common base only when coverage permits. Up to 20 verified open sessions; closed dates are skipped. Amount is in ten thousand CNY. This does not request preparation or expose member breadth or backtest input.",
+      description: [
+        "Read verified SW2021 level-one industry fields and CSI 300/500/1000 closes on common dates, up to 20 verified open sessions.",
+        "In the comparison request, amount is in ten thousand CNY. Adding a field needs a fresh unpinned projection and its returned data_version.",
+        "For prepared historical membership and breadth, send mode=breadth without fields for the same dates.",
+        "Breadth reports base membership, gainers/losers/flat, median adjusted return and excluded counts; ratios use participants as denominator.",
+        "Use an optional single industry_code for a page of base member returns or exclusions. Keep that industry, window and returned version when paging.",
+        "Keep industry index performance separate from member statistics. An unavailable window requires administrator preparation.",
+      ].join(" "),
       inputSchema: z.object({
         start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         fields: z.array(z.enum(["close", "amount_ten_thousand_cny", "pe", "pb"])).min(1).max(4)
-          .refine(fields => new Set(fields).size === fields.length),
+          .refine(fields => new Set(fields).size === fields.length).optional(),
+        mode: z.literal("breadth").optional(),
+        industry_code: z.string().regex(/^\d{6}\.SI$/).optional(),
+        offset: z.number().int().min(0).max(10000).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
         data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-      }).strict(),
+      }).strict().refine(args => args.mode === "breadth"
+        ? args.fields === undefined && (Boolean(args.industry_code) || args.offset === undefined && args.limit === undefined)
+        : args.fields !== undefined && args.industry_code === undefined && args.offset === undefined && args.limit === undefined),
     },
     (args, extra) => byqMarketIndustryComparison(args, extra),
   );

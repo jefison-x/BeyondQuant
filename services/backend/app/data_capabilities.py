@@ -70,6 +70,11 @@ _DATASETS = (
         "read_tool": "byq_market_industry_comparison", "backtest_use": "not_eligible",
         "max_verified_sessions": MAX_COMPARISON_SESSIONS,
         "benchmark_fields": ["close"],
+        "breadth": {
+            "mode": "breadth", "min_verified_sessions": 2, "member_detail_max_page": 200,
+            "preparation_scope": "sw2021_breadth", "preparation_role": "admin",
+            "measure": "fixed base-date membership, adjusted closing returns",
+        },
     },
 )
 

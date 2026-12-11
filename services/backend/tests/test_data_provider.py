@@ -770,3 +770,31 @@ def test_financial_revisions_reject_ambiguous_or_unmarked_versions(flags):
         provider(FakeTransport([TransportResponse(
             200, envelope(rows, fields=list(FINANCIAL_INDICATOR_FIELDS)),
         )])).fetch_financial_indicators("000001.SZ", "20260101", "20261113")
+
+
+def test_sw2021_members_include_both_partitions_and_reject_repeated_pages() -> None:
+    code = "801010.SI"
+    fields = ["l1_code", "l2_code", "l3_code", "ts_code", "in_date", "out_date", "is_new"]
+
+    def row(symbol, end=None):
+        return [code, "802010.SI", "851010.SI", symbol, "20261126", end, "N" if end else "Y"]
+
+    responses = FakeTransport([
+        TransportResponse(200, envelope([row("600001.SH")], fields=fields)),
+        TransportResponse(200, envelope([row("600002.SH", "20261203")], fields=fields)),
+    ])
+    members, proofs = provider(responses).fetch_sw2021_level1_members(code)
+    assert [row["out_date"] for row in members] == [None, "20261203"]
+    assert [proof.row_count for proof in proofs] == [1, 1]
+    assert [call[1]["params"] for call in responses.calls] == [
+        {"l1_code": code, "is_new": status, "limit": "2000", "offset": "0"} for status in ("Y", "N")
+    ]
+
+    full = [row(f"{600000 + n:06d}.SH") for n in range(2000)]
+    repeated = FakeTransport([
+        TransportResponse(200, envelope(full, fields=fields)),
+        TransportResponse(200, envelope(full[:1], fields=fields)),
+    ])
+    with pytest.raises(ProviderProtocolError, match="overlapping"):
+        provider(repeated, request_interval_seconds=0).fetch_sw2021_level1_members(code)
+    assert repeated.calls[1][1]["params"]["offset"] == "2000"

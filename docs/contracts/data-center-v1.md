@@ -109,10 +109,24 @@ exact active conversation ingress. They do not call Tushare.
 
 The response aligns selected industry fields and CSI 300/500/1000 closes
 to the same SSE sessions, with the first session as the common base. Only
-complete coverage yields a version. A pinned read returns missing evidence
-without substitute rows if coverage is lost, or `version_changed` if a
-different complete version is available. Membership history, breadth,
-automatic continuation and backtest inputs are outside this query.
+complete coverage yields a version. The version includes the exact dates and
+field set in canonical order. Changing the projection, including adding turnover
+(`amount_ten_thousand_cny`), requires a fresh unpinned read and the version
+returned for that projection. A pinned read returns missing evidence without
+substitute rows if coverage is lost, or `version_changed` if a different
+complete version is available.
+
+Under ADR-0124 an administrator may use the same preparation route with
+`scope_kind=sw2021_breadth`. The ordinary foreground tool accepts
+`mode=breadth` in place of `fields`. The prepared range requires two to
+20 verified trading sessions. Aggregate results use a fixed base-date
+membership and adjusted endpoint returns, with explicit participant
+and exclusion counts. An empty historical partition is reported as partial
+membership coverage. Statistics for that industry describe evidenced members. A single `industry_code` returns a versioned page
+of base members. Returns and the up ratio are fractions. Industry benchmark
+price returns remain part of the comparison projection. The breadth
+projection is read-only and does not grant self-service preparation,
+automatic continuation or backtest inputs.
 
 ## Task readiness
 

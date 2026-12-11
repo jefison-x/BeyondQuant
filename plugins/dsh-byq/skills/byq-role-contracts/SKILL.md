@@ -359,7 +359,15 @@ For history of CSI 300 (000300.SH) and CSI 500 (000905.SH), authorize and read
 SW2021 and broad-index comparison, the foreground coordinator can authorize and
 read `byq_market_industry_comparison` with the exact dates and fields. Use a common
 base only with ready coverage. Report explicit gaps and preserve the industry
-amount unit of ten thousand CNY. This capability has no Agent preparation path.
+amount unit of ten thousand CNY. The data version binds the exact dates and
+field set. To add turnover or another field, request the revised projection
+without the old version and cite the new returned version. Request
+`mode: breadth` without `fields` when the question asks for historical members
+or their breadth. Keep the fixed base-date cohort and adjusted member returns
+separate from industry index performance. Report up, down, flat, participants,
+exclusions and median return. The up ratio uses the participant denominator.
+Use a single `industry_code` and the returned version for member pages. An
+unprepared window needs an administrator and has no Agent preparation path.
 Catalogue date
 bounds do not prove complete coverage or provider permission. Then read
 `byq_market_index_daily` using the exact inclusive dates. If coverage is
