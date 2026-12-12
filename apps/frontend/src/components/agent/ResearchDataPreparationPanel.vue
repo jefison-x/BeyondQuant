@@ -80,19 +80,20 @@ const preparationMatchesCurrentScope = computed(() => Boolean(preparation.value 
   && sameScope(preparation.value.scope, checkedScope.value)));
 const autoContinuationStatus = computed(() => preparation.value?.auto_continuation?.status ?? null);
 const isIndexHistory = computed(() => preparation.value?.scope.asset_type === "index");
+const isFundNav = computed(() => preparation.value?.scope.asset_type === "fund");
 const isIndexValuation = computed(() => isIndexHistory.value
   && Boolean(preparation.value?.scope.data_requirements.index_valuation?.length));
 const completionId = computed(() => autoContinuationStatus.value === "succeeded"
   ? preparation.value?.request_id ?? "succeeded" : "");
 const showCompletionNotice = computed(() => Boolean(completionId.value && completionId.value !== dismissedCompletionId.value));
-const showAutomaticStatus = computed(() => Boolean((autoContinuationStatus.value || isIndexHistory.value) && !completionId.value));
+const showAutomaticStatus = computed(() => Boolean((autoContinuationStatus.value || isIndexHistory.value || isFundNav.value) && !completionId.value));
 const automaticContinuationCanStop = computed(() => ["waiting", "dispatching"].includes(autoContinuationStatus.value ?? "")
   && Boolean(preparation.value?.request_id) && !stoppingContinuation.value);
 const automaticContinuationNeedsObservation = computed(() => ["waiting", "dispatching", "bound"].includes(autoContinuationStatus.value ?? ""));
 const preparationNeedsObservation = computed(() => ["queued", "running"].includes(preparation.value?.status ?? ""));
 const shouldObservePreparation = computed(() => preparationNeedsObservation.value || automaticContinuationNeedsObservation.value);
 const manualFallbackAvailable = computed(() => !isIndexHistory.value && ["failed", "cancelled"].includes(autoContinuationStatus.value ?? ""));
-const manualToolsAvailable = computed(() => (props.enabled || manualFallbackAvailable.value)
+const manualToolsAvailable = computed(() => !isFundNav.value && (props.enabled || manualFallbackAvailable.value)
   && !automaticContinuationNeedsObservation.value && autoContinuationStatus.value !== "succeeded");
 const manualToolsVisible = computed(() => manualToolsAvailable.value && (expanded.value || Boolean(preparation.value)));
 
@@ -119,6 +120,7 @@ const automaticStatusLabel = computed(() => {
     : "数据准备已结束，正在等待自动复查并继续原研究。";
   if (status === "dispatching") return "数据已核验，正在原会话自动继续研究。";
   if (status === "bound") return "小巴已在原会话继续研究；如需停止当前回复，请使用会话下方的“停止本轮”。";
+  if (isFundNav.value) return preparation.value?.error ?? (status === "failed" ? "单位净值续研未完成。" : "");
   if (isIndexHistory.value) {
     if (status === "failed") return preparation.value?.error ?? (isIndexValuation.value
       ? "本次续研未能读取已核验的指数估值数据。" : "本次续研未能读取已核验的指数数据。");
@@ -291,7 +293,7 @@ function sameScope(left: ResearchPreparationScope, right: ResearchPreparationSco
 function parseReceipt(value: unknown): ConversationResearchPreparationReceipt | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
-  const scope = normalizeResearchPreparationScope(candidate.scope, { allowIndexHistory: true });
+  const scope = normalizeResearchPreparationScope(candidate.scope, { allowIndexHistory: true, allowFundNav: true });
   if (!scope || typeof candidate.status !== "string"
       || !(candidate.request_id === null || (typeof candidate.request_id === "string" && Boolean(candidate.request_id)))
       || !(candidate.retry_token === undefined || candidate.retry_token === null || typeof candidate.retry_token === "string")

@@ -234,7 +234,8 @@ const backend = createServer(async (req, res) => {
         settlement_sha256: sha256(settlementFields) });
     } else {
       send(200, { ...commonReceipt, settlement_sha256: "9".repeat(64),
-        ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}) });
+        ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}),
+        ...(body?.fund_data_version ? { fund_data_version: body.fund_data_version } : {}) });
     }
     return;
   }
@@ -426,7 +427,7 @@ const backend = createServer(async (req, res) => {
     assert.ok(observed);
     assert.equal(observed.receipt.tool_name, "byq_market_fund_research");
     assert.deepEqual(body, observed.arguments);
-    send(200, { state: "ready", data_version: "d".repeat(64) });
+    send(200, { state: "ready", data_version: "d".repeat(64), rows: [{ nav_date: "20261203", unit_nav: 1.58 }] });
     return;
   }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
@@ -743,6 +744,13 @@ try {
     "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
+  const pinnedFundRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    scope_kind: "fund_nav_research", start_date: "2026-11-02", end_date: "2026-12-03",
+    as_of_date: "2026-12-03", nav_basis: "unit_nav", data_version: "d".repeat(64),
+  } });
+  assert.equal(pinnedFundRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
 
   const fundEventScopes = [
     { scope_kind: "fund_holdings_research", start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-22" },

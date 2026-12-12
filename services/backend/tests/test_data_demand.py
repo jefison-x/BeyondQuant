@@ -826,6 +826,38 @@ def test_generic_capability_demand_rejects_unregistered_or_extra_scope(monkeypat
     assert client.post("/v1/agent/data-demands", json={**base, "data_requirements": {"benchmark": "000300.SH"}}).status_code == 422
 
 
+def test_fund_nav_admission_queues_only_the_exact_missing_scope(monkeypatch):
+    context = {"owner_principal": "alice", "workspace_id": "workspace-demand"}
+    payload = {"symbols": ["015915.OF"], "start_date": "2026-11-05", "end_date": "2026-11-13"}
+    record = {}
+
+    def submit(**kwargs):
+        record.update(kwargs)
+        return {"demand_id": "data-nav"}, True
+
+    monkeypatch.setattr(main.data_demand_store, "submit_conversation_preparation", submit)
+    monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": "not_prepared"})
+    result, created = main._submit_conversation_fund_nav_preparation(
+        payload, context, idempotency_key="fund-nav-test", on_submit=None,
+    )
+    assert result == {"demand_id": "data-nav"} and created
+    assert record["scope"] == {
+        "asset_type": "fund", "symbols": ["015915.OF"], "use_case": "research",
+        "start_date": "20261105", "end_date": "20261113", "as_of_date": "20261113", "nav_basis": "unit_nav",
+    }
+    assert record["requirement"]["kind"] == "fund_nav_research"
+    record.clear()
+    monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": "not_published"})
+    result, created = main._submit_conversation_fund_nav_preparation(
+        payload, context, idempotency_key="fund-nav-test", on_submit=None,
+    )
+    assert result["status"] == "not_published" and not created and not record
+    with pytest.raises(ValueError, match="015915.OF"):
+        main._submit_conversation_fund_nav_preparation(
+            {**payload, "symbols": ["512480.SH"]}, context, idempotency_key="fund-nav-test", on_submit=None,
+        )
+
+
 def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
     context = {
         "owner_principal": "alice", "actor_principal": "byq-product-agent-session-demand",

@@ -83,6 +83,7 @@ export type AcpToolIngressSettlementReceipt = {
   settlement_sha256: string;
   refusal_receipt_sha256?: string;
   index_data_version?: string;
+  fund_data_version?: string;
 };
 
 export type AcpAuthorizationDenialReceipt = {
@@ -605,11 +606,13 @@ export async function settleAcpToolIngress(
   outcome: AcpToolIngressOutcome,
   fetcher: Fetcher = fetch,
   refusalReceipt?: AcpToolIngressDenialReceipt,
-  indexDataVersion?: string,
+  dataVersion?: string,
 ): Promise<AcpToolIngressSettlementReceipt | undefined> {
   if ((outcome === "denied") !== Boolean(refusalReceipt)) return undefined;
-  if (indexDataVersion !== undefined && (outcome !== "settled" || ingress.tool_name !== "byq_market_index_daily"
-      || !SHA256.test(indexDataVersion))) return undefined;
+  const versionField = ingress.tool_name === "byq_market_index_daily" ? "index_data_version"
+    : ingress.tool_name === "byq_market_fund_research" ? "fund_data_version" : undefined;
+  if (dataVersion !== undefined && (outcome !== "settled" || !versionField
+      || !SHA256.test(dataVersion))) return undefined;
   if (refusalReceipt) {
     if (claims.aud !== "byq-product-mcp") return undefined;
     const matches = refusalReceipt.schema_version === "byq-acp-authorization-denial-receipt.v1"
@@ -635,7 +638,7 @@ export async function settleAcpToolIngress(
     event_sha256: ingress.event_sha256,
     outcome,
     ...(refusalReceipt ? { refusal_receipt: refusalReceipt } : {}),
-    ...(indexDataVersion ? { index_data_version: indexDataVersion } : {}),
+    ...(versionField && dataVersion ? { [versionField]: dataVersion } : {}),
   };
   try {
     const response = await fetcher(`${backendUrl}${ingressPath(claims, "settle")}`, {
@@ -645,7 +648,7 @@ export async function settleAcpToolIngress(
     const expectedReceiptFields = ["schema_version", "mcp_request_id", "root_run_id",
       "runtime_boot_id", "native_agent_session_id", "tool_name", "sequence", "event_sha256",
       "outcome", "settlement_sha256", ...(refusalReceipt ? ["refusal_receipt_sha256"] : []),
-      ...(indexDataVersion ? ["index_data_version"] : [])];
+      ...(versionField && dataVersion ? [versionField] : [])];
     if (!payload || !hasExactKeys(payload, expectedReceiptFields)) return undefined;
     const receipt = payload as unknown as AcpToolIngressSettlementReceipt;
     const valid = receipt.schema_version === "byq-acp-tool-ingress-settle-receipt.v1"
@@ -657,7 +660,7 @@ export async function settleAcpToolIngress(
       && receipt.sequence === ingress.sequence
       && receipt.event_sha256 === ingress.event_sha256
       && receipt.outcome === outcome
-      && receipt.index_data_version === indexDataVersion
+      && (versionField === undefined || receipt[versionField] === dataVersion)
       && (refusalReceipt
         ? receipt.refusal_receipt_sha256 === refusalReceipt.receipt_sha256
           && receipt.settlement_sha256 === canonicalAcpSha256({

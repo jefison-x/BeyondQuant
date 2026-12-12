@@ -660,7 +660,7 @@ function acpBridgeUnavailable(status: string): AgentResult {
   };
 }
 
-function indexDataVersionReceived(value: unknown, requested: unknown): string | undefined {
+function marketDataVersionReceived(value: unknown, requested: unknown): string | undefined {
   const reply = value as Partial<AgentResult> | null;
   if (reply?.isError !== false || !Array.isArray(reply.content)) return undefined;
   try {
@@ -1226,10 +1226,13 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               }
               const outcome: AcpToolIngressOutcome = refusalReceipt
                 ? "denied" : classifyAcpToolCompletion(name, handlerResult);
-              const indexDataVersion = name === "byq_market_index_daily" && outcome === "settled"
-                ? indexDataVersionReceived(handlerResult, ingressArgs.data_version) : undefined;
+              const pinnedMarketRead = name === "byq_market_index_daily"
+                || (name === "byq_market_fund_research" && ingressArgs.scope_kind === "fund_nav_research"
+                    && ingressArgs.nav_basis === "unit_nav" && typeof ingressArgs.data_version === "string");
+              const marketDataVersion = pinnedMarketRead && outcome === "settled"
+                ? marketDataVersionReceived(handlerResult, ingressArgs.data_version) : undefined;
               const settlement = await settleAcpToolIngress(
-                BACKEND_URL, ingressProof, auth.claims, ingress, outcome, fetch, refusalReceipt, indexDataVersion);
+                BACKEND_URL, ingressProof, auth.claims, ingress, outcome, fetch, refusalReceipt, marketDataVersion);
               if (!settlement) return acpBridgeUnavailable("acp_ingress_settlement_unknown");
               return handlerResult;
             }
@@ -1540,7 +1543,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Ask BYQ Data Center to prepare a frozen scope. Discover capabilities first, then use scope_kind=capability with capability_id=index_daily for 000300.SH/000905.SH daily bars (up to ten years) or index_valuation for 000905.SH PE/PE TTM/PB (rolling five years). Existing conversation_research and historical index scopes remain available. Backend checks ownership and scope; only the Data Worker accesses the provider.",
+      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, or fund_nav_research for 015915.OF unit NAV with the period end as the historical announcement cutoff. Use exact necessary dates. The Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1605,6 +1608,15 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
           task_id: z.string().regex(/^task_[0-9a-f]{32}$/).optional(),
           scope_kind: z.literal("index_snapshot"), index_symbol: z.enum(["000016.SH", "000300.SH", "000688.SH", "000852.SH", "000905.SH", "399006.SZ"]),
           requested_as_of: z.string().regex(/^(?:\d{8}|\d{4}-\d{2}-\d{2})$/),
+          idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          purpose: z.literal("research"),
+          scope_kind: z.literal("capability"),
+          capability_id: z.literal("fund_nav_research"),
+          symbols: z.tuple([z.literal("015915.OF")]),
+          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           idempotency_key: dataDemandIdempotencyKey,
         }).strict(),
       ]),

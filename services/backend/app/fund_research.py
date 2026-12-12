@@ -325,6 +325,30 @@ class FundResearchStore(PgStoreMixin):
                  "snapshot": snapshot_content})
         return None if coverage_complete else "fund_coverage_incomplete"
 
+    def assess_conversation(self, requirement: dict, *, calendar) -> dict[str, object]:
+        frozen = _validated_requirement(requirement)
+        if frozen["kind"] != FUND_NAV_KIND:
+            raise ValueError("only fund NAV has a conversation preparation contract")
+        start, end = frozen["start_date"], frozen["end_date"]
+        if end >= datetime.now(_TIMEZONE).strftime("%Y%m%d"):
+            return {"state": "not_published"}
+        sessions = calendar.open_sessions(start, end)
+        if sessions is None:
+            return {"state": "calendar_incomplete"}
+        count = len(sessions)
+        if count < 2:
+            return {"state": "no_sessions" if not count else "insufficient_sessions"}
+        if count > MAX_FUND_SESSIONS:
+            raise ValueError("fund NAV preparation exceeds 40 verified trading days")
+        result = self.read(frozen, calendar=calendar, as_of_date=end, nav_basis="unit_nav")
+        observed = int(result.get("visible_value_count", 0))
+        known_unpublished = result.get("unpublished_nav_dates", [])
+        state = "not_published" if known_unpublished else result["state"]
+        return {
+            "state": state, "required_session_count": count, "required_cell_count": count,
+            "missing_count": max(0, count - observed), "ready_input_sha256": result.get("data_version"),
+        }
+
     def read(
         self, requirement: dict, *, calendar, as_of_date: str | None = None,
         nav_basis: str | None = None, data_version: str | None = None,
@@ -446,6 +470,7 @@ class FundResearchStore(PgStoreMixin):
             raise ValueError("fund NAV observations cannot be verified")
         visible: dict[str, dict[str, object]] = {}
         missing_announcements: list[str] = []
+        unpublished: list[str] = []
         for row in all_rows:
             if not isinstance(row, dict):
                 raise ValueError("fund NAV observations cannot be verified")
@@ -460,6 +485,7 @@ class FundResearchStore(PgStoreMixin):
             if ann_date < day:
                 raise ValueError("fund NAV announcement date cannot be verified")
             if ann_date > as_of_date:
+                unpublished.append(day)
                 continue
             if day not in snapshot["calendar"] or day > requirement["end_date"]:
                 raise ValueError("fund NAV date is outside the frozen calendar")
@@ -506,6 +532,7 @@ class FundResearchStore(PgStoreMixin):
             "visible_nav_count": len(visible),
             "visible_value_count": len(values),
             "missing_nav_dates": missing,
+            "unpublished_nav_dates": sorted(unpublished),
             "missing_announcement_dates": sorted(missing_announcements),
             "metrics": metrics,
             "units": {"nav": "CNY_per_share", "return_ratio": "ratio", "maximum_drawdown_ratio": "ratio"},

@@ -9,7 +9,7 @@ import re
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -465,13 +465,17 @@ class MarketReadinessStore(PgStoreMixin):
         """,
     ]
 
-    def __init__(self, database_url: str | None = None) -> None:
+    def __init__(
+        self, database_url: str | None = None, *,
+        fund_nav_assessor: Callable[[dict[str, object]], dict[str, object]] | None = None,
+    ) -> None:
         from .index_indicators import IndexIndicatorStore
 
         try:
             super().__init__(database_url)
             self._backfill_index_snapshot_evidence()
             self.index_indicators = IndexIndicatorStore(self.database_url)
+            self._fund_nav_assessor = fund_nav_assessor
         except SQLAlchemyError as error:
             raise MarketReadinessPersistenceError("market readiness storage is unavailable") from error
 
@@ -1859,6 +1863,8 @@ class MarketReadinessStore(PgStoreMixin):
             return response
 
     def assess(self, requirement: dict[str, object]) -> dict[str, object]:
+        if requirement.get("kind") == "fund_nav_research" and self._fund_nav_assessor is not None:
+            return self._fund_nav_assessor(requirement)
         if requirement.get("kind") == "index_valuation":
             return self.index_indicators.history_assess(requirement)
         if requirement.get("kind") == "index_history":

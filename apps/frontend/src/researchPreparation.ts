@@ -35,7 +35,9 @@ export const INDEX_VALUATION_FIELD_LABELS: Record<typeof INDEX_VALUATION_FIELDS[
 };
 
 export interface ResearchPreparationScope {
-  asset_type?: "index";
+  asset_type?: "index" | "fund";
+  as_of_date?: string;
+  nav_basis?: "unit_nav";
   symbols: string[];
   start_date: string;
   end_date: string;
@@ -43,17 +45,18 @@ export interface ResearchPreparationScope {
   data_requirements: ResearchDataRequirements;
 }
 
-export function normalizeResearchPreparationScope(value: unknown, { allowIndexHistory = false } = {}): ResearchPreparationScope | null {
+export function normalizeResearchPreparationScope(value: unknown, { allowIndexHistory = false, allowFundNav = false } = {}): ResearchPreparationScope | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
   const indexHistory = allowIndexHistory && item.asset_type === "index";
-  if (item.asset_type !== undefined && !indexHistory) return null;
+  const fundNav = allowFundNav && item.asset_type === "fund";
+  if (item.asset_type !== undefined && !indexHistory && !fundNav) return null;
   if (!Array.isArray(item.symbols) || item.symbols.length < 1
       || item.symbols.length > MAX_RESEARCH_PREPARATION_SYMBOLS
       || item.use_case !== "research") return null;
   const symbols = [...new Set(item.symbols.map((symbol) =>
     typeof symbol === "string" ? symbol.trim().toUpperCase() : ""))];
-  const symbolPattern = indexHistory ? /^(000300|000905)\.SH$/ : /^\d{6}\.(SH|SZ|BJ)$/;
+  const symbolPattern = fundNav ? /^015915\.OF$/ : indexHistory ? /^(000300|000905)\.SH$/ : /^\d{6}\.(SH|SZ|BJ)$/;
   if (symbols.length !== item.symbols.length || symbols.some((symbol) => !symbolPattern.test(symbol))) return null;
   const startDate = normalizeDate(item.start_date);
   const endDate = normalizeDate(item.end_date);
@@ -63,6 +66,13 @@ export function normalizeResearchPreparationScope(value: unknown, { allowIndexHi
   const rawRequirements = item.data_requirements ?? {};
   if (typeof rawRequirements !== "object" || rawRequirements === null || Array.isArray(rawRequirements)) return null;
   const requirements = rawRequirements as Record<string, unknown>;
+  if (fundNav) {
+    return normalizeDate(item.as_of_date) === endDate && item.nav_basis === "unit_nav"
+      && !Object.keys(requirements).length && dayDifference(startDate, endDate) < 60
+      ? { asset_type: "fund", symbols, start_date: startDate, end_date: endDate,
+        as_of_date: endDate, nav_basis: "unit_nav", use_case: "research", data_requirements: {} }
+      : null;
+  }
   const indexValuation = indexHistory && Object.hasOwn(requirements, "index_valuation");
   if (indexValuation && (symbols.length !== 1 || symbols[0] !== "000905.SH")) return null;
   if (indexHistory && (indexValuation

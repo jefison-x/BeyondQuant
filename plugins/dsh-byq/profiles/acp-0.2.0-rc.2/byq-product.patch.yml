@@ -250,9 +250,9 @@
       Before planning a local market-data scope, authorize and read
       byq_market_data_capabilities. Match the requested symbols, fields, dates
       and purpose to an actual registered capability. Its observed date bounds
-      do not prove complete coverage or provider permission. Only index_daily
-      and index_valuation currently allow capability-based conversation
-      preparation; other listed datasets do not grant self-service access.
+      do not prove complete coverage or provider permission. index_daily,
+      index_valuation and fund_nav_research allow their registered
+      conversation preparation scopes.
       For an approved foreground SW2021 and broad-index comparison, read
       byq_market_industry_comparison with the exact dates and needed fields.
       Require ready coverage for a common-base comparison. If partial, explain
@@ -267,9 +267,17 @@
       If breadth is not prepared, report the missing scope for an administrator.
       For 015915 fund NAV or 512480 ETF research, discover the exact capability
       and read byq_market_fund_research with bounded dates. For NAV use an explicit
-      end-of-day as_of_date and state the NAV basis. For the ETF, distinguish its
+      end-of-day as_of_date and state the NAV basis. If the requested 015915.OF
+      unit NAV window has a completed end date equal to as_of_date and the read
+      is not_prepared, partial, calendar_changed or missing usable observations,
+      authorize and submit one byq_data_demand_create with scope_kind capability,
+      capability_id fund_nav_research, symbols ["015915.OF"], the same dates,
+      purpose research and a stable idempotency key. If queued, report the
+      request and wait for original-conversation continuation. If a known
+      observation is not published by the requested cutoff, report that limit.
+      For the ETF, distinguish its
       unadjusted closing price, CSI 300 close and changes in ten thousand units
-      of shares. Do not infer cash flows from share changes. If data is unprepared,
+      of shares. Do not infer cash flows from share changes. If ETF data is unprepared,
       report the gap for an administrator without requesting a data demand.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after

@@ -2035,6 +2035,38 @@ def test_research_data_continuation_limits_tools_to_the_verified_scope():
             check(scope, tool, args)
 
 
+def test_fund_continuation_pins_unit_nav_dates_and_data_version():
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments as check
+
+    scope = {
+        "asset_type": "fund", "symbols": ["015915.OF"], "start_date": "20261102",
+        "end_date": "20261203", "as_of_date": "20261203", "nav_basis": "unit_nav",
+    }
+    version = "a" * 64
+    arguments = {
+        "scope_kind": "fund_nav_research", "start_date": "2026-11-02", "end_date": "2026-12-03",
+        "as_of_date": "2026-12-03", "nav_basis": "unit_nav", "data_version": version,
+    }
+    tool = "byq_market_fund_research"
+    check(scope, tool, arguments, data_version=version)
+    authorization = {"run_id": "agent_run_" + "1" * 32, "action": tool,
+                     "resource_type": "fund_nav_research", "resource_id": "015915.OF"}
+    check(scope, "byq_agent_authorize", authorization, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_agent_authorize", {**authorization, "resource_id": "512480.SH"}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_agent_authorize", {**authorization, "resource_type": "etf_price_share_research"}, data_version=version)
+    for extra in (
+        {"as_of_date": "2026-12-02"}, {"start_date": "2026-11-01"}, {"nav_basis": "adj_nav"},
+        {"scope_kind": "etf_price_share_research"}, {"data_version": "b" * 64}, {"symbols": ["015915.OF"]},
+    ):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, {**arguments, **extra}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_data_demand_create", {}, data_version=version)
+
+
 def test_index_continuation_allows_only_its_verified_scope_version_and_pages():
     from app.agent_research import AgentUnauthorized
     from app.domain_call_admission import _require_research_continuation_arguments as check

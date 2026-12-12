@@ -22,7 +22,7 @@ function errorStatus(status: number): string {
 type ConversationResearchScope = {
   purpose: "research";
   scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation" | "capability";
-  capability_id?: "index_daily" | "index_valuation";
+  capability_id?: "index_daily" | "index_valuation" | "fund_nav_research";
   symbols: string[];
   start_date: string;
   end_date: string;
@@ -45,7 +45,7 @@ function conversationResearchRequest(init: RequestInit): ConversationResearchSco
     if (body.purpose !== "research" || !["conversation_research", "conversation_index_history", "conversation_index_valuation", "capability"].includes(String(body.scope_kind))
         || !Array.isArray(body.symbols) || !body.symbols.every((symbol) => typeof symbol === "string")
         || typeof body.start_date !== "string" || typeof body.end_date !== "string") return undefined;
-    if (body.scope_kind === "capability" && !["index_daily", "index_valuation"].includes(String(body.capability_id))) return undefined;
+    if (body.scope_kind === "capability" && !["index_daily", "index_valuation", "fund_nav_research"].includes(String(body.capability_id))) return undefined;
     if ((body.scope_kind === "conversation_index_valuation" || body.capability_id === "index_valuation")
         && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
@@ -85,6 +85,17 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
       || keys.join(",") === "error,request_id,scope,status")) return false;
   const indexHistory = request.scope_kind === "conversation_index_history" || request.capability_id === "index_daily";
   const indexValuation = request.scope_kind === "conversation_index_valuation" || request.capability_id === "index_valuation";
+  if (request.capability_id === "fund_nav_research") {
+    const scope = result.scope as Record<string, unknown> | null;
+    return result.request_id === null && ["ready", "not_published", "no_sessions", "insufficient_sessions"].includes(String(result.status))
+      && scope !== null && typeof scope === "object" && !Array.isArray(scope)
+      && Object.keys(scope).sort().join(",") === "as_of_date,asset_type,end_date,nav_basis,start_date,symbols,use_case"
+      && scope.asset_type === "fund" && scope.use_case === "research" && scope.nav_basis === "unit_nav"
+      && canonicalDate(scope.start_date) === canonicalDate(request.start_date)
+      && canonicalDate(scope.end_date) === canonicalDate(request.end_date)
+      && canonicalDate(scope.as_of_date) === canonicalDate(scope.end_date)
+      && Array.isArray(scope.symbols) && scope.symbols.length === 1 && scope.symbols[0] === "015915.OF";
+  }
   const states = indexHistory || indexValuation ? ["ready", "not_published", "no_sessions"] : ["ready", "not_published"];
   if (result.request_id !== null || !states.includes(result.status as string)) return false;
   if (result.error !== undefined && (typeof result.error !== "string" || result.error.length > 240

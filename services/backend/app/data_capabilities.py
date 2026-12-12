@@ -82,7 +82,7 @@ _DATASETS = (
                    "return_ratio", "maximum_drawdown_ratio"],
         "units": {"nav": "cny_per_share", "return_ratio": "ratio", "maximum_drawdown_ratio": "ratio"},
         "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
-        "admin_preparation_scope": FUND_NAV_KIND,
+        "admin_preparation_scope": FUND_NAV_KIND, "preparation_scope": FUND_NAV_KIND,
         "max_calendar_days": MAX_FUND_CALENDAR_DAYS, "max_verified_sessions": MAX_FUND_SESSIONS,
     },
     {
@@ -169,7 +169,7 @@ def capability_preparation_scope(capability_id: object) -> str | None:
     return next((item["preparation_scope"] for item in _DATASETS
                  if item["id"] == capability_id
                  and item.get("preparation_scope") in {
-                     "conversation_index_history", "conversation_index_valuation",
+                     "conversation_index_history", "conversation_index_valuation", FUND_NAV_KIND,
                  }), None)
 
 
@@ -242,7 +242,7 @@ def market_data_capabilities(connection) -> dict[str, object]:
         observed = observations[dataset["id"]]
         generic_scope = capability_preparation_scope(dataset["id"])
         index_contract = {}
-        if generic_scope:
+        if generic_scope in {"conversation_index_history", "conversation_index_valuation"}:
             valuation = generic_scope == "conversation_index_valuation"
             index_contract = {
                 "research_contract": {

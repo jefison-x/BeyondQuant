@@ -25,6 +25,7 @@ _RESEARCH_CONTINUATION_READ_TOOLS = frozenset({
     "byq_market_daily", "byq_market_valuation", "byq_market_fundamentals",
 })
 _INDEX_HISTORY_TOOL = "byq_market_index_daily"
+_FUND_NAV_TOOL = "byq_market_fund_research"
 _RESEARCH_CONTINUATION_BOOTSTRAP_TOOLS = frozenset({
     "byq_health", "byq_agent_roles", "byq_agent_context",
 })
@@ -52,7 +53,15 @@ def _require_research_continuation_arguments(
         raise AgentUnauthorized("automatic research continuation is outside its verified data scope")
 
     index_history = isinstance(scope, dict) and scope.get("asset_type") == "index"
-    read_tools = {_INDEX_HISTORY_TOOL} if index_history else _RESEARCH_CONTINUATION_READ_TOOLS
+    fund_nav = isinstance(scope, dict) and scope.get("asset_type") == "fund"
+    read_tools = {_FUND_NAV_TOOL} if fund_nav else {_INDEX_HISTORY_TOOL} if index_history else _RESEARCH_CONTINUATION_READ_TOOLS
+
+    def resource_type_matches(action: str, resource_type: object) -> bool:
+        if not isinstance(resource_type, (str, type(None))):
+            return False
+        return resource_type in {None, "market_data", action.removeprefix("byq_")} or (
+            fund_nav and action == _FUND_NAV_TOOL and resource_type == "fund_nav_research"
+        )
 
     if tool_name in _RESEARCH_CONTINUATION_BOOTSTRAP_TOOLS:
         if arguments != {}:
@@ -65,7 +74,7 @@ def _require_research_continuation_arguments(
                 or not isinstance(arguments.get("run_id"), str)
                 or _RESEARCH_CONTINUATION_AGENT_RUN.fullmatch(arguments["run_id"]) is None
                 or arguments.get("action") not in read_tools
-                or arguments.get("resource_type") not in {None, "market_data", arguments["action"].removeprefix("byq_")}):
+                or not resource_type_matches(arguments["action"], arguments.get("resource_type"))):
             denied()
         if arguments.get("resource_id") is not None:
             if (not isinstance(scope, dict) or not isinstance(scope.get("symbols"), list)
@@ -80,7 +89,7 @@ def _require_research_continuation_arguments(
                 or _RESEARCH_CONTINUATION_AGENT_RUN.fullmatch(arguments["run_id"]) is None
                 or arguments.get("action") not in read_tools
                 or not isinstance(arguments.get("outcome"), str)
-                or arguments.get("resource_type") not in {None, "market_data", arguments["action"].removeprefix("byq_")}):
+                or not resource_type_matches(arguments["action"], arguments.get("resource_type"))):
             denied()
         if arguments.get("resource_id") is not None:
             if (not isinstance(scope, dict) or not isinstance(scope.get("symbols"), list)
@@ -90,6 +99,23 @@ def _require_research_continuation_arguments(
 
     if tool_name not in read_tools or not isinstance(scope, dict):
         denied()
+
+    if fund_nav:
+        date_fields = ("start_date", "end_date", "as_of_date")
+        if (not isinstance(arguments, dict)
+                or set(arguments) != {"scope_kind", "nav_basis", "data_version", *date_fields}
+                or arguments["scope_kind"] != "fund_nav_research"
+                or scope.get("symbols") != ["015915.OF"]
+                or arguments["nav_basis"] != scope.get("nav_basis") or arguments["nav_basis"] != "unit_nav"
+                or scope.get("as_of_date") != scope.get("end_date")
+                or not data_version or arguments["data_version"] != data_version):
+            denied()
+        for key in date_fields:
+            day = arguments.get(key)
+            canonical = _research_continuation_date(day.replace("-", "")) if isinstance(day, str) else None
+            if canonical is None or canonical != scope.get(key):
+                denied()
+        return
 
     if index_history:
         declared = scope.get("data_requirements", {})
@@ -1684,12 +1710,15 @@ class DomainCallEvidenceMixin:
             raise ValueError("exact ACP tool ingress settlement required")
         outcome = payload.get("outcome")
         expected_fields = fields | ({"refusal_receipt"} if outcome == "denied" else set())
-        index_version = payload.get("index_data_version")
-        if "index_data_version" in payload:
-            if (payload.get("tool_name") != _INDEX_HISTORY_TOOL or outcome != "settled"
-                    or not isinstance(index_version, str) or _ACP_SHA256.fullmatch(index_version) is None):
-                raise ValueError("index data version requires a settled index history read")
-            expected_fields.add("index_data_version")
+        versions = {}
+        for key, version_tool in (("index_data_version", _INDEX_HISTORY_TOOL), ("fund_data_version", _FUND_NAV_TOOL)):
+            if key in payload:
+                version = payload[key]
+                if (payload.get("tool_name") != version_tool or outcome != "settled"
+                        or not isinstance(version, str) or _ACP_SHA256.fullmatch(version) is None):
+                    raise ValueError("data version requires its corresponding settled market read")
+                versions[key] = version
+        expected_fields.update(versions)
         if set(payload) != expected_fields:
             raise ValueError("exact ACP tool ingress settlement required")
         request_id = payload["mcp_request_id"]
@@ -1763,7 +1792,8 @@ class DomainCallEvidenceMixin:
                 if (row["status"] != ("settled" if outcome == "denied" else outcome)
                         or row["settlement_json"] is None
                         or row["settlement_json"].get("outcome") != outcome
-                        or row["settlement_json"].get("index_data_version") != index_version
+                        or any(row["settlement_json"].get(key) != versions.get(key)
+                               for key in ("index_data_version", "fund_data_version"))
                         or (outcome == "denied" and row["settlement_json"].get("refusal_receipt_sha256")
                             != denial_receipt["receipt_sha256"])):
                     raise AgentConflict("ACP tool ingress settlement outcome is already fixed")
@@ -1779,8 +1809,7 @@ class DomainCallEvidenceMixin:
                 "sequence": sequence, "event_sha256": event_sha256, "outcome": outcome}
             if denial_receipt is not None:
                 settlement_payload["refusal_receipt_sha256"] = denial_receipt["receipt_sha256"]
-            if index_version is not None:
-                settlement_payload["index_data_version"] = index_version
+            settlement_payload.update(versions)
             settlement_sha256 = acp_binding_sha256(settlement_payload)
             receipt = {"schema_version": "byq-acp-tool-ingress-settle-receipt.v1",
                 "mcp_request_id": request_id, "root_run_id": identity["root_run_id"],
@@ -1790,8 +1819,7 @@ class DomainCallEvidenceMixin:
                 "outcome": outcome, "settlement_sha256": settlement_sha256}
             if denial_receipt is not None:
                 receipt["refusal_receipt_sha256"] = denial_receipt["receipt_sha256"]
-            if index_version is not None:
-                receipt["index_data_version"] = index_version
+            receipt.update(versions)
             stored_status = "settled" if outcome == "denied" else outcome
             stored_receipt = ({**receipt, "audit_validation_refusal_marker": audit_marker}
                               if audit_marker is not None else receipt)

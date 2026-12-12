@@ -148,6 +148,7 @@ def test_nav_end_of_day_visibility_and_metrics_are_versioned(byq_test_engine) ->
         assert cutoff_read["state"] == "insufficient_observations"
         assert cutoff_read["metrics"]["return_ratio"] is None
         assert cutoff_read["missing_nav_dates"] == ["20261202"]
+        assert cutoff_read["unpublished_nav_dates"] == ["20261202"]
         assert cutoff_read["visible_nav_count"] == 1
 
         ready = research.read(requirement, calendar=calendar, as_of_date=_END)
@@ -157,6 +158,8 @@ def test_nav_end_of_day_visibility_and_metrics_are_versioned(byq_test_engine) ->
         assert ready["metrics"]["maximum_drawdown_peak_date"] == "20261201"
         assert ready["metrics"]["maximum_drawdown_trough_date"] == "20261202"
         assert ready["visible_nav_count"] == 3
+        assessed = research.assess_conversation(requirement, calendar=calendar)
+        assert assessed["state"] == "ready" and assessed["ready_input_sha256"] == ready["data_version"]
         assert research.read(
             requirement, calendar=calendar, as_of_date=_END,
             nav_basis="adj_nav", data_version=ready["data_version"],
@@ -164,6 +167,28 @@ def test_nav_end_of_day_visibility_and_metrics_are_versioned(byq_test_engine) ->
         today = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
         with pytest.raises(ValueError, match="completed historical"):
             research.read(requirement, calendar=calendar, as_of_date=today)
+    finally:
+        research.close()
+        calendar.close()
+        automation.close()
+
+
+def test_fund_assessment_prioritizes_known_unpublished_over_other_missing_rows(byq_test_engine):
+    class MixedGapProvider(_Provider):
+        def fetch_fund_nav(self, request):
+            rows = super().fetch_fund_nav(request).rows
+            return FundNavResult((rows[0], replace(rows[1], ann_date="20261204")), _proof("fund_nav", 2))
+
+    research, calendar, automation = FundResearchStore(), IndustryMarketDataStore(), MarketAutomationStore()
+    try:
+        requirement = fund_preparation_requirement({
+            "scope_kind": FUND_NAV_KIND, "start_date": _START, "end_date": _END,
+        })
+        assert research.prepare(
+            requirement, calendar=calendar, automation=automation, provider_factory=MixedGapProvider,
+        ) == "fund_coverage_incomplete"
+        result = research.assess_conversation(requirement, calendar=calendar)
+        assert result["state"] == "not_published" and result["missing_count"] == 2
     finally:
         research.close()
         calendar.close()

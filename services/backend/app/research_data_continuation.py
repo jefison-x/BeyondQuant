@@ -16,7 +16,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .data_demand import DataDemandConflict, DataDemandNotFound, DataDemandPersistenceError
 from .db import PgStoreMixin, execute, fetch_one
-from .domain_call_admission import _INDEX_HISTORY_TOOL, _canonical_acp_arguments, _require_research_continuation_arguments
+from .domain_call_admission import (
+    _FUND_NAV_TOOL, _INDEX_HISTORY_TOOL, _canonical_acp_arguments, _require_research_continuation_arguments,
+)
 
 
 _ROOT = re.compile(r"^[0-9a-f]{32}$")
@@ -148,6 +150,19 @@ class ResearchDataContinuationStore(PgStoreMixin):
             f"参数为 {registration}。等待注册成功，后续授权使用此次返回的 run_id。"
             "不要复用前一轮的 run_id，也不要传 parent_run_id。"
         )
+        if scope.get("asset_type") == "fund":
+            arguments = {"scope_kind": "fund_nav_research", "nav_basis": "unit_nav", "data_version": data_version}
+            for key in ("start_date", "end_date", "as_of_date"):
+                day = scope[key]
+                arguments[key] = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            return (
+                start + "调用 byq_agent_authorize，action 填 byq_market_fund_research，"
+                "resource_type 填 market_data，resource_id 填 015915.OF。"
+                f"然后使用该只读工具和精确参数 {serialized} 复读已核验单位净值。"
+                "核对公告截止日、可见观测数、收益和最大回撤，再回答原问题并引用实际数据版本。"
+                "若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
+            )
         if scope.get("asset_type") == "index":
             arguments = {field: scope[field] for field in ("symbols", "start_date", "end_date")}
             valuation_fields = scope.get("data_requirements", {}).get("index_valuation")
@@ -201,6 +216,21 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 or not isinstance(requirements, list) or not 1 <= len(requirements) <= 16):
             return None
         index_history = scope.get("asset_type") == "index"
+        if scope.get("asset_type") == "fund":
+            if len(requirements) != 1 or not isinstance(requirements[0], dict):
+                return None
+            requirement = requirements[0]
+            if (requirement.get("kind") != "fund_nav_research"
+                    or scope.get("symbols") != ["015915.OF"] or scope.get("nav_basis") != "unit_nav"
+                    or scope.get("start_date") != requirement.get("start_date")
+                    or scope.get("as_of_date") != scope.get("end_date")
+                    or scope.get("end_date") != requirement.get("end_date")):
+                return None
+            assessment = readiness_store.assess(requirement)
+            digest = assessment.get("ready_input_sha256")
+            return digest if (
+                assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            ) else None
         if index_history and len(requirements) != 1:
             return None
         if (not isinstance(scope.get("symbols"), list) or not scope["symbols"]
@@ -302,7 +332,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 conversation = fetch_one(connection, """SELECT conversation_id FROM product_conversations
                     WHERE owner_principal=:owner AND workspace_id=:workspace AND runtime_session_id=:session
                       AND trace_id=:trace AND status='active' FOR SHARE""", params)
-                if continuation is not None or ingress != {"origin": "root", "depth": 0} or conversation is None:
+                if ingress != {"origin": "root", "depth": 0} or conversation is None:
                     raise DataDemandConflict("前台行情研究读取仅适用于当前已授权的研究会话。")
                 self._require_active_conversation(connection, conversation["conversation_id"], {
                     "owner_principal": scope["owner"], "workspace_id": scope["workspace"],
@@ -310,12 +340,14 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 }, lock=False)
             if continuation is None:
                 return read(False)
+            asset_type = continuation["scope_json"].get("asset_type")
             if (continuation["status"] != "bound" or ingress != {"origin": "root", "depth": 0}
-                    or continuation["scope_json"].get("asset_type") != "index"):
-                raise DataDemandConflict("该续研授权未绑定指数历史范围。")
+                    or not ((foreground_tool is None and asset_type == "index")
+                            or (foreground_tool == _FUND_NAV_TOOL and asset_type == "fund"))):
+                raise DataDemandConflict("该续研授权未绑定此行情范围。")
             version = continuation["ready_input_sha256"]
             _require_research_continuation_arguments(
-                continuation["scope_json"], _INDEX_HISTORY_TOOL, arguments, data_version=version,
+                continuation["scope_json"], params["tool"], arguments, data_version=version,
             )
             return read(True)
 
@@ -644,16 +676,18 @@ class ResearchDataContinuationStore(PgStoreMixin):
                                 "runtime_" + outcome)
         if outcome != "completed":
             return row
-        index_history = row["scope_json"].get("asset_type") == "index"
+        asset_type = row["scope_json"].get("asset_type")
         read = fetch_one(connection, """SELECT 1 AS present FROM agent_acp_tool_ingress_observations
             WHERE root_run_id=:root AND origin='root' AND status='settled'
               AND settlement_json->>'outcome'='settled'
-              AND ((:index_history AND tool_name=:index_tool
+              AND ((:asset_type='index' AND tool_name=:index_tool
                     AND settlement_json->>'index_data_version'=:version)
-                   OR (NOT :index_history AND tool_name IN
+                   OR (:asset_type='fund' AND tool_name=:fund_tool
+                    AND settlement_json->>'fund_data_version'=:version)
+                   OR (:asset_type NOT IN ('index','fund') AND tool_name IN
                        ('byq_market_daily','byq_market_valuation','byq_market_fundamentals'))) LIMIT 1""",
-            {"root": row["dispatch_root_id"], "index_history": index_history,
-             "index_tool": _INDEX_HISTORY_TOOL, "version": row.get("ready_input_sha256")})
+            {"root": row["dispatch_root_id"], "asset_type": asset_type or "stock",
+             "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL, "version": row.get("ready_input_sha256")})
         if read is None:
             return self._finish(connection, row, "failed", "no_verified_market_read")
         answer = fetch_one(connection, """SELECT 1 AS present FROM product_conversation_messages m
