@@ -664,6 +664,55 @@ class DataDemandStore(PgStoreMixin):
             {"limit": limit},
         )]
 
+    def list_research_sync_requests(
+        self, *, personal_context: dict[str, str] | None, continuation_status=None,
+    ) -> list[dict[str, object]]:
+        parameters = {}
+        owner_filter = ""
+        if personal_context is not None:
+            parameters = {"owner": personal_context["owner_principal"], "workspace": personal_context["workspace_id"]}
+            owner_filter = "AND d.owner_principal=:owner AND d.workspace_id=:workspace"
+        rows = self._execute(f"""SELECT d.demand_id, d.scope_json, d.status, d.owner_principal,
+                d.updated_at, c.conversation_id, c.runtime_session_id, c.trace_id, r.request_id, r.status AS sync_status,
+                continuation.status AS continuation_status
+            FROM data_demands d
+            LEFT JOIN product_conversations c ON c.runtime_session_id=d.session_id
+                AND c.owner_principal=d.owner_principal AND c.workspace_id=d.workspace_id AND c.status='active'
+            LEFT JOIN market_data_repair_requests r ON r.request_id=d.repair_request_ids_json->>0
+            LEFT JOIN LATERAL (
+                SELECT status FROM research_data_continuations
+                WHERE demand_id=d.demand_id AND conversation_id=c.conversation_id
+                    AND owner_principal=d.owner_principal AND workspace_id=d.workspace_id
+                    AND session_id=c.runtime_session_id AND trace_id=c.trace_id
+                ORDER BY source_message_sequence DESC LIMIT 1
+            ) continuation ON true
+            WHERE d.scope_json->>'kind'='conversation_research' {owner_filter}
+            ORDER BY d.updated_at DESC, d.demand_id DESC LIMIT 50""", parameters)
+        result = []
+        for row in rows:
+            scope = row["scope_json"]
+            item = {
+                "request_id": row["demand_id"], "status": row["status"], "updated_at": row["updated_at"],
+                "symbols": scope.get("symbols", []), "start_date": scope.get("start_date"),
+                "end_date": scope.get("end_date"), "asset_type": scope.get("asset_type", "stock"),
+            }
+            if personal_context is None:
+                item.update(requested_by=row["owner_principal"], sync_id=row["request_id"], sync_status=row["sync_status"])
+            else:
+                state = row["continuation_status"]
+                if continuation_status is not None and state in {"waiting", "dispatching", "bound"}:
+                    try:
+                        current = continuation_status(row["demand_id"], {
+                            **personal_context, "session_id": row["runtime_session_id"], "trace_id": row["trace_id"],
+                        })
+                        state = current["status"] if current is not None else None
+                    except DataDemandNotFound:
+                        row["conversation_id"] = None
+                        state = None
+                item.update(conversation_id=row["conversation_id"], continuation_status=state)
+            result.append(item)
+        return result
+
     def settle_conversation_preparations(self, *, readiness_store, automation_store) -> None:
         rows = self._execute("""SELECT d.demand_id,d.owner_principal,d.workspace_id,d.session_id
             FROM data_demands d JOIN market_data_repair_requests r ON r.request_id=d.repair_request_ids_json->>0

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 from .domain_call_admission import DomainValidationRejected, _canonical_acp_arguments
 from .research_data_continuation import ResearchDataContinuationStore
@@ -2003,6 +2003,18 @@ def data_center_status(request: Request, view: str = "full") -> dict[str, object
         "migration": "ready" if coverage["row_count"] else "not_started",
         "quality": coverage["quality"],
     }
+
+
+@app.get("/v1/data-center/research-sync-requests")
+def list_research_sync_requests(request: Request, view: Literal["personal", "operations"] = "personal"):
+    _require_gateway_service_bearer(request)
+    context = _required_agent_context(request, include_workspace=True)
+    if view == "operations":
+        _require_data_demand_admin(context)
+    return _data_demand_call(lambda: {"requests": data_demand_store.list_research_sync_requests(
+        personal_context=context if view == "personal" else None,
+        continuation_status=research_data_continuation_store.status_for_demand,
+    )})
 
 
 @app.get("/v1/data-sync/automation")

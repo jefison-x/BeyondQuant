@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.conversation_catalog import ConversationCatalogStore
 from app.data_demand import DataDemandConflict, DataDemandNotFound, DataDemandStore
+from app.market_automation import MarketAutomationStore
 from app.market_plan import partition_market_requirements
 from app.paper_trading import PaperTradingStore
 from app.research import InvalidTransition, ResearchStore
@@ -80,21 +81,74 @@ class FakeSecurityMaster:
         return {"snapshot_id": "security_snapshot_test"}
 
 
-def _context(role="admin") -> dict[str, str]:
+def _context(role="admin", username="alice") -> dict[str, str]:
     users = UserAuthStore()
     user = users.create_user({
-        "username": "alice", "password": "password-123", "display_name": "Alice", "role": role,
+        "username": username, "password": "password-123", "display_name": username.title(), "role": role,
     }, actor_role="admin")
     tenancy = WorkspaceTenancyStore()
     workspace = tenancy.public_workspace(str(user["user_id"]))
     context = {
-        "owner_principal": "alice", "actor_principal": "byq-agent-alice",
+        "owner_principal": username, "actor_principal": f"byq-agent-{username}",
         "workspace_id": workspace["workspace_id"], "trace_id": "trace-demand-1",
         "session_id": "session-demand-1", "dsh_run_id": "dsh-demand-1",
     }
     tenancy.close()
     users.close()
     return context
+
+
+def test_research_sync_views_keep_personal_requests_separate_from_shared_operations(monkeypatch):
+    alice = _context("user")
+    bob = {**_context("user", "bob"), "session_id": "session-demand-bob"}
+    operator = _context("admin", "operator")
+    conversations = ConversationCatalogStore()
+    store = DataDemandStore()
+    automation = MarketAutomationStore()
+    requirement = {
+        "requirement_sha256": "a" * 64, "start_date": "20261201", "end_date": "20261203",
+    }
+    scope = {"symbols": ["000905.SH"], "start_date": "20261201", "end_date": "20261203", "asset_type": "index"}
+    expected = {}
+    try:
+        for context in (alice, bob):
+            conversation = conversations.create(context["owner_principal"], context["session_id"], context["trace_id"])
+            demand, created = store.submit_conversation_preparation(
+                context=context, scope=scope, requirement=requirement, automation_store=automation,
+            )
+            assert created
+            expected[context["owner_principal"]] = (demand["demand_id"], conversation["conversation_id"])
+        token = "research-sync-test-gateway-token-" + "1" * 32
+        monkeypatch.setattr(main, "GATEWAY_SERVICE_TOKEN", token)
+        client = TestClient(main.app)
+        path = "/v1/data-center/research-sync-requests"
+
+        def headers(context):
+            return {"authorization": f"Bearer {token}", **{
+                f"x-byq-{key.replace('_', '-')}": value for key, value in context.items()
+            }}
+
+        assert client.get(path).status_code == 401
+        assert client.get(path, params={"view": "operations"}, headers=headers(alice)).status_code == 403
+        for context in (alice, bob):
+            response = client.get(path, headers=headers(context))
+            assert response.status_code == 200
+            row, = response.json()["requests"]
+            assert (row["request_id"], row["conversation_id"]) == expected[context["owner_principal"]]
+            assert row["status"] == "queued"
+            assert "requested_by" not in row and "sync_id" not in row
+
+        response = client.get(path, params={"view": "operations"}, headers=headers(operator))
+        assert response.status_code == 200
+        rows = response.json()["requests"]
+        assert {row["requested_by"] for row in rows} == {"alice", "bob"}
+        assert len({row["sync_id"] for row in rows}) == 1
+        assert all(row["sync_id"] and row["sync_status"] == "queued" for row in rows)
+        assert all("conversation_id" not in row for row in rows)
+    finally:
+        conversations.close()
+        store.close()
+        automation.close()
 
 
 def _payload() -> dict[str, object]:

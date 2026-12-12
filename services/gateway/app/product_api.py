@@ -1655,6 +1655,19 @@ def product_data_center_capabilities(request: Request) -> dict[str, object]:
     return _backend_request("GET", "/v1/data-center/capabilities", headers=_data_actor_headers(request))
 
 
+@router.get("/data-center/research-sync-requests")
+def product_research_sync_requests(request: Request, view: str = "personal") -> dict[str, object]:
+    if view not in {"personal", "operations"}:
+        raise ProductError(422, "product_request_invalid", "invalid research sync request view")
+    headers, _ = _agent_execution_options_user_headers(request)
+    if view == "operations":
+        _data_actor_headers(request, require_admin=True)
+    return _backend_request(
+        "GET", "/v1/data-center/research-sync-requests", params={"view": view},
+        headers={**_trusted_agent_headers(request), **headers},
+    )
+
+
 @router.get("/data-center/status")
 def product_data_center_status(request: Request, view: str = "full") -> dict[str, object]:
     if view not in {"summary", "full"}:

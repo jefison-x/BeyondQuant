@@ -11,6 +11,7 @@ const sections = [
   { path: "/user/models", label: "模型配置", description: "凭据、档案与绑定" },
   { path: "/user/agent-policy", label: "智能助手偏好", description: "用户运行参数与审批偏好" },
   { path: "/user/research", label: "审批历史", description: "已决审批记录与只读领域详情" },
+  { path: "/user/research-sync", label: "我的同步任务", description: "查看数据准备和会话续研" },
   { path: "/user/reset", label: "重置工作区", description: "清理运行时或工作区数据" },
 ];
 const activePath = computed(() => route.path);

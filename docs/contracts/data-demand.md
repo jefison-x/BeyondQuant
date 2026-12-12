@@ -116,3 +116,16 @@ extra fields and any scope outside the original permissions. Existing specific
 scope kinds, in-flight demands, historical receipts and data versions remain
 readable. The capability alias uses the original Agent ingress proof and
 continuation binding; it does not create another worker or synchronization path.
+
+## Research sync request views
+
+`GET /api/product/data-center/research-sync-requests` requires a durable
+browser session. The default `view=personal` lists the current personal
+Workspace's recent conversation requests. Each item has a data preparation
+status, an independently reconciled continuation status, and the active
+conversation identifier when the user can open it.
+
+`view=operations` requires the existing administrator role. It projects
+the requester, scope and shared synchronization ID and state. It does not
+include conversation links or content. Both views are bounded to 50 recent
+requests and use the existing durable demand and repair records.

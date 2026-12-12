@@ -34,6 +34,24 @@ export function getMarketDataCapabilities(): Promise<MarketDataCapabilities> {
   return request("/capabilities");
 }
 
+export interface ResearchSyncRequest {
+  request_id: string;
+  status: string;
+  symbols: string[];
+  start_date: string | null;
+  end_date: string | null;
+  updated_at: string;
+  conversation_id?: string | null;
+  continuation_status?: string | null;
+  requested_by?: string;
+  sync_id?: string | null;
+  sync_status?: string | null;
+}
+
+export function listResearchSyncRequests(view: "personal" | "operations") {
+  return request<{ requests: ResearchSyncRequest[] }>(`/research-sync-requests?view=${view}`);
+}
+
 export function queryDataReadiness(payload: {
   symbols: string[]; start_date: string; end_date: string; use_case: "research" | "backtest";
   data_requirements?: { daily_basic?: string[]; fundamentals?: string[] };
