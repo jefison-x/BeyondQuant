@@ -7,8 +7,11 @@ import pytest
 from app.data_provider import (
     DailyRequest,
     FundBasicRequest,
+    FundAdjRequest,
     FundDailyRequest,
+    FundDivRequest,
     FundNavRequest,
+    FundPortfolioRequest,
     FundShareRequest,
     IndexDailyBasicRequest,
     ProviderAuthorizationError,
@@ -620,7 +623,7 @@ def test_fund_catalogue_nav_and_daily_translate_and_scan_the_request() -> None:
                     "net_asset", "total_netasset", "adj_nav"],
         )),
         TransportResponse(200, envelope(
-            [["510330.SH", "20240102", 3.5, 3.6, 3.4, 3.55, None, None, None, 100000, 355000]],
+            [["510330.SH", "20240102", 3.5, 3.6, 3.4, 3.55, 3.5, 0.05, 1.43, 100000, 355000]],
             fields=["ts_code", "trade_date", "open", "high", "low", "close", "pre_close",
                     "change", "pct_chg", "vol", "amount"],
         )),
@@ -635,6 +638,8 @@ def test_fund_catalogue_nav_and_daily_translate_and_scan_the_request() -> None:
     assert nav.rows[0].as_dict()["ann_date"] == "20240330"
     daily = instance.fetch_fund_daily(FundDailyRequest("510330.SH", "20240102", "20240102"))
     assert daily.bars[0].close == 3.55
+    assert daily.bars[0].as_dict()["pre_close"] == 3.5
+    assert daily.bars[0].as_dict()["pct_chg"] == 1.43
     assert [call[1]["api_name"] for call in transport.calls] == ["fund_basic", "fund_nav", "fund_daily"]
     assert transport.calls[0][1]["params"] == {"market": "E"}
     assert "fixture-token" not in catalogue.provenance.request_fingerprint
@@ -754,6 +759,130 @@ def test_fund_provider_rejects_disclosure_before_nav_and_scope_or_share_violatio
     with pytest.raises(ProviderProtocolError, match="invalid fund share count"):
         provider(zero_shares).fetch_fund_share(
             FundShareRequest("512480.SH", "20241201", "20241203"),
+        )
+
+
+def test_fund_portfolio_keeps_report_versions_and_provider_units() -> None:
+    fields = [
+        "ts_code", "ann_date", "end_date", "symbol", "mkv", "amount",
+        "stk_mkv_ratio", "stk_float_ratio",
+    ]
+    transport = FakeTransport([TransportResponse(200, envelope([
+        ["512480.SH", "20250122", "20241231", "688981.SH", 2_113_914_219.66, 22_341_093, 8.89, 1.12],
+        ["512480.SH", "20250331", "20241231", "688981.SH", 2_200_000_000, 23_000_000, 9.25, 1.2],
+        ["512480.SH", "20250331", "20241231", "688615.SH", 47_910.42, 289, 0, None],
+    ], fields=fields))])
+    instance = provider(transport)
+
+    result = instance.fetch_fund_portfolio(FundPortfolioRequest("512480.SH", "20241231"))
+
+    assert [(row.ann_date, row.symbol) for row in result.rows] == [
+        ("20250122", "688981.SH"),
+        ("20250331", "688615.SH"),
+        ("20250331", "688981.SH"),
+    ]
+    assert result.rows[0].mkv == 2_113_914_219.66
+    assert result.rows[0].amount == 22_341_093
+    assert result.rows[0].stk_mkv_ratio == 8.89
+    assert result.rows[1].stk_float_ratio is None
+    assert result.provenance.endpoint == "fund_portfolio"
+    assert transport.calls[0][1]["params"] == {"ts_code": "512480.SH", "period": "20241231"}
+
+
+def test_fund_div_filters_announcement_date_but_keeps_raw_provenance_and_net_ex_rows() -> None:
+    fields = [
+        "ts_code", "ann_date", "imp_anndate", "base_date", "record_date", "ex_date",
+        "pay_date", "div_cash", "earpay_date", "net_ex_date",
+    ]
+    transport = FakeTransport([TransportResponse(200, envelope([
+        ["510880.SH", "20260116", "20260116", "20251231", "20260120", "20260121", "20260126", 0.143, None, None],
+        ["510880.SH", "20260116", "20260116", "20251231", "20260120", "20260121", "20260126", 0.143, None, "20260121"],
+        ["510880.SH", "20251218", "20251218", "20250930", "bad unrelated date", "20251223", "20251229", 0.12, None, "20251223"],
+    ], fields=fields))])
+    instance = provider(transport)
+
+    result = instance.fetch_fund_div(FundDivRequest("510880.SH", "20260116"))
+
+    assert len(result.rows) == 2
+    assert [row.net_ex_date for row in result.rows] == [None, "20260121"]
+    assert all(row.ann_date == "20260116" for row in result.rows)
+    assert all(row.div_cash == 0.143 for row in result.rows)
+    assert result.rows[0].as_dict()["ex_date"] == "20260121"
+    assert result.provenance.endpoint == "fund_div"
+    assert result.provenance.row_count == 3
+    assert transport.calls[0][1]["params"] == {"ts_code": "510880.SH"}
+
+
+def test_fund_adj_uses_bounded_exact_symbol_window_and_orders_rows() -> None:
+    fields = ["ts_code", "trade_date", "adj_factor"]
+    transport = FakeTransport([TransportResponse(200, envelope([
+        ["512480.SH", "20260703", 3.9276],
+        ["512480.SH", "20260629", 1.9638],
+        ["512480.SH", "20260702", 1.9638],
+    ], fields=fields))])
+    instance = provider(transport)
+
+    result = instance.fetch_fund_adj(FundAdjRequest("512480.SH", "20260629", "20260708"))
+
+    assert [row.trade_date for row in result.rows] == ["20260629", "20260702", "20260703"]
+    assert [row.adj_factor for row in result.rows] == [1.9638, 1.9638, 3.9276]
+    assert result.provenance.endpoint == "fund_adj"
+    assert transport.calls[0][1]["params"] == {
+        "ts_code": "512480.SH", "start_date": "20260629", "end_date": "20260708",
+    }
+
+
+def test_fund_disclosure_requests_and_responses_reject_scope_errors_but_preserve_dividend_duplicates() -> None:
+    with pytest.raises(ValueError):
+        FundPortfolioRequest("512480.SH", "20250230").normalized()
+    with pytest.raises(ValueError):
+        FundDivRequest("510880.SH", "20250230").normalized()
+    with pytest.raises(ValueError):
+        FundAdjRequest("512480.SH", "20260708", "20260629").normalized()
+    with pytest.raises(ValueError):
+        FundAdjRequest("015915.OF", "20260629", "20260708").normalized()
+
+    portfolio_fields = [
+        "ts_code", "ann_date", "end_date", "symbol", "mkv", "amount",
+        "stk_mkv_ratio", "stk_float_ratio",
+    ]
+    wrong_portfolio = FakeTransport([TransportResponse(200, envelope([[
+        "512000.SH", "20250122", "20241231", "688981.SH", 10.0, 10, 1.0, 1.0,
+    ]], fields=portfolio_fields))])
+    with pytest.raises(ProviderProtocolError, match="outside the request"):
+        provider(wrong_portfolio).fetch_fund_portfolio(
+            FundPortfolioRequest("512480.SH", "20241231"),
+        )
+
+    dividend_fields = [
+        "ts_code", "ann_date", "imp_anndate", "base_date", "record_date", "ex_date",
+        "pay_date", "div_cash", "earpay_date", "net_ex_date",
+    ]
+    duplicate_dividend = FakeTransport([TransportResponse(200, envelope([
+        ["510880.SH", "20260116", "20260116", "20251231", "20260120", "20260121", "20260126", 0.143, None, None],
+        ["510880.SH", "20260116", "20260116", "20251231", "20260120", "20260121", "20260126", 0.143, None, None],
+    ], fields=dividend_fields))])
+    duplicate_result = provider(duplicate_dividend).fetch_fund_div(
+        FundDivRequest("510880.SH", "20260116"),
+    )
+    assert len(duplicate_result.rows) == 2
+    assert duplicate_result.rows[0] == duplicate_result.rows[1]
+    assert duplicate_result.provenance.row_count == 2
+
+    wrong_dividend_symbol = FakeTransport([TransportResponse(200, envelope([[
+        "510720.SH", "20260116", "20260116", "20251231", "20260120", "20260121",
+        "20260126", 0.143, None, None,
+    ]], fields=dividend_fields))])
+    with pytest.raises(ProviderProtocolError, match="another fund"):
+        provider(wrong_dividend_symbol).fetch_fund_div(FundDivRequest("510880.SH", "20260116"))
+
+    adjustment_fields = ["ts_code", "trade_date", "adj_factor"]
+    outside_adjustment = FakeTransport([TransportResponse(200, envelope([[
+        "512480.SH", "20260628", 1.9638,
+    ]], fields=adjustment_fields))])
+    with pytest.raises(ProviderProtocolError, match="outside the request"):
+        provider(outside_adjustment).fetch_fund_adj(
+            FundAdjRequest("512480.SH", "20260629", "20260708"),
         )
 
 

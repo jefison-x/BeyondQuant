@@ -105,6 +105,7 @@ import {
   fetchByqMarketDataCapabilities,
   fetchByqMarketIndustryComparison,
   fetchByqMarketFundResearch,
+  MARKET_FUND_RESEARCH_KINDS,
   fetchByqMarketValuation,
   type MarketDailyRequest,
   type MarketIndexDailyRequest,
@@ -1700,17 +1701,24 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         "Read a verified fund research window of up to 60 calendar days and 40 trading sessions.",
         "fund_nav_research is 015915.OF A shares. Use an explicit end-of-day as_of_date and optional unit_nav or adj_nav basis.",
         "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Do not convert those changes to cash flows.",
+        "fund_holdings_research reads the verified 512480.SH quarterly disclosure. Use 2024-12-31 for both dates and an explicit end-of-day as_of_date.",
+        "fund_dividend_research reads the verified 510880.SH dividend. Use 2026-01-16 for both dates and an explicit end-of-day as_of_date.",
+        "etf_split_research reads 512480.SH over 2026-06-29 through 2026-07-08. It distinguishes raw closes, split-adjusted returns and raw share units.",
         "Report unavailable observations and exact data version. Only an administrator prepares missing scopes. This tool does not call a provider.",
       ].join(" "),
       inputSchema: z.object({
-        scope_kind: z.enum(["fund_nav_research", "etf_price_share_research"]),
+        scope_kind: z.enum(MARKET_FUND_RESEARCH_KINDS),
         start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         nav_basis: z.enum(["unit_nav", "adj_nav"]).optional(),
         data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-      }).strict().refine(args => args.scope_kind === "fund_nav_research"
-        ? args.as_of_date !== undefined : args.as_of_date === undefined && args.nav_basis === undefined),
+      }).strict().refine(args => {
+        const needsCutoff = ["fund_nav_research", "fund_holdings_research", "fund_dividend_research"]
+          .includes(args.scope_kind);
+        return (args.as_of_date !== undefined) === needsCutoff
+          && (args.nav_basis === undefined || args.scope_kind === "fund_nav_research");
+      }),
     },
     (args, extra) => byqMarketFundResearch(args, extra),
   );

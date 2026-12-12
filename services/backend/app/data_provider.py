@@ -100,10 +100,21 @@ FUND_DAILY_FIELDS = (
     "change", "pct_chg", "vol", "amount",
 )
 FUND_SHARE_FIELDS = ("ts_code", "trade_date", "fd_share")
+FUND_PORTFOLIO_FIELDS = (
+    "ts_code", "ann_date", "end_date", "symbol", "mkv", "amount",
+    "stk_mkv_ratio", "stk_float_ratio",
+)
+FUND_DIV_FIELDS = (
+    "ts_code", "ann_date", "imp_anndate", "base_date", "record_date", "ex_date",
+    "pay_date", "div_cash", "earpay_date", "net_ex_date",
+)
 MAX_FUND_BASIC_ROWS = 15_000
 MAX_FUND_NAV_ROWS = 10_000
 MAX_FUND_DAILY_ROWS = 5_000
 MAX_FUND_SHARE_ROWS = 2_000
+MAX_FUND_PORTFOLIO_ROWS = 2_000
+MAX_FUND_DIV_ROWS = 2_000
+MAX_FUND_ADJ_ROWS = 2_000
 _MAX_FUND_RANGE_DAYS = 400
 _FUND_SYMBOL_PATTERN = re.compile(r"^[0-9]{6}\.(?:SH|SZ|OF)$")
 _LISTED_FUND_SYMBOL_PATTERN = re.compile(r"^[0-9]{6}\.(?:SH|SZ)$")
@@ -1087,6 +1098,69 @@ class FundShareRequest:
         return {"ts_code": self.ts_code, "start_date": self.start_date, "end_date": self.end_date}
 
 
+@dataclass(frozen=True)
+class FundPortfolioRequest:
+    """Exact listed-ETF portfolio disclosure request for one report period."""
+
+    ts_code: str
+    period: str
+
+    def normalized(self) -> "FundPortfolioRequest":
+        ts_code = str(self.ts_code).strip().upper()
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ValueError("fund portfolio ts_code must identify a listed ETF")
+        period = _validate_date(self.period, "period")
+        assert period is not None
+        return FundPortfolioRequest(ts_code, period)
+
+    def provider_params(self) -> dict[str, str]:
+        return {"ts_code": self.ts_code, "period": self.period}
+
+
+@dataclass(frozen=True)
+class FundDivRequest:
+    """Exact listed-ETF announcement cohort; the provider request is symbol scoped."""
+
+    ts_code: str
+    ann_date: str
+
+    def normalized(self) -> "FundDivRequest":
+        ts_code = str(self.ts_code).strip().upper()
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ValueError("fund dividend ts_code must identify a listed ETF")
+        ann_date = _validate_date(self.ann_date, "ann_date")
+        assert ann_date is not None
+        return FundDivRequest(ts_code, ann_date)
+
+    def provider_params(self) -> dict[str, str]:
+        # Keep the raw Tushare request to the known-supported symbol filter.
+        # fetch_fund_div applies the exact announcement-date scope locally.
+        return {"ts_code": self.ts_code}
+
+
+@dataclass(frozen=True)
+class FundAdjRequest:
+    """Bounded adjustment-factor request for one listed ETF."""
+
+    ts_code: str
+    start_date: str
+    end_date: str
+
+    def normalized(self) -> "FundAdjRequest":
+        ts_code = str(self.ts_code).strip().upper()
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ValueError("fund adjustment ts_code must identify a listed ETF")
+        start = _validate_date(self.start_date, "start_date")
+        end = _validate_date(self.end_date, "end_date")
+        assert start is not None and end is not None
+        if start > end or (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days > _MAX_FUND_RANGE_DAYS:
+            raise ValueError("fund adjustment range must be ordered and at most 401 days")
+        return FundAdjRequest(ts_code, start, end)
+
+    def provider_params(self) -> dict[str, str]:
+        return {"ts_code": self.ts_code, "start_date": self.start_date, "end_date": self.end_date}
+
+
 def _fund_values(fields: list[str], row: list[Any], contract: tuple[str, ...], label: str) -> dict[str, Any]:
     try:
         values = dict(zip(fields, row, strict=True))
@@ -1188,6 +1262,8 @@ class FundDailyBar:
     close: float | None
     vol: float | None
     amount: float | None
+    pre_close: float | None = None
+    pct_chg: float | None = None
 
     @classmethod
     def from_row(cls, fields: list[str], row: list[Any]) -> "FundDailyBar":
@@ -1197,15 +1273,153 @@ class FundDailyBar:
         if not _FUND_SYMBOL_PATTERN.fullmatch(ts_code):
             raise ProviderProtocolError("provider returned an invalid fund ts_code")
         trade_date = _provider_date(values["trade_date"], "trade_date")
-        rendered = _finite_values(values, ("open", "high", "low", "close", "vol", "amount"))
+        rendered = _finite_values(values, ("open", "high", "low", "close", "vol", "amount", "pre_close", "pct_chg"))
         return cls(ts_code, trade_date, rendered["open"], rendered["high"], rendered["low"],
-                   rendered["close"], rendered["vol"], rendered["amount"])
+                   rendered["close"], rendered["vol"], rendered["amount"],
+                   rendered["pre_close"], rendered["pct_chg"])
 
     def as_dict(self) -> dict[str, object]:
         return {
             "ts_code": self.ts_code, "trade_date": self.trade_date, "open": self.open,
             "high": self.high, "low": self.low, "close": self.close, "vol": self.vol,
             "amount": self.amount,
+            "pre_close": self.pre_close, "pct_chg": self.pct_chg,
+        }
+
+
+@dataclass(frozen=True)
+class FundPortfolioRow:
+    """One disclosed holding (mkv is yuan, amount is shares, ratios are percent)."""
+
+    ts_code: str
+    ann_date: str
+    end_date: str
+    symbol: str
+    mkv: float
+    amount: float
+    stk_mkv_ratio: float | None
+    stk_float_ratio: float | None
+
+    @classmethod
+    def from_row(cls, fields: list[str], row: list[Any]) -> "FundPortfolioRow":
+        values = _fund_values(fields, row, FUND_PORTFOLIO_FIELDS, "fund-portfolio")
+        ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
+        symbol = _bounded_provider_text(values["symbol"], "symbol", required=True)
+        assert ts_code is not None and symbol is not None
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ProviderProtocolError("provider returned a non-listed fund portfolio symbol")
+        if not _SYMBOL_PATTERN.fullmatch(symbol):
+            raise ProviderProtocolError("provider returned an invalid portfolio security symbol")
+        ann_date = _provider_date(values["ann_date"], "ann_date")
+        end_date = _provider_date(values["end_date"], "end_date")
+        if ann_date < end_date:
+            raise ProviderProtocolError("provider announced fund portfolio before its report date")
+        mkv = _number(values["mkv"])
+        amount = _number(values["amount"])
+        stk_mkv_ratio = _number(values.get("stk_mkv_ratio"))
+        stk_float_ratio = _number(values.get("stk_float_ratio"))
+        numeric_values = (mkv, amount, stk_mkv_ratio, stk_float_ratio)
+        if any(value is not None and (not math.isfinite(value) or value < 0) for value in numeric_values):
+            raise ProviderProtocolError("provider returned invalid fund portfolio values")
+        if mkv is None or amount is None:
+            raise ProviderProtocolError("provider omitted fund portfolio value or share amount")
+        return cls(ts_code, ann_date, end_date, symbol, mkv, amount, stk_mkv_ratio, stk_float_ratio)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "ts_code": self.ts_code,
+            "ann_date": self.ann_date,
+            "end_date": self.end_date,
+            "symbol": self.symbol,
+            "mkv": self.mkv,
+            "amount": self.amount,
+            "stk_mkv_ratio": self.stk_mkv_ratio,
+            "stk_float_ratio": self.stk_float_ratio,
+        }
+
+
+@dataclass(frozen=True)
+class FundDivRow:
+    """Fund cash-distribution row; div_cash is yuan per fund share."""
+
+    ts_code: str
+    ann_date: str
+    imp_anndate: str | None
+    base_date: str | None
+    record_date: str | None
+    ex_date: str | None
+    pay_date: str | None
+    div_cash: float | None
+    earpay_date: str | None
+    net_ex_date: str | None
+
+    @classmethod
+    def from_row(cls, fields: list[str], row: list[Any]) -> "FundDivRow":
+        values = _fund_values(fields, row, FUND_DIV_FIELDS, "fund-div")
+        ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
+        assert ts_code is not None
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ProviderProtocolError("provider returned a non-listed fund dividend symbol")
+        ann_date = _provider_date(values["ann_date"], "ann_date")
+        try:
+            imp_anndate = _optional_provider_date(values.get("imp_anndate"), "imp_anndate")
+            base_date = _optional_provider_date(values.get("base_date"), "base_date")
+            record_date = _optional_provider_date(values.get("record_date"), "record_date")
+            ex_date = _optional_provider_date(values.get("ex_date"), "ex_date")
+            pay_date = _optional_provider_date(values.get("pay_date"), "pay_date")
+            earpay_date = _optional_provider_date(values.get("earpay_date"), "earpay_date")
+            net_ex_date = _optional_provider_date(values.get("net_ex_date"), "net_ex_date")
+        except ProviderProtocolError as error:
+            raise ProviderProtocolError("provider returned an invalid fund dividend date") from error
+        div_cash = _number(values.get("div_cash"))
+        if div_cash is not None and (not math.isfinite(div_cash) or div_cash < 0):
+            raise ProviderProtocolError("provider returned an invalid fund dividend amount")
+        return cls(
+            ts_code, ann_date, imp_anndate, base_date, record_date, ex_date, pay_date,
+            div_cash, earpay_date, net_ex_date,
+        )
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "ts_code": self.ts_code,
+            "ann_date": self.ann_date,
+            "imp_anndate": self.imp_anndate,
+            "base_date": self.base_date,
+            "record_date": self.record_date,
+            "ex_date": self.ex_date,
+            "pay_date": self.pay_date,
+            "div_cash": self.div_cash,
+            "earpay_date": self.earpay_date,
+            "net_ex_date": self.net_ex_date,
+        }
+
+
+@dataclass(frozen=True)
+class FundAdjRow:
+    """ETF adjustment factor, a dimensionless multiplier keyed by trade date."""
+
+    ts_code: str
+    trade_date: str
+    adj_factor: float
+
+    @classmethod
+    def from_row(cls, fields: list[str], row: list[Any]) -> "FundAdjRow":
+        values = _fund_values(fields, row, ADJUSTMENT_FACTOR_FIELDS, "fund-adjustment")
+        ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
+        assert ts_code is not None
+        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ProviderProtocolError("provider returned a non-listed fund adjustment symbol")
+        trade_date = _provider_date(values["trade_date"], "trade_date")
+        adj_factor = _number(values.get("adj_factor"))
+        if adj_factor is None or not math.isfinite(adj_factor) or adj_factor <= 0:
+            raise ProviderProtocolError("provider returned an invalid fund adjustment factor")
+        return cls(ts_code, trade_date, adj_factor)
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "ts_code": self.ts_code,
+            "trade_date": self.trade_date,
+            "adj_factor": self.adj_factor,
         }
 
 
@@ -1259,6 +1473,24 @@ class FundDailyResult:
 @dataclass(frozen=True)
 class FundShareResult:
     rows: tuple[FundShareRow, ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True)
+class FundPortfolioResult:
+    rows: tuple[FundPortfolioRow, ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True)
+class FundDivResult:
+    rows: tuple[FundDivRow, ...]
+    provenance: Provenance
+
+
+@dataclass(frozen=True)
+class FundAdjResult:
+    rows: tuple[FundAdjRow, ...]
     provenance: Provenance
 
 
@@ -2044,6 +2276,69 @@ class TushareProvider:
         if len({(item.ts_code, item.trade_date) for item in items}) != len(items):
             raise ProviderProtocolError("provider returned duplicate fund-share rows")
         return FundShareResult(tuple(sorted(items, key=lambda item: item.trade_date)), provenance)
+
+    def fetch_fund_portfolio(self, request: FundPortfolioRequest) -> FundPortfolioResult:
+        normalized = request.normalized()
+        fields, rows, provenance = self._fetch_bounded_dataset(
+            "fund_portfolio", normalized.provider_params(),
+            FUND_PORTFOLIO_FIELDS, MAX_FUND_PORTFOLIO_ROWS,
+        )
+        items = tuple(FundPortfolioRow.from_row(fields, row) for row in rows)
+        if any(item.ts_code != normalized.ts_code or item.end_date != normalized.period for item in items):
+            raise ProviderProtocolError("provider returned fund portfolio outside the request")
+        if len({(item.ts_code, item.end_date, item.ann_date, item.symbol) for item in items}) != len(items):
+            raise ProviderProtocolError("provider returned duplicate fund portfolio rows")
+        return FundPortfolioResult(
+            tuple(sorted(items, key=lambda item: (item.ann_date, item.symbol))), provenance,
+        )
+
+    def fetch_fund_div(self, request: FundDivRequest) -> FundDivResult:
+        normalized = request.normalized()
+        fields, rows, provenance = self._fetch_bounded_dataset(
+            "fund_div", normalized.provider_params(), FUND_DIV_FIELDS, MAX_FUND_DIV_ROWS,
+        )
+        selected: list[FundDivRow] = []
+        for row in rows:
+            # A symbol-level sweep can contain many unrelated announcement
+            # cohorts. Validate each raw identity and announcement date before
+            # selection, then validate event-specific optional fields only for
+            # the exact requested cohort.
+            try:
+                values = dict(zip(fields, row, strict=True))
+            except ValueError as error:
+                raise ProviderProtocolError("provider fund-div row does not match its fields") from error
+            if "ts_code" not in values or "ann_date" not in values:
+                raise ProviderProtocolError("provider response omitted fund-div identity fields")
+            ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
+            assert ts_code is not None
+            if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+                raise ProviderProtocolError("provider returned an invalid fund dividend symbol")
+            ann_date = _provider_date(values["ann_date"], "ann_date")
+            if ts_code != normalized.ts_code:
+                raise ProviderProtocolError("provider returned fund dividends for another fund")
+            if ann_date == normalized.ann_date:
+                # Preserve raw duplicates. The domain layer merges only after
+                # checking economic equality and nonconflicting optional data.
+                selected.append(FundDivRow.from_row(fields, row))
+        return FundDivResult(
+            tuple(sorted(selected, key=lambda item: (
+                item.ann_date, item.ex_date or "", item.net_ex_date or "", item.base_date or "",
+            ))),
+            provenance,
+        )
+
+    def fetch_fund_adj(self, request: FundAdjRequest) -> FundAdjResult:
+        normalized = request.normalized()
+        fields, rows, provenance = self._fetch_bounded_dataset(
+            "fund_adj", normalized.provider_params(), ADJUSTMENT_FACTOR_FIELDS, MAX_FUND_ADJ_ROWS,
+        )
+        items = tuple(FundAdjRow.from_row(fields, row) for row in rows)
+        if any(item.ts_code != normalized.ts_code
+               or not normalized.start_date <= item.trade_date <= normalized.end_date for item in items):
+            raise ProviderProtocolError("provider returned fund adjustment factors outside the request")
+        if len({(item.ts_code, item.trade_date) for item in items}) != len(items):
+            raise ProviderProtocolError("provider returned duplicate fund adjustment rows")
+        return FundAdjResult(tuple(sorted(items, key=lambda item: item.trade_date)), provenance)
 
     def fetch_index_daily_basic(self, request: IndexDailyBasicRequest) -> IndexDailyBasicResult:
         normalized = request.normalized()

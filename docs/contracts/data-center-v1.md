@@ -156,6 +156,24 @@ observations do not establish complete coverage. Exact versions bind
 the selected scope and visibility. The tool cannot prepare data or
 provide automatic continuation and backtest input.
 
+[ADR-0126](../architecture/adr/ADR-0126-fund-disclosure-and-corporate-action-evidence.md)
+adds three exact-window administrator preparation scopes to the same MCP
+tool. Each has a separately versioned snapshot.
+
+| Scope | Inclusive request window | Read cutoff |
+| --- | --- | --- |
+| `fund_holdings_research` | `2024-12-31` to `2024-12-31` (512480.SH report period) | Required end-of-day `as_of_date` |
+| `fund_dividend_research` | `2026-01-16` to `2026-01-16` (510880.SH announcement date) | Required end-of-day `as_of_date` |
+| `etf_split_research` | `2026-06-29` to `2026-07-08` (512480.SH trading window) | Completed historical observations |
+
+Holdings use the approved quarterly disclosure and fund-asset-net-value
+denominator. Positions from the later annual report remain outside that
+snapshot. Dividend results keep announcement, record, ex-dividend and
+payment dates distinct. The split scope separates unadjusted closes,
+split-adjusted price comparisons and raw share counts. Disclosure rows
+become visible only from their announcement date under the declared
+end-of-day convention. Ordinary sessions read prepared evidence only.
+
 ## Task readiness
 
 `POST /api/product/data-center/readiness` 接受 1–20 个 canonical A-share symbols、闭区间日期和 `research|backtest` 使用场景。Gateway 只转发当前可信 browser principal/workspace；Backend 绑定最新 immutable Security Master snapshot，复用 lifecycle-aware requirement/assessment，并返回：

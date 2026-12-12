@@ -744,6 +744,27 @@ try {
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
 
+  const fundEventScopes = [
+    { scope_kind: "fund_holdings_research", start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-22" },
+    { scope_kind: "fund_dividend_research", start_date: "2026-01-16", end_date: "2026-01-16", as_of_date: "2026-01-16" },
+    { scope_kind: "etf_split_research", start_date: "2026-06-29", end_date: "2026-07-08" },
+  ];
+  for (const scope of fundEventScopes) {
+    const before = requests.length;
+    const result = await acp.value.callTool({ name: "byq_market_fund_research", arguments: scope });
+    assert.equal(result.isError, false);
+    assert.deepEqual(requests.slice(before).map(request => request.path), [
+      "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
+    ]);
+    assert.deepEqual(requests[before + 1]?.body, scope);
+  }
+  const beforeInvalid = requests.length;
+  const invalidFundEvent = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    ...fundEventScopes[0], nav_basis: "unit_nav",
+  } });
+  assert.equal(invalidFundEvent.isError, true);
+  assert.equal(requests.length, beforeInvalid);
+
   const beforeIndexValuationRead = requests.length;
   const indexValuationRead = await acp.value.callTool({ name: "byq_market_index_daily", arguments: {
     symbols: ["000905.SH"], start_date: "2021-11-29", end_date: "2026-11-24",

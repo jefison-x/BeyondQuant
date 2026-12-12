@@ -12,6 +12,7 @@ from app.credentials import CredentialStore
 from app.data_demand import DataDemandStore
 from app.data_sync import DataSyncLeaseLost, DataSyncStore
 from app.industry_market_data import IndustryMarketDataStore
+from app.fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore
 from app.fund_research import FUND_RESEARCH_KINDS, FundResearchStore
 from app.industry_preparation import INDUSTRY_REPAIR_KINDS, prepare_industry_comparison
 from app.market_automation import (
@@ -54,6 +55,7 @@ def main() -> int:
     readiness = MarketReadinessStore.from_env()
     industry = IndustryMarketDataStore.from_env()
     funds = FundResearchStore.from_env()
+    fund_events = FundEventResearchStore.from_env()
     securities = SecurityMasterStore.from_env()
     pool_producers = StockPoolProducerStore.from_env()
     running = True
@@ -117,14 +119,16 @@ def main() -> int:
             if repair is not None:
                 try:
                     requirement = dict(repair["requirement_json"])
-                    if requirement.get("kind") in FUND_RESEARCH_KINDS:
+                    kind = requirement.get("kind")
+                    if kind in (*FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
                         if not str(repair["requested_by"]).startswith("research-preparation:"):
                             raise ValueError("fund research preparation requires a Data Center administrator")
-                        error = funds.prepare(requirement, automation=automation, calendar=industry,
+                        store = fund_events if kind in FUND_EVENT_KINDS else funds
+                        error = store.prepare(requirement, automation=automation, calendar=industry,
                                               provider_factory=provider_factory)
                         automation.complete_data_repair(str(repair["request_id"]), error=error)
                         continue
-                    if requirement.get("kind") in INDUSTRY_REPAIR_KINDS:
+                    if kind in INDUSTRY_REPAIR_KINDS:
                         if not str(repair["requested_by"]).startswith("research-preparation:"):
                             raise ValueError("SW2021 preparation requires a Data Center administrator")
                         error = prepare_industry_comparison(
@@ -356,6 +360,7 @@ def main() -> int:
         research.close()
         readiness.close()
         funds.close()
+        fund_events.close()
         securities.close()
         market.close()
         automation.close()

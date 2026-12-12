@@ -30,8 +30,13 @@ export type MarketIndustryComparisonRequest = {
   data_version?: string;
 };
 
+export const MARKET_FUND_RESEARCH_KINDS = [
+  "fund_nav_research", "etf_price_share_research", "fund_holdings_research",
+  "fund_dividend_research", "etf_split_research",
+] as const;
+
 export type MarketFundResearchRequest = {
-  scope_kind: "fund_nav_research" | "etf_price_share_research";
+  scope_kind: typeof MARKET_FUND_RESEARCH_KINDS[number];
   start_date: string;
   end_date: string;
   as_of_date?: string;

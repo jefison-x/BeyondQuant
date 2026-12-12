@@ -4,6 +4,18 @@ from datetime import datetime, timezone
 
 from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
 from .db import execute, fetch_one
+from .fund_event_research import (
+    DIVIDEND_ANNOUNCEMENT_DATE,
+    DIVIDEND_KIND,
+    DIVIDEND_SYMBOL,
+    HOLDINGS_KIND,
+    HOLDINGS_REPORT_DATE,
+    HOLDINGS_SYMBOL,
+    SPLIT_END_DATE,
+    SPLIT_KIND,
+    SPLIT_START_DATE,
+    SPLIT_SYMBOL,
+)
 from .fund_research import ETF_PRICE_SHARE_KIND, FUND_NAV_KIND, MAX_FUND_CALENDAR_DAYS, MAX_FUND_SESSIONS
 from .index_history import (
     INDEX_PAGE_DEFAULT,
@@ -89,6 +101,36 @@ _DATASETS = (
         "max_calendar_days": MAX_FUND_CALENDAR_DAYS, "max_verified_sessions": MAX_FUND_SESSIONS,
     },
     {
+        "id": HOLDINGS_KIND, "label": "国联安半导体 ETF 四季报持仓", "endpoint": "fund_portfolio",
+        "market": "上交所 ETF", "asset_type": "fund", "modes": ["as_of"], "symbols": [HOLDINGS_SYMBOL],
+        "fields": ["report_period", "report_announcement_date", "report_scope", "positions",
+                   "concentration_denominator", "index_top10_nav_ratio_percent", "official_sector_summary"],
+        "units": {"market_value_cny": "cny", "amount": "shares", "index_top10_nav_ratio_percent": "percent"},
+        "qualification_window": {"start_date": HOLDINGS_REPORT_DATE, "end_date": HOLDINGS_REPORT_DATE},
+        "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
+        "admin_preparation_scope": HOLDINGS_KIND,
+    },
+    {
+        "id": DIVIDEND_KIND, "label": "上证红利 ETF 现金分红", "endpoint": "fund_div",
+        "market": "上交所 ETF", "asset_type": "fund", "modes": ["as_of"], "symbols": [DIVIDEND_SYMBOL],
+        "fields": ["ann_date", "record_date", "ex_date", "pay_date", "div_cash", "timeline"],
+        "units": {"div_cash": "cny_per_share"},
+        "qualification_window": {"start_date": DIVIDEND_ANNOUNCEMENT_DATE, "end_date": DIVIDEND_ANNOUNCEMENT_DATE},
+        "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
+        "admin_preparation_scope": DIVIDEND_KIND,
+    },
+    {
+        "id": SPLIT_KIND, "label": "国联安半导体 ETF 份额拆分", "endpoint": "fund_adj",
+        "market": "上交所 ETF", "asset_type": "fund", "modes": ["series"], "symbols": [SPLIT_SYMBOL],
+        "fields": ["trade_date", "raw_close_cny", "adj_factor", "factor_adjusted_close_cny",
+                   "split_adjusted_price_reference_return_20260702_to_20260703", "share_ten_thousand"],
+        "units": {"raw_close_cny": "cny_per_share", "share_ten_thousand": "ten_thousand_shares",
+                  "adj_factor": "ratio", "split_adjusted_price_reference_return_20260702_to_20260703": "ratio"},
+        "qualification_window": {"start_date": SPLIT_START_DATE, "end_date": SPLIT_END_DATE},
+        "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
+        "admin_preparation_scope": SPLIT_KIND,
+    },
+    {
         "id": "sw2021_comparison", "label": "申万一级与宽基对照", "endpoint": "sw_daily",
         "market": "申万一级、沪深 300、中证 500、中证 1000", "asset_type": "index", "modes": ["series"],
         "symbols": list(COMPARISON_INDEXES),
@@ -171,6 +213,14 @@ def market_data_capabilities(connection) -> dict[str, object]:
               AND (:series <> 'nav' OR observation.value ->> 'ann_date'
                   < to_char(now() AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD'))
         """, {"scope_kind": scope_kind, "series": series, "date_field": date_field}))
+    for scope_kind, date_field in (
+        (HOLDINGS_KIND, "report_period"), (DIVIDEND_KIND, "announcement_date"), (SPLIT_KIND, "trade_date"),
+    ):
+        bounds[scope_kind] = (date_field, fetch_one(connection, """
+            SELECT start_date, end_date FROM market_fund_event_research_snapshots
+            WHERE scope_kind=:scope_kind AND snapshot_json->>'coverage_complete'='true'
+            ORDER BY imported_at DESC, data_version DESC LIMIT 1
+        """, {"scope_kind": scope_kind}))
     index_windows = []
     for symbol in sorted(SUPPORTED_INDEX_HISTORY_SYMBOLS):
         result = fetch_one(connection, """

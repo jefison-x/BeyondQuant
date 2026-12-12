@@ -796,7 +796,7 @@ export interface MarketDataCapabilities {
     read_tool: string;
     backtest_use: "bars" | "declared_fields" | "benchmark" | "not_eligible";
     observed_coverage: {
-      date_field: "trade_date" | "announcement_date" | "nav_date";
+      date_field: "trade_date" | "announcement_date" | "nav_date" | "report_period";
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
     };
     research_contract?: {

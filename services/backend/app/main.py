@@ -20,6 +20,7 @@ from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, 
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
 from .industry_market_data import IndustryMarketDataStore
+from .fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore, fund_event_preparation_requirement
 from .fund_research import FUND_RESEARCH_KINDS, FundResearchStore, fund_preparation_requirement
 from .industry_preparation import INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, industry_preparation_requirement
 from .business_job import project_business_job
@@ -436,6 +437,7 @@ data_demand_store = DataDemandStore.from_env()
 market_automation_store = MarketAutomationStore.from_env()
 industry_market_data_store = IndustryMarketDataStore.from_env()
 fund_research_store = FundResearchStore.from_env()
+fund_event_research_store = FundEventResearchStore.from_env()
 security_master_store = SecurityMasterStore.from_env()
 conversation_store = ConversationCatalogStore.from_env()
 research_data_continuation_store = ResearchDataContinuationStore.from_env()
@@ -1719,11 +1721,19 @@ def research_fund(payload: dict[str, Any], request: Request) -> dict[str, object
     })
 
     def read():
-        requirement = fund_preparation_requirement({
+        request_scope = {
             key: payload.get(key) for key in ("scope_kind", "start_date", "end_date")
-        })
+        }
+        if request_scope["scope_kind"] in FUND_EVENT_KINDS:
+            if "nav_basis" in payload:
+                raise ValueError("fund event research does not accept a NAV basis")
+            return fund_event_research_store.read(
+                fund_event_preparation_requirement(request_scope), calendar=industry_market_data_store,
+                as_of_date=payload.get("as_of_date"), data_version=payload.get("data_version"),
+            )
         return fund_research_store.read(
-            requirement, calendar=industry_market_data_store, as_of_date=payload.get("as_of_date"),
+            fund_preparation_requirement(request_scope), calendar=industry_market_data_store,
+            as_of_date=payload.get("as_of_date"),
             nav_basis=payload.get("nav_basis"), data_version=payload.get("data_version"),
         )
 
@@ -2828,9 +2838,14 @@ def create_research_preparation(payload: dict[str, Any], request: Request) -> di
     """Queue one admin-confirmed, bounded research data requirement idempotently."""
 
     actor, _role = _require_data_admin(request)
-    if payload.get("scope_kind") in (*INDUSTRY_REPAIR_KINDS, *FUND_RESEARCH_KINDS):
-        builder = (fund_preparation_requirement if payload["scope_kind"] in FUND_RESEARCH_KINDS
-                   else industry_preparation_requirement)
+    scope_kind = payload.get("scope_kind")
+    if scope_kind in (*INDUSTRY_REPAIR_KINDS, *FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
+        if scope_kind in FUND_EVENT_KINDS:
+            builder = fund_event_preparation_requirement
+        elif scope_kind in FUND_RESEARCH_KINDS:
+            builder = fund_preparation_requirement
+        else:
+            builder = industry_preparation_requirement
         requirement = _market_research_read(lambda: builder(payload))
         record = _market_automation_call(lambda: market_automation_store.request_data_repair(
             requirement=requirement, requested_by=f"research-preparation:{actor}", retry_terminal=False,
@@ -2907,6 +2922,10 @@ def _research_preparation_receipt(record: dict[str, object]) -> dict[str, object
             "fund_requires_two_sessions": "基金比较至少需要两个已核验的开市日。",
             "fund_too_many_sessions": "基金研究窗口最多包含 40 个交易日。",
             "fund_coverage_incomplete": "基金观测仍有缺行或日期无法核验。",
+            "fund_event_not_historical": "基金事件准备仅接受已完成的历史日期。",
+            "fund_event_calendar_incomplete": "基金事件交易日历覆盖不足。",
+            "fund_event_no_sessions": "基金事件窗口没有已核验交易日。",
+            "fund_event_coverage_incomplete": "基金事件缺少来源证据或与已核验公告不一致。",
             "session_repair_failed": "目标交易日数据同步失败；检查数据中心同步任务后，可确认范围并重试。",
             "readiness_not_satisfied": "任务结束后该范围仍有缺项；请复查缺项，再确认是否重新准备。",
             "readiness_assessment_failed": "数据就绪检查暂时失败；请检查数据服务状态后再重试。",
@@ -2948,7 +2967,7 @@ def retry_research_preparation(
     requirement = record.get("requirement_json")
     if not isinstance(requirement, dict):
         raise HTTPException(status_code=503, detail="market data requirement is unavailable")
-    if requirement.get("kind") not in (*INDUSTRY_REPAIR_KINDS, *FUND_RESEARCH_KINDS):
+    if requirement.get("kind") not in (*INDUSTRY_REPAIR_KINDS, *FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
         try:
             assessment = market_readiness_store.assess(requirement)
         except ValueError as error:
