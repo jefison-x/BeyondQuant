@@ -826,35 +826,40 @@ def test_generic_capability_demand_rejects_unregistered_or_extra_scope(monkeypat
     assert client.post("/v1/agent/data-demands", json={**base, "data_requirements": {"benchmark": "000300.SH"}}).status_code == 422
 
 
-def test_fund_nav_admission_queues_only_the_exact_missing_scope(monkeypatch):
+@pytest.mark.parametrize(("kind", "symbol", "other_symbol", "nav_fields"), [
+    ("fund_nav_research", "015915.OF", "512480.SH", {"as_of_date": "20261113", "nav_basis": "unit_nav"}),
+    ("etf_price_share_research", "512480.SH", "015915.OF", {}),
+])
+def test_fund_admission_queues_only_the_exact_missing_scope(monkeypatch, kind, symbol, other_symbol, nav_fields):
     context = {"owner_principal": "alice", "workspace_id": "workspace-demand"}
-    payload = {"symbols": ["015915.OF"], "start_date": "2026-11-05", "end_date": "2026-11-13"}
+    payload = {"symbols": [symbol], "start_date": "2026-11-05", "end_date": "2026-11-13"}
     record = {}
 
     def submit(**kwargs):
         record.update(kwargs)
-        return {"demand_id": "data-nav"}, True
+        return {"demand_id": "data-fund"}, True
 
     monkeypatch.setattr(main.data_demand_store, "submit_conversation_preparation", submit)
     monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": "not_prepared"})
-    result, created = main._submit_conversation_fund_nav_preparation(
-        payload, context, idempotency_key="fund-nav-test", on_submit=None,
+    result, created = main._submit_conversation_fund_preparation(
+        payload, context, kind=kind, idempotency_key="fund-test", on_submit=None,
     )
-    assert result == {"demand_id": "data-nav"} and created
+    assert result == {"demand_id": "data-fund"} and created
     assert record["scope"] == {
-        "asset_type": "fund", "symbols": ["015915.OF"], "use_case": "research",
-        "start_date": "20261105", "end_date": "20261113", "as_of_date": "20261113", "nav_basis": "unit_nav",
+        "asset_type": "fund", "symbols": [symbol], "use_case": "research",
+        "start_date": "20261105", "end_date": "20261113", **nav_fields,
     }
-    assert record["requirement"]["kind"] == "fund_nav_research"
+    assert record["requirement"]["kind"] == kind
     record.clear()
-    monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": "not_published"})
-    result, created = main._submit_conversation_fund_nav_preparation(
-        payload, context, idempotency_key="fund-nav-test", on_submit=None,
-    )
-    assert result["status"] == "not_published" and not created and not record
-    with pytest.raises(ValueError, match="015915.OF"):
-        main._submit_conversation_fund_nav_preparation(
-            {**payload, "symbols": ["512480.SH"]}, context, idempotency_key="fund-nav-test", on_submit=None,
+    for state in ("ready", "not_published", "insufficient_sessions"):
+        monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": state})
+        result, created = main._submit_conversation_fund_preparation(
+            payload, context, kind=kind, idempotency_key="fund-test", on_submit=None,
+        )
+        assert result["status"] == state and not created and not record
+    with pytest.raises(ValueError, match=symbol):
+        main._submit_conversation_fund_preparation(
+            {**payload, "symbols": [other_symbol]}, context, kind=kind, idempotency_key="fund-test", on_submit=None,
         )
 
 

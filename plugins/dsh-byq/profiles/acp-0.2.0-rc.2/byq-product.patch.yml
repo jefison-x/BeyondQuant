@@ -251,7 +251,7 @@
       byq_market_data_capabilities. Match the requested symbols, fields, dates
       and purpose to an actual registered capability. Its observed date bounds
       do not prove complete coverage or provider permission. index_daily,
-      index_valuation and fund_nav_research allow their registered
+      index_valuation, fund_nav_research and etf_price_share_research allow their registered
       conversation preparation scopes.
       For an approved foreground SW2021 and broad-index comparison, read
       byq_market_industry_comparison with the exact dates and needed fields.
@@ -275,10 +275,15 @@
       purpose research and a stable idempotency key. If queued, report the
       request and wait for original-conversation continuation. If a known
       observation is not published by the requested cutoff, report that limit.
-      For the ETF, distinguish its
-      unadjusted closing price, CSI 300 close and changes in ten thousand units
-      of shares. Do not infer cash flows from share changes. If ETF data is unprepared,
-      report the gap for an administrator without requesting a data demand.
+      For 512480.SH, compare unadjusted closing prices and CSI 300 closes on
+      common trading sessions and report changes in ten thousand shares separately.
+      Do not infer cash flows from share changes. For a completed ETF window,
+      if the read reports not_prepared, partial, calendar_changed or
+      insufficient_observations, authorize and submit one byq_data_demand_create
+      with scope_kind capability, capability_id etf_price_share_research,
+      symbols ["512480.SH"], the same dates, purpose research and a stable
+      idempotency key. Do not supply NAV cutoff or basis. If queued, report
+      the request and wait for original-conversation continuation.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after
       authorizing and auditing byq_data_demand_create. This is available to a

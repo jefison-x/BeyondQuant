@@ -97,7 +97,7 @@ _DATASETS = (
                   "etf_price_return_ratio": "ratio", "benchmark_price_return_ratio": "ratio",
                   "share_change_ratio": "ratio"},
         "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
-        "admin_preparation_scope": ETF_PRICE_SHARE_KIND,
+        "admin_preparation_scope": ETF_PRICE_SHARE_KIND, "preparation_scope": ETF_PRICE_SHARE_KIND,
         "max_calendar_days": MAX_FUND_CALENDAR_DAYS, "max_verified_sessions": MAX_FUND_SESSIONS,
     },
     {
@@ -169,7 +169,7 @@ def capability_preparation_scope(capability_id: object) -> str | None:
     return next((item["preparation_scope"] for item in _DATASETS
                  if item["id"] == capability_id
                  and item.get("preparation_scope") in {
-                     "conversation_index_history", "conversation_index_valuation", FUND_NAV_KIND,
+                     "conversation_index_history", "conversation_index_valuation", FUND_NAV_KIND, ETF_PRICE_SHARE_KIND,
                  }), None)
 
 

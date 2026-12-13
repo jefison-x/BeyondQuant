@@ -55,7 +55,7 @@ def main() -> int:
     industry = IndustryMarketDataStore.from_env()
     funds = FundResearchStore.from_env()
     readiness = MarketReadinessStore(
-        fund_nav_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
+        fund_research_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
     )
     fund_events = FundEventResearchStore.from_env()
     securities = SecurityMasterStore.from_env()
@@ -124,19 +124,21 @@ def main() -> int:
                     kind = requirement.get("kind")
                     if kind in (*FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
                         requested_by = str(repair["requested_by"])
-                        conversation_nav = kind == FUND_NAV_KIND and requested_by == CONVERSATION_REPAIR_ACTOR
-                        if not conversation_nav and not requested_by.startswith("research-preparation:"):
+                        conversation_fund = kind in FUND_RESEARCH_KINDS and requested_by == CONVERSATION_REPAIR_ACTOR
+                        if not conversation_fund and not requested_by.startswith("research-preparation:"):
                             raise ValueError("fund research preparation requires a Data Center administrator")
-                        if conversation_nav:
+                        if conversation_fund:
                             state = readiness.assess(requirement)["state"]
                             if state in {"ready", "not_published"}:
-                                automation.complete_data_repair(str(repair["request_id"]),
-                                    error="fund_nav_not_published" if state == "not_published" else None)
+                                error = None
+                                if state == "not_published":
+                                    error = "fund_nav_not_published" if kind == FUND_NAV_KIND else "fund_not_historical"
+                                automation.complete_data_repair(str(repair["request_id"]), error=error)
                                 continue
                         store = fund_events if kind in FUND_EVENT_KINDS else funds
                         error = store.prepare(requirement, automation=automation, calendar=industry,
                                               provider_factory=provider_factory)
-                        if (conversation_nav and error in {None, "fund_coverage_incomplete"}
+                        if (conversation_fund and kind == FUND_NAV_KIND and error in {None, "fund_coverage_incomplete"}
                                 and readiness.assess(requirement)["state"] == "not_published"):
                             error = "fund_nav_not_published"
                         automation.complete_data_repair(str(repair["request_id"]), error=error)

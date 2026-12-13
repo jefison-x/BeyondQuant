@@ -114,9 +114,16 @@ contract; `index_valuation` maps to the existing CSI 500 valuation contract and
 requires the same selected `fields`. Under ADR-0127, `fund_nav_research`
 accepts exactly `["015915.OF"]` and a closed historical window with its end
 date as the end-of-day announcement cutoff. That preparation uses unit NAV.
-A sealed continuation may read only the same dates, cutoff, basis and pinned
-fund data version. Backend rejects other capability IDs,
-extra fields and any scope outside the original permissions. Existing specific
+A sealed NAV continuation may read only the same dates, cutoff, basis and
+pinned fund data version. `etf_price_share_research` accepts exactly
+`["512480.SH"]` for its registered historical window. It prepares unadjusted
+ETF closes, corresponding CSI 300 closes and ETF share counts in ten
+thousand shares. All three series must cover every verified session before
+the continuation can run. Both fund capabilities accept up to 60 inclusive
+calendar days and 40 verified sessions, with at least two verified sessions.
+A sealed ETF read uses the original dates and pinned fund data version.
+Backend rejects extra fields, unregistered capability IDs and scopes outside
+the original permissions. Existing specific
 scope kinds, in-flight demands, historical receipts and data versions remain
 readable. The capability alias uses the original Agent ingress proof and
 continuation binding; it does not create another worker or synchronization path.

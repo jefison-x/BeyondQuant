@@ -20,6 +20,8 @@ from .domain_call_admission import (
     _FUND_NAV_TOOL, _INDEX_HISTORY_TOOL, _canonical_acp_arguments, _require_research_continuation_arguments,
 )
 
+from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
+
 
 _ROOT = re.compile(r"^[0-9a-f]{32}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -151,16 +153,30 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "不要复用前一轮的 run_id，也不要传 parent_run_id。"
         )
         if scope.get("asset_type") == "fund":
-            arguments = {"scope_kind": "fund_nav_research", "nav_basis": "unit_nav", "data_version": data_version}
-            for key in ("start_date", "end_date", "as_of_date"):
+            symbol = scope["symbols"][0]
+            etf = symbol == ETF_SYMBOL
+            arguments = {
+                "scope_kind": ETF_PRICE_SHARE_KIND if etf else FUND_NAV_KIND,
+                "data_version": data_version,
+            }
+            date_fields = ("start_date", "end_date")
+            if not etf:
+                arguments["nav_basis"] = "unit_nav"
+                date_fields += ("as_of_date",)
+            for key in date_fields:
                 day = scope[key]
                 arguments[key] = f"{day[:4]}-{day[4:6]}-{day[6:]}"
             serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            checks = (
+                "使用共同交易日的未复权收盘价与沪深300收盘点位及其区间涨跌幅。"
+                "单独报告期初、期末份额及变化，单位为万份，不从份额变化推定资金流。"
+                if etf else "核对公告截止日、可见观测数、收益和最大回撤。"
+            )
             return (
                 start + "调用 byq_agent_authorize，action 填 byq_market_fund_research，"
-                "resource_type 填 market_data，resource_id 填 015915.OF。"
-                f"然后使用该只读工具和精确参数 {serialized} 复读已核验单位净值。"
-                "核对公告截止日、可见观测数、收益和最大回撤，再回答原问题并引用实际数据版本。"
+                f"resource_type 填 market_data，resource_id 填 {symbol}。"
+                f"然后使用该只读工具和精确参数 {serialized} 复读已核验数据。"
+                + checks + "回答原问题并引用实际数据版本。"
                 "若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
             )
         if scope.get("asset_type") == "index":
@@ -220,11 +236,16 @@ class ResearchDataContinuationStore(PgStoreMixin):
             if len(requirements) != 1 or not isinstance(requirements[0], dict):
                 return None
             requirement = requirements[0]
-            if (requirement.get("kind") != "fund_nav_research"
-                    or scope.get("symbols") != ["015915.OF"] or scope.get("nav_basis") != "unit_nav"
+            kind = requirement.get("kind")
+            if (not isinstance(kind, str) or kind not in FUND_RESEARCH_SYMBOLS
+                    or scope.get("symbols") != [FUND_RESEARCH_SYMBOLS[kind]]
                     or scope.get("start_date") != requirement.get("start_date")
-                    or scope.get("as_of_date") != scope.get("end_date")
                     or scope.get("end_date") != requirement.get("end_date")):
+                return None
+            if kind == FUND_NAV_KIND:
+                if scope.get("nav_basis") != "unit_nav" or scope.get("as_of_date") != scope.get("end_date"):
+                    return None
+            elif {"nav_basis", "as_of_date"} & scope.keys():
                 return None
             assessment = readiness_store.assess(requirement)
             digest = assessment.get("ready_input_sha256")

@@ -5,7 +5,7 @@
 - Date: 2026-12-11
 - Scope: BYQ 0.9.6 第三批的首个切片。
 - Depends on: [ADR-0122](ADR-0122-data-capability-discovery-and-bounded-demand.md)、[ADR-0120](ADR-0120-conversation-index-history-preparation.md)。
-- Amended by: [ADR-0127](ADR-0127-research-sync-and-operations-boundaries.md) 允许已核验的 015915.OF 单位净值范围在普通会话自动补数及绑定版本续研。
+- Amended by: [ADR-0127](ADR-0127-research-sync-and-operations-boundaries.md) 允许已核验的 015915.OF 单位净值以及 512480.SH 场内价格、沪深 300 对照和份额范围在普通会话自动补数及绑定版本续研。
 
 ## 隔离来源核验
 

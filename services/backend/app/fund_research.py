@@ -19,9 +19,10 @@ from .market_readiness import _hash, _research_date, _source_provenance, _verifi
 
 FUND_NAV_KIND = "fund_nav_research"
 ETF_PRICE_SHARE_KIND = "etf_price_share_research"
-FUND_RESEARCH_KINDS = (FUND_NAV_KIND, ETF_PRICE_SHARE_KIND)
 FUND_NAV_SYMBOL = "015915.OF"
 ETF_SYMBOL = "512480.SH"
+FUND_RESEARCH_SYMBOLS = {FUND_NAV_KIND: FUND_NAV_SYMBOL, ETF_PRICE_SHARE_KIND: ETF_SYMBOL}
+FUND_RESEARCH_KINDS = tuple(FUND_RESEARCH_SYMBOLS)
 ETF_BENCHMARK = "000300.SH"
 MAX_FUND_CALENDAR_DAYS = 60
 MAX_FUND_SESSIONS = 40
@@ -327,8 +328,7 @@ class FundResearchStore(PgStoreMixin):
 
     def assess_conversation(self, requirement: dict, *, calendar) -> dict[str, object]:
         frozen = _validated_requirement(requirement)
-        if frozen["kind"] != FUND_NAV_KIND:
-            raise ValueError("only fund NAV has a conversation preparation contract")
+        nav = frozen["kind"] == FUND_NAV_KIND
         start, end = frozen["start_date"], frozen["end_date"]
         if end >= datetime.now(_TIMEZONE).strftime("%Y%m%d"):
             return {"state": "not_published"}
@@ -339,14 +339,20 @@ class FundResearchStore(PgStoreMixin):
         if count < 2:
             return {"state": "no_sessions" if not count else "insufficient_sessions"}
         if count > MAX_FUND_SESSIONS:
-            raise ValueError("fund NAV preparation exceeds 40 verified trading days")
-        result = self.read(frozen, calendar=calendar, as_of_date=end, nav_basis="unit_nav")
-        observed = int(result.get("visible_value_count", 0))
-        known_unpublished = result.get("unpublished_nav_dates", [])
-        state = "not_published" if known_unpublished else result["state"]
+            raise ValueError("fund preparation exceeds 40 verified trading days")
+        if nav:
+            result = self.read(frozen, calendar=calendar, as_of_date=end, nav_basis="unit_nav")
+            required_cells = count
+            missing_cells = max(0, count - int(result.get("visible_value_count", 0)))
+        else:
+            result = self.read(frozen, calendar=calendar)
+            required_cells = 3 * count
+            gaps = result.get("missing")
+            missing_cells = sum(len(days) for days in gaps.values()) if isinstance(gaps, dict) else required_cells
+        state = "not_published" if result.get("unpublished_nav_dates") else result["state"]
         return {
-            "state": state, "required_session_count": count, "required_cell_count": count,
-            "missing_count": max(0, count - observed), "ready_input_sha256": result.get("data_version"),
+            "state": state, "required_session_count": count, "required_cell_count": required_cells,
+            "missing_count": missing_cells, "ready_input_sha256": result.get("data_version"),
         }
 
     def read(

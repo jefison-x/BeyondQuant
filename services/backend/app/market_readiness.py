@@ -467,7 +467,7 @@ class MarketReadinessStore(PgStoreMixin):
 
     def __init__(
         self, database_url: str | None = None, *,
-        fund_nav_assessor: Callable[[dict[str, object]], dict[str, object]] | None = None,
+        fund_research_assessor: Callable[[dict[str, object]], dict[str, object]] | None = None,
     ) -> None:
         from .index_indicators import IndexIndicatorStore
 
@@ -475,7 +475,7 @@ class MarketReadinessStore(PgStoreMixin):
             super().__init__(database_url)
             self._backfill_index_snapshot_evidence()
             self.index_indicators = IndexIndicatorStore(self.database_url)
-            self._fund_nav_assessor = fund_nav_assessor
+            self._fund_research_assessor = fund_research_assessor
         except SQLAlchemyError as error:
             raise MarketReadinessPersistenceError("market readiness storage is unavailable") from error
 
@@ -1863,8 +1863,10 @@ class MarketReadinessStore(PgStoreMixin):
             return response
 
     def assess(self, requirement: dict[str, object]) -> dict[str, object]:
-        if requirement.get("kind") == "fund_nav_research" and self._fund_nav_assessor is not None:
-            return self._fund_nav_assessor(requirement)
+        from .fund_research import FUND_RESEARCH_KINDS
+
+        if requirement.get("kind") in FUND_RESEARCH_KINDS and self._fund_research_assessor is not None:
+            return self._fund_research_assessor(requirement)
         if requirement.get("kind") == "index_valuation":
             return self.index_indicators.history_assess(requirement)
         if requirement.get("kind") == "index_history":

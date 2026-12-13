@@ -10,6 +10,7 @@ from contextlib import nullcontext
 
 from packages.contracts.domain_call_admission import call_evidence_receipt, request_evidence, validate_call_evidence
 from .db import execute, fetch_one
+from .fund_research import FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 
 
 _ACP_SESSION_ID = re.compile(
@@ -53,14 +54,18 @@ def _require_research_continuation_arguments(
         raise AgentUnauthorized("automatic research continuation is outside its verified data scope")
 
     index_history = isinstance(scope, dict) and scope.get("asset_type") == "index"
-    fund_nav = isinstance(scope, dict) and scope.get("asset_type") == "fund"
-    read_tools = {_FUND_NAV_TOOL} if fund_nav else {_INDEX_HISTORY_TOOL} if index_history else _RESEARCH_CONTINUATION_READ_TOOLS
+    fund_scope = isinstance(scope, dict) and scope.get("asset_type") == "fund"
+    fund_kind = next((kind for kind, symbol in FUND_RESEARCH_SYMBOLS.items()
+                      if fund_scope and scope.get("symbols") == [symbol]), None)
+    if fund_scope and fund_kind is None:
+        denied()
+    read_tools = {_FUND_NAV_TOOL} if fund_scope else {_INDEX_HISTORY_TOOL} if index_history else _RESEARCH_CONTINUATION_READ_TOOLS
 
     def resource_type_matches(action: str, resource_type: object) -> bool:
         if not isinstance(resource_type, (str, type(None))):
             return False
         return resource_type in {None, "market_data", action.removeprefix("byq_")} or (
-            fund_nav and action == _FUND_NAV_TOOL and resource_type == "fund_nav_research"
+            fund_scope and action == _FUND_NAV_TOOL and resource_type == fund_kind
         )
 
     if tool_name in _RESEARCH_CONTINUATION_BOOTSTRAP_TOOLS:
@@ -100,15 +105,20 @@ def _require_research_continuation_arguments(
     if tool_name not in read_tools or not isinstance(scope, dict):
         denied()
 
-    if fund_nav:
-        date_fields = ("start_date", "end_date", "as_of_date")
+    if fund_scope:
+        date_fields = ("start_date", "end_date")
+        fields = {"scope_kind", "data_version", *date_fields}
+        if fund_kind == FUND_NAV_KIND:
+            date_fields += ("as_of_date",)
+            fields.update(("as_of_date", "nav_basis"))
         if (not isinstance(arguments, dict)
-                or set(arguments) != {"scope_kind", "nav_basis", "data_version", *date_fields}
-                or arguments["scope_kind"] != "fund_nav_research"
-                or scope.get("symbols") != ["015915.OF"]
-                or arguments["nav_basis"] != scope.get("nav_basis") or arguments["nav_basis"] != "unit_nav"
-                or scope.get("as_of_date") != scope.get("end_date")
+                or set(arguments) != fields or arguments["scope_kind"] != fund_kind
                 or not data_version or arguments["data_version"] != data_version):
+            denied()
+        if fund_kind == FUND_NAV_KIND and (
+            arguments["nav_basis"] != scope.get("nav_basis") or arguments["nav_basis"] != "unit_nav"
+            or scope.get("as_of_date") != scope.get("end_date")
+        ):
             denied()
         for key in date_fields:
             day = arguments.get(key)

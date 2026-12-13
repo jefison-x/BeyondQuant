@@ -563,7 +563,7 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     ):
         assert datasets[key]["symbols"] == [symbol]
         assert datasets[key]["admin_preparation_scope"] == key
-        expected = "bounded_scope_registered" if key == "fund_nav_research" else "not_registered"
+        expected = "bounded_scope_registered" if key in {"fund_nav_research", "etf_price_share_research"} else "not_registered"
         assert datasets[key]["availability"]["generic_preparation"]["status"] == expected
         assert datasets[key]["availability"]["backtest_eligibility"]["status"] == "not_eligible"
     ordinary = {"x-byq-actor-principal": "research-reader", "x-byq-actor-role": "user"}

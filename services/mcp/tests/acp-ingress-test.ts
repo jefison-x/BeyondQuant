@@ -427,7 +427,10 @@ const backend = createServer(async (req, res) => {
     assert.ok(observed);
     assert.equal(observed.receipt.tool_name, "byq_market_fund_research");
     assert.deepEqual(body, observed.arguments);
-    send(200, { state: "ready", data_version: "d".repeat(64), rows: [{ nav_date: "20261203", unit_nav: 1.58 }] });
+    const rows = body?.scope_kind === "etf_price_share_research"
+      ? [{ trade_date: "20261203", etf_close: 0.841, benchmark_close: 5035, share_ten_thousand: 2034600.72 }]
+      : [{ nav_date: "20261203", unit_nav: 1.58 }];
+    send(200, { state: "ready", data_version: "d".repeat(64), rows });
     return;
   }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
@@ -750,6 +753,26 @@ try {
     as_of_date: "2026-12-03", nav_basis: "unit_nav", data_version: "d".repeat(64),
   } });
   assert.equal(pinnedFundRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
+
+  const etfWindow = { start_date: "2026-11-27", end_date: "2026-12-03" };
+  const etfPreparation = {
+    purpose: "research", scope_kind: "capability", capability_id: "etf_price_share_research",
+    symbols: ["512480.SH"], ...etfWindow, idempotency_key: "etf-research-test",
+  };
+  const beforeEtf = requests.length;
+  const wrongEtf = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    ...etfPreparation, symbols: ["510880.SH"],
+  } });
+  assert.equal(wrongEtf.isError, true);
+  assert.equal(requests.length, beforeEtf);
+  const etfCreated = await acp.value.callTool({ name: "byq_data_demand_create", arguments: etfPreparation });
+  assert.equal(etfCreated.isError, false);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+  const etfRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    scope_kind: "etf_price_share_research", ...etfWindow, data_version: "d".repeat(64),
+  } });
+  assert.equal(etfRead.isError, false);
   assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
 
   const fundEventScopes = [

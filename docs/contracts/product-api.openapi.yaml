@@ -69,6 +69,19 @@ paths:
     get: {summary: 返回 Tushare source metadata, sync history, and observed PostgreSQL coverage without secrets., responses: *okResponses}
   /api/product/data-center/capabilities:
     get: {summary: 返回已接入的数据类型、查询模式和已存日期范围。, responses: *okResponses}
+  /api/product/data-center/research-sync-requests:
+    get:
+      summary: 查询研究补数请求与进度。
+      description: 个人视图返回当前工作区的请求、续研状态和可打开的会话。运维视图返回发起人及共享同步状态。
+      security: [{sessionCookie: []}]
+      parameters:
+        - name: view
+          in: query
+          schema: {type: string, enum: [personal, operations], default: personal}
+      responses:
+        "200": {description: 返回最近的研究补数请求。}
+        "403": {description: 运维视图要求管理员权限。}
+        "422": {description: 视图参数无效。}
   /api/product/data-center/automation:
     get: {summary: 返回 administrator-visible daily market synchronization configuration, worker health, completeness, and job state., responses: *okResponses}
   /api/product/data-center/automation/config:

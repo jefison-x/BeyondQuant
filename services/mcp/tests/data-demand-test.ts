@@ -145,6 +145,23 @@ const wrongIndexValuationScope = await fetchByqDataDemandCreate("http://backend"
   } } }));
 assert.equal(JSON.parse(wrongIndexValuationScope.content[0].text).status, "outcome_unknown");
 
+const etfScope = {
+  asset_type: "fund", use_case: "research", symbols: ["512480.SH"],
+  start_date: "20261127", end_date: "20261203",
+};
+const etfRequest = {
+  scope_kind: "capability", capability_id: "etf_price_share_research", purpose: "research",
+  symbols: etfScope.symbols, start_date: "2026-11-27", end_date: "2026-12-03", idempotency_key: "etf-ready-test",
+};
+const etfReady = await fetchByqDataDemandCreate("http://backend", etfRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "ready", scope: etfScope } }));
+assert.equal(JSON.parse(etfReady.content[0].text).preparation.status, "ready");
+const etfWrongReceipt = await fetchByqDataDemandCreate("http://backend", etfRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "ready", scope: {
+    ...etfScope, nav_basis: "unit_nav",
+  } } }));
+assert.equal(JSON.parse(etfWrongReceipt.content[0].text).status, "outcome_unknown");
+
 const mismatchedNoJobScope = await fetchByqDataDemandCreate("http://backend", conversationResearchRequest,
   async () => Response.json({ preparation: {
     request_id: null, status: "ready", scope: { ...readyScope, symbols: ["000002.SZ"] },

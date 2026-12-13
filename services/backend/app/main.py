@@ -21,7 +21,10 @@ from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
 from .industry_market_data import IndustryMarketDataStore
 from .fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore, fund_event_preparation_requirement
-from .fund_research import FUND_NAV_KIND, FUND_NAV_SYMBOL, FUND_RESEARCH_KINDS, FundResearchStore, fund_preparation_requirement
+from .fund_research import (
+    FUND_NAV_KIND, FUND_RESEARCH_KINDS, FUND_RESEARCH_SYMBOLS,
+    FundResearchStore, fund_preparation_requirement,
+)
 from .industry_preparation import INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, industry_preparation_requirement
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
@@ -437,7 +440,7 @@ market_automation_store = MarketAutomationStore.from_env()
 industry_market_data_store = IndustryMarketDataStore.from_env()
 fund_research_store = FundResearchStore.from_env()
 market_readiness_store = MarketReadinessStore(
-    fund_nav_assessor=lambda requirement: fund_research_store.assess_conversation(
+    fund_research_assessor=lambda requirement: fund_research_store.assess_conversation(
         requirement, calendar=industry_market_data_store,
     ),
 )
@@ -1740,7 +1743,7 @@ def research_fund(payload: dict[str, Any], request: Request) -> dict[str, object
             as_of_date=payload.get("as_of_date"),
             nav_basis=payload.get("nav_basis"), data_version=payload.get("data_version"),
         )
-        if sealed and isinstance(result.get("rows"), list):
+        if sealed and request_scope["scope_kind"] == FUND_NAV_KIND and isinstance(result.get("rows"), list):
             result["rows"] = [{key: row[key] for key in ("nav_date", "ann_date", "unit_nav", "value")}
                               for row in result["rows"]]
         return result
@@ -2270,13 +2273,13 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                              if generic_capability else scope_kind)
         if preparation_scope is None:
             raise HTTPException(status_code=422, detail="data capability is not registered for conversation preparation")
-        fund_nav_scope = preparation_scope == FUND_NAV_KIND
+        fund_scope = preparation_scope in FUND_RESEARCH_KINDS
         index_scope = preparation_scope in {"conversation_index_history", "conversation_index_valuation"}
         index_valuation = preparation_scope == "conversation_index_valuation"
         scope_fields = {"symbols", "start_date", "end_date"}
         if index_valuation:
             scope_fields.add("fields")
-        elif not index_scope and not fund_nav_scope:
+        elif not index_scope and not fund_scope:
             scope_fields.add("data_requirements")
         allowed_fields = {"scope_kind", "purpose", "idempotency_key", *scope_fields}
         if generic_capability:
@@ -2290,7 +2293,7 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
             scoped = data_demand_store.conversation_context(context)
             continuation = None
             on_submit = None
-            if index_scope or fund_nav_scope or request.headers.get("x-byq-root-run-id"):
+            if index_scope or fund_scope or request.headers.get("x-byq-root-run-id"):
                 source = _acp_private_scope(request)
                 observation_id = request.headers.get("x-byq-acp-observation-id")
                 if (request.headers.get("x-byq-acp-origin") != "root"
@@ -2305,9 +2308,10 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                         connection, demand_id, source, observation_id, arguments_sha256,
                     )
 
-            if fund_nav_scope:
-                result, created = _submit_conversation_fund_nav_preparation(
-                    scope_payload, scoped, idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+            if fund_scope:
+                result, created = _submit_conversation_fund_preparation(
+                    scope_payload, scoped, kind=preparation_scope,
+                    idempotency_key=payload["idempotency_key"], on_submit=on_submit,
                 )
             elif index_scope:
                 result, created = _submit_conversation_index_preparation(
@@ -2638,7 +2642,7 @@ def _conversation_research_preparation_receipt(
             "index_valuation_not_ready": "所选日期的估值记录仍有缺口。",
             "index_valuation_missing_fields": "估值记录已返回，所需字段仍有空值。",
             "fund_nav_not_published": "指定截止日仍有单位净值尚未公告。",
-            "fund_coverage_incomplete": "单位净值记录仍有缺项，未启动续研。",
+            "fund_coverage_incomplete": "基金数据仍有缺项，未启动续研。",
         }
         receipt["error"] = messages.get(failure, "这次准备后仍有缺项，请复查原范围。")
         revision = None if scope.get("asset_type") in {"index", "fund"} else conversation_repair_retry_revision(record)
@@ -2710,19 +2714,21 @@ def _submit_conversation_index_preparation(
     }, False
 
 
-def _submit_conversation_fund_nav_preparation(
-    payload: dict[str, Any], context: dict[str, str], *, idempotency_key: str, on_submit,
+def _submit_conversation_fund_preparation(
+    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit,
 ) -> tuple[dict[str, object], bool]:
-    if payload.get("symbols") != [FUND_NAV_SYMBOL]:
-        raise ValueError("fund NAV preparation requires only 015915.OF")
     requirement = fund_preparation_requirement({
-        "scope_kind": FUND_NAV_KIND, "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
+        "scope_kind": kind, "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
     })
+    symbol = FUND_RESEARCH_SYMBOLS[kind]
+    if payload.get("symbols") != [symbol]:
+        raise ValueError(f"fund preparation requires only {symbol}")
     scope = {
-        "asset_type": "fund", "symbols": [FUND_NAV_SYMBOL], "use_case": "research",
+        "asset_type": "fund", "symbols": [symbol], "use_case": "research",
         "start_date": requirement["start_date"], "end_date": requirement["end_date"],
-        "as_of_date": requirement["end_date"], "nav_basis": "unit_nav",
     }
+    if kind == FUND_NAV_KIND:
+        scope.update(as_of_date=requirement["end_date"], nav_basis="unit_nav")
     if requirement["end_date"] >= datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"):
         return {"request_id": None, "status": "not_published", "scope": scope}, False
     assessment = market_readiness_store.assess(requirement)

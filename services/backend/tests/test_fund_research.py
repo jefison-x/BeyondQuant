@@ -204,6 +204,10 @@ def test_etf_metrics_use_common_dates_and_separate_share_change(byq_test_engine)
         _prepare((research, calendar, automation), requirement)
         result = research.read(requirement, calendar=calendar)
         assert result["state"] == "ready"
+        assert research.assess_conversation(requirement, calendar=calendar) == {
+            "state": "ready", "required_session_count": 3, "required_cell_count": 9, "missing_count": 0,
+            "ready_input_sha256": result["data_version"],
+        }
         assert result["symbol"] == ETF_SYMBOL and result["benchmark_symbol"] == ETF_BENCHMARK
         assert result["price_common_dates"] == [_START, "20261202", _END]
         assert result["metrics"]["etf_price_return_ratio"] == pytest.approx(-0.01)
@@ -229,6 +233,8 @@ def test_share_gap_does_not_suppress_complete_price_comparison(byq_test_engine) 
                         expected_status="fund_coverage_incomplete") is provider
         result = research.read(requirement, calendar=calendar)
         assert result["state"] == "partial"
+        assessment = research.assess_conversation(requirement, calendar=calendar)
+        assert assessment["state"] == "partial" and assessment["missing_count"] == 1
         assert result["price_common_dates"] == [_START, "20261202", _END]
         assert result["metrics"]["etf_price_return_ratio"] == pytest.approx(-0.01)
         assert result["metrics"]["benchmark_price_return_ratio"] == pytest.approx(0.02)
