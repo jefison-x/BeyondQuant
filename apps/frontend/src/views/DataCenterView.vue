@@ -238,6 +238,7 @@ async function loadCapabilities() {
 }
 
 const capabilityModes = {
+  breadth: "历史成分与广度",
   trade_date: "按交易日查",
   series: "按日期区间查",
   as_of: "按历史时点查",

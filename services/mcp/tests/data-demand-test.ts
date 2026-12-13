@@ -162,6 +162,24 @@ const etfWrongReceipt = await fetchByqDataDemandCreate("http://backend", etfRequ
   } } }));
 assert.equal(JSON.parse(etfWrongReceipt.content[0].text).status, "outcome_unknown");
 
+const swRequest = {
+  scope_kind: "capability", capability_id: "sw2021_breadth", purpose: "research",
+  symbols: ["SW2021"], start_date: "2026-11-27", end_date: "2026-12-03", industry_code: "801010.SI",
+  idempotency_key: "breadth-preopen-test",
+};
+const swScope = {
+  asset_type: "industry", capability_id: swRequest.capability_id, symbols: swRequest.symbols,
+  start_date: "20261127", end_date: "20261203", industry_code: swRequest.industry_code, use_case: "research",
+};
+const swNotPublished = await fetchByqDataDemandCreate("http://backend", swRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "not_published", scope: swScope } }));
+assert.equal(JSON.parse(swNotPublished.content[0].text).preparation.status, "not_published");
+const swWrongCode = await fetchByqDataDemandCreate("http://backend", swRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "ready",
+    scope: { ...swScope, industry_code: "801020.SI" },
+  } }));
+assert.equal(JSON.parse(swWrongCode.content[0].text).status, "outcome_unknown");
+
 const mismatchedNoJobScope = await fetchByqDataDemandCreate("http://backend", conversationResearchRequest,
   async () => Response.json({ preparation: {
     request_id: null, status: "ready", scope: { ...readyScope, symbols: ["000002.SZ"] },

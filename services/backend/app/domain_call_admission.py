@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from packages.contracts.domain_call_admission import call_evidence_receipt, request_evidence, validate_call_evidence
 from .db import execute, fetch_one
 from .fund_research import FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
+from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KIND
 
 
 _ACP_SESSION_ID = re.compile(
@@ -27,6 +28,7 @@ _RESEARCH_CONTINUATION_READ_TOOLS = frozenset({
 })
 _INDEX_HISTORY_TOOL = "byq_market_index_daily"
 _FUND_NAV_TOOL = "byq_market_fund_research"
+_INDUSTRY_RESEARCH_TOOL = "byq_market_industry_comparison"
 _RESEARCH_CONTINUATION_BOOTSTRAP_TOOLS = frozenset({
     "byq_health", "byq_agent_roles", "byq_agent_context",
 })
@@ -59,14 +61,31 @@ def _require_research_continuation_arguments(
                       if fund_scope and scope.get("symbols") == [symbol]), None)
     if fund_scope and fund_kind is None:
         denied()
-    read_tools = {_FUND_NAV_TOOL} if fund_scope else {_INDEX_HISTORY_TOOL} if index_history else _RESEARCH_CONTINUATION_READ_TOOLS
+    industry_scope = isinstance(scope, dict) and scope.get("asset_type") == "industry"
+    if industry_scope:
+        read_tools = {_INDUSTRY_RESEARCH_TOOL}
+    elif fund_scope:
+        read_tools = {_FUND_NAV_TOOL}
+    elif index_history:
+        read_tools = {_INDEX_HISTORY_TOOL}
+    else:
+        read_tools = _RESEARCH_CONTINUATION_READ_TOOLS
 
     def resource_type_matches(action: str, resource_type: object) -> bool:
         if not isinstance(resource_type, (str, type(None))):
             return False
         return resource_type in {None, "market_data", action.removeprefix("byq_")} or (
             fund_scope and action == _FUND_NAV_TOOL and resource_type == fund_kind
+        ) or (
+            industry_scope and action == _INDUSTRY_RESEARCH_TOOL and resource_type == scope.get("capability_id")
         )
+
+    def resource_id_matches(value: object) -> bool:
+        if value is None:
+            return True
+        if not isinstance(scope, dict) or not isinstance(scope.get("symbols"), list):
+            return False
+        return value in scope["symbols"] or (industry_scope and value == scope.get("industry_code"))
 
     if tool_name in _RESEARCH_CONTINUATION_BOOTSTRAP_TOOLS:
         if arguments != {}:
@@ -81,10 +100,8 @@ def _require_research_continuation_arguments(
                 or arguments.get("action") not in read_tools
                 or not resource_type_matches(arguments["action"], arguments.get("resource_type"))):
             denied()
-        if arguments.get("resource_id") is not None:
-            if (not isinstance(scope, dict) or not isinstance(scope.get("symbols"), list)
-                    or arguments["resource_id"] not in scope["symbols"]):
-                denied()
+        if not resource_id_matches(arguments.get("resource_id")):
+            denied()
         return
 
     if tool_name == "byq_agent_audit":
@@ -96,10 +113,8 @@ def _require_research_continuation_arguments(
                 or not isinstance(arguments.get("outcome"), str)
                 or not resource_type_matches(arguments["action"], arguments.get("resource_type"))):
             denied()
-        if arguments.get("resource_id") is not None:
-            if (not isinstance(scope, dict) or not isinstance(scope.get("symbols"), list)
-                    or arguments["resource_id"] not in scope["symbols"]):
-                denied()
+        if not resource_id_matches(arguments.get("resource_id")):
+            denied()
         return
 
     if tool_name not in read_tools or not isinstance(scope, dict):
@@ -125,6 +140,40 @@ def _require_research_continuation_arguments(
             canonical = _research_continuation_date(day.replace("-", "")) if isinstance(day, str) else None
             if canonical is None or canonical != scope.get(key):
                 denied()
+        return
+
+    if industry_scope:
+        dates = ("start_date", "end_date")
+        required = {*dates, "data_version"}
+        allowed = set(required)
+        kind = scope.get("capability_id")
+        if kind == INDUSTRY_REPAIR_KIND:
+            required.add("fields")
+            allowed.add("fields")
+        elif kind == BREADTH_REPAIR_KIND:
+            required.add("mode")
+            allowed.add("mode")
+            if "industry_code" in scope:
+                required.add("industry_code")
+                allowed.update(("industry_code", "offset", "limit"))
+        else:
+            denied()
+        if (not isinstance(arguments, dict) or not required <= arguments.keys() <= allowed
+                or not data_version or arguments["data_version"] != data_version):
+            denied()
+        for key in dates:
+            day = arguments[key]
+            canonical = _research_continuation_date(day.replace("-", "")) if isinstance(day, str) else None
+            if canonical is None or canonical != scope.get(key):
+                denied()
+        if kind == INDUSTRY_REPAIR_KIND:
+            fields = arguments["fields"]
+            expected_fields = scope.get("fields")
+            if (not isinstance(fields, list) or not isinstance(expected_fields, list)
+                    or len(fields) != len(expected_fields) or any(field not in fields for field in expected_fields)):
+                denied()
+        elif arguments["mode"] != "breadth" or arguments.get("industry_code") != scope.get("industry_code"):
+            denied()
         return
 
     if index_history:
@@ -1721,7 +1770,10 @@ class DomainCallEvidenceMixin:
         outcome = payload.get("outcome")
         expected_fields = fields | ({"refusal_receipt"} if outcome == "denied" else set())
         versions = {}
-        for key, version_tool in (("index_data_version", _INDEX_HISTORY_TOOL), ("fund_data_version", _FUND_NAV_TOOL)):
+        for key, version_tool in (
+            ("index_data_version", _INDEX_HISTORY_TOOL), ("fund_data_version", _FUND_NAV_TOOL),
+            ("industry_data_version", _INDUSTRY_RESEARCH_TOOL),
+        ):
             if key in payload:
                 version = payload[key]
                 if (payload.get("tool_name") != version_tool or outcome != "settled"

@@ -84,6 +84,7 @@ export type AcpToolIngressSettlementReceipt = {
   refusal_receipt_sha256?: string;
   index_data_version?: string;
   fund_data_version?: string;
+  industry_data_version?: string;
 };
 
 export type AcpAuthorizationDenialReceipt = {
@@ -610,7 +611,8 @@ export async function settleAcpToolIngress(
 ): Promise<AcpToolIngressSettlementReceipt | undefined> {
   if ((outcome === "denied") !== Boolean(refusalReceipt)) return undefined;
   const versionField = ingress.tool_name === "byq_market_index_daily" ? "index_data_version"
-    : ingress.tool_name === "byq_market_fund_research" ? "fund_data_version" : undefined;
+    : ingress.tool_name === "byq_market_fund_research" ? "fund_data_version"
+    : ingress.tool_name === "byq_market_industry_comparison" ? "industry_data_version" : undefined;
   if (dataVersion !== undefined && (outcome !== "settled" || !versionField
       || !SHA256.test(dataVersion))) return undefined;
   if (refusalReceipt) {

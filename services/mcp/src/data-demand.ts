@@ -22,11 +22,13 @@ function errorStatus(status: number): string {
 type ConversationResearchScope = {
   purpose: "research";
   scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation" | "capability";
-  capability_id?: "index_daily" | "index_valuation" | "fund_nav_research" | "etf_price_share_research";
+  capability_id?: "index_daily" | "index_valuation" | "fund_nav_research" | "etf_price_share_research"
+    | "sw2021_comparison" | "sw2021_breadth";
   symbols: string[];
   start_date: string;
   end_date: string;
   fields?: string[];
+  industry_code?: string | null;
   data_requirements?: Record<string, unknown>;
 };
 
@@ -45,7 +47,8 @@ function conversationResearchRequest(init: RequestInit): ConversationResearchSco
     if (body.purpose !== "research" || !["conversation_research", "conversation_index_history", "conversation_index_valuation", "capability"].includes(String(body.scope_kind))
         || !Array.isArray(body.symbols) || !body.symbols.every((symbol) => typeof symbol === "string")
         || typeof body.start_date !== "string" || typeof body.end_date !== "string") return undefined;
-    if (body.scope_kind === "capability" && !["index_daily", "index_valuation", "fund_nav_research", "etf_price_share_research"].includes(String(body.capability_id))) return undefined;
+    if (body.scope_kind === "capability" && !["index_daily", "index_valuation", "fund_nav_research", "etf_price_share_research",
+      "sw2021_comparison", "sw2021_breadth"].includes(String(body.capability_id))) return undefined;
     if ((body.scope_kind === "conversation_index_valuation" || body.capability_id === "index_valuation")
         && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
@@ -85,6 +88,30 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
       || keys.join(",") === "error,request_id,scope,status")) return false;
   const indexHistory = request.scope_kind === "conversation_index_history" || request.capability_id === "index_daily";
   const indexValuation = request.scope_kind === "conversation_index_valuation" || request.capability_id === "index_valuation";
+  const swComparison = request.capability_id === "sw2021_comparison";
+  if (swComparison || request.capability_id === "sw2021_breadth") {
+    const scope = result.scope as Record<string, unknown> | null;
+    const fields = [
+      "asset_type", "capability_id", "end_date", "start_date", "symbols", "use_case",
+      ...(swComparison ? ["fields"] : request.industry_code ? ["industry_code"] : []),
+    ].sort();
+    return result.request_id === null
+      && ["ready", "not_published", "no_sessions", "insufficient_sessions", "unsupported_scope"].includes(String(result.status))
+      && scope !== null && typeof scope === "object" && !Array.isArray(scope)
+      && Object.keys(scope).sort().join(",") === fields.join(",")
+      && scope.asset_type === "industry" && scope.use_case === "research"
+      && scope.capability_id === request.capability_id
+      && Array.isArray(scope.symbols) && scope.symbols.length === 1 && scope.symbols[0] === "SW2021"
+      && request.symbols.length === 1 && request.symbols[0] === "SW2021"
+      && canonicalDate(scope.start_date) === canonicalDate(request.start_date)
+      && canonicalDate(scope.end_date) === canonicalDate(request.end_date)
+      && (swComparison
+        ? Array.isArray(scope.fields) && Array.isArray(request.fields)
+          && scope.fields.length === request.fields.length
+          && new Set(scope.fields).size === scope.fields.length
+          && request.fields.every(field => (scope.fields as unknown[]).includes(field))
+        : scope.industry_code === (request.industry_code ?? undefined));
+  }
   const fundNav = request.capability_id === "fund_nav_research";
   if (fundNav || request.capability_id === "etf_price_share_research") {
     const scope = result.scope as Record<string, unknown> | null;

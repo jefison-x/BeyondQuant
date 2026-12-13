@@ -25,7 +25,10 @@ from .index_history import (
     SUPPORTED_INDEX_HISTORY_SYMBOLS,
 )
 from .index_valuation import INDEX_VALUATION_FIELDS, INDEX_VALUATION_SYMBOL
-from .industry_preparation import COMPARISON_INDEXES, MAX_COMPARISON_SESSIONS
+from .industry_preparation import (
+    BREADTH_REPAIR_KIND, COMPARISON_FIELDS, COMPARISON_INDEXES, INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS,
+    MAX_COMPARISON_SESSIONS, MAX_INDUSTRY_CALENDAR_DAYS, SW2021_SYMBOL,
+)
 
 
 _DATASETS = (
@@ -131,19 +134,32 @@ _DATASETS = (
         "admin_preparation_scope": SPLIT_KIND,
     },
     {
-        "id": "sw2021_comparison", "label": "申万一级与宽基对照", "endpoint": "sw_daily",
+        "id": INDUSTRY_REPAIR_KIND, "label": "申万一级与宽基对照", "endpoint": "sw_daily",
         "market": "申万一级、沪深 300、中证 500、中证 1000", "asset_type": "index", "modes": ["series"],
         "symbols": list(COMPARISON_INDEXES),
-        "fields": ["close", "amount_ten_thousand_cny", "pe", "pb"],
+        "fields": list(COMPARISON_FIELDS),
         "units": {"close": "index_point", "amount_ten_thousand_cny": "ten_thousand_cny", "pe": "ratio", "pb": "ratio"},
         "read_tool": "byq_market_industry_comparison", "backtest_use": "not_eligible",
-        "max_verified_sessions": MAX_COMPARISON_SESSIONS,
-        "benchmark_fields": ["close"],
+        "max_verified_sessions": MAX_COMPARISON_SESSIONS, "max_calendar_days": MAX_INDUSTRY_CALENDAR_DAYS,
+        "benchmark_fields": ["close"], "preparation_scope": INDUSTRY_REPAIR_KIND,
+        "preparation_symbols": [SW2021_SYMBOL],
         "breadth": {
             "mode": "breadth", "min_verified_sessions": 2, "member_detail_max_page": 200,
-            "preparation_scope": "sw2021_breadth", "preparation_role": "admin",
+            "preparation_scope": BREADTH_REPAIR_KIND, "preparation_role": "research",
+            "preparation_symbols": [SW2021_SYMBOL],
             "measure": "fixed base-date membership, adjusted closing returns",
         },
+    },
+    {
+        "id": BREADTH_REPAIR_KIND, "label": "申万一级历史成分与行业广度",
+        "endpoint": "index_member_all", "market": "申万一级", "asset_type": "industry", "modes": ["breadth"],
+        "symbols": [SW2021_SYMBOL], "preparation_symbols": [SW2021_SYMBOL],
+        "fields": ["industries", "members", "up_ratio", "median_return"],
+        "units": {"up_ratio": "ratio", "median_return": "ratio"},
+        "read_tool": "byq_market_industry_comparison", "backtest_use": "not_eligible",
+        "preparation_scope": BREADTH_REPAIR_KIND, "max_calendar_days": MAX_INDUSTRY_CALENDAR_DAYS,
+        "min_verified_sessions": 2, "max_verified_sessions": MAX_COMPARISON_SESSIONS,
+        "member_detail_max_page": 200,
     },
 )
 
@@ -170,6 +186,7 @@ def capability_preparation_scope(capability_id: object) -> str | None:
                  if item["id"] == capability_id
                  and item.get("preparation_scope") in {
                      "conversation_index_history", "conversation_index_valuation", FUND_NAV_KIND, ETF_PRICE_SHARE_KIND,
+                     *INDUSTRY_REPAIR_KINDS,
                  }), None)
 
 
@@ -194,9 +211,13 @@ def market_data_capabilities(connection) -> dict[str, object]:
             SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
             FROM market_index_daily_basic WHERE index_symbol=:symbol AND data_source='tushare'
         """, {"symbol": INDEX_VALUATION_SYMBOL})),
-        "sw2021_comparison": ("trade_date", fetch_one(connection, """
+        INDUSTRY_REPAIR_KIND: ("trade_date", fetch_one(connection, """
             SELECT min(trade_date) AS start_date, max(trade_date) AS end_date
             FROM market_sw2021_level1_sessions
+        """)),
+        BREADTH_REPAIR_KIND: ("trade_date", fetch_one(connection, """
+            SELECT min(start_date) AS start_date, max(end_date) AS end_date
+            FROM market_sw2021_breadth_snapshots
         """)),
     }
     for scope_kind, series, date_field in (

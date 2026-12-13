@@ -122,6 +122,16 @@ thousand shares. All three series must cover every verified session before
 the continuation can run. Both fund capabilities accept up to 60 inclusive
 calendar days and 40 verified sessions, with at least two verified sessions.
 A sealed ETF read uses the original dates and pinned fund data version.
+For SW2021, `sw2021_comparison` and `sw2021_breadth` accept exactly
+`["SW2021"]`. Comparison requires its selected `fields`. Breadth uses
+an explicit single `industry_code` for member details or `null` for the
+aggregate projection, and requires at least
+two verified sessions. Both enforce a maximum of 60 calendar days and 20
+verified sessions. A window ending on a date whose close is still pending
+returns `not_published` without a repair. A sealed read preserves dates, selected
+fields or breadth scope, and the verified industry data version. Member
+pagination can change within that scope. The Worker shares physical repairs
+by capability and dates across eligible requests.
 Backend rejects extra fields, unregistered capability IDs and scopes outside
 the original permissions. Existing specific
 scope kinds, in-flight demands, historical receipts and data versions remain

@@ -5,6 +5,7 @@
 - Date: 2026-12-10
 - Scope: BYQ 0.9.6 第二批历史成分与行业广度。
 - Depends on: [ADR-0123](ADR-0123-sw2021-and-csi1000-read-only-research.md)
+- Amended by: [ADR-0127](ADR-0127-research-sync-and-operations-boundaries.md)，历史成分和广度在原核验范围内可由普通研究会话自动补数并绑定版本续研。
 
 ## 来源与覆盖
 

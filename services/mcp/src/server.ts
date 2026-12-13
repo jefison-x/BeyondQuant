@@ -227,6 +227,16 @@ const indexHistoryScope = {
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 };
+const industryComparisonFields = z.array(z.enum(["close", "amount_ten_thousand_cny", "pe", "pb"]))
+  .min(1).max(4).refine(fields => new Set(fields).size === fields.length);
+const industryResearchDemand = {
+  purpose: z.literal("research"),
+  scope_kind: z.literal("capability"),
+  symbols: z.tuple([z.literal("SW2021")]),
+  start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  idempotency_key: dataDemandIdempotencyKey,
+};
 const indexValuationFields = z.array(z.enum(["pe", "pe_ttm", "pb"]))
   .min(1).max(3).refine((fields) => new Set(fields).size === fields.length);
 const ACP_JUDGMENT_SUBSET = process.env.BYQ_MCP_ACP_JUDGMENT_SUBSET === "1";
@@ -660,13 +670,13 @@ function acpBridgeUnavailable(status: string): AgentResult {
   };
 }
 
-function marketDataVersionReceived(value: unknown, requested: unknown): string | undefined {
+function marketDataVersionReceived(value: unknown, requested: unknown, rowsKey = "rows"): string | undefined {
   const reply = value as Partial<AgentResult> | null;
   if (reply?.isError !== false || !Array.isArray(reply.content)) return undefined;
   try {
     const data = JSON.parse(reply.content[0]?.text ?? "null");
     const version = data?.data_version;
-    if (data?.state === "ready" && Array.isArray(data.rows) && data.rows.length > 0
+    if (data?.state === "ready" && Array.isArray(data[rowsKey]) && data[rowsKey].length > 0
         && typeof version === "string" && /^[0-9a-f]{64}$/.test(version)
         && (requested === undefined || requested === version)) return version;
   } catch { /* Invalid or unavailable data adds no verification evidence. */ }
@@ -1230,8 +1240,12 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                 || (name === "byq_market_fund_research" && typeof ingressArgs.data_version === "string"
                     && (ingressArgs.scope_kind === "etf_price_share_research"
                       || (ingressArgs.scope_kind === "fund_nav_research" && ingressArgs.nav_basis === "unit_nav")));
-              const marketDataVersion = pinnedMarketRead && outcome === "settled"
-                ? marketDataVersionReceived(handlerResult, ingressArgs.data_version) : undefined;
+              const pinnedIndustryRead = name === "byq_market_industry_comparison"
+                && typeof ingressArgs.data_version === "string";
+              const rowsKey = pinnedIndustryRead
+                ? (ingressArgs.mode === "breadth" ? "industries" : "industry_rows") : "rows";
+              const marketDataVersion = (pinnedMarketRead || pinnedIndustryRead) && outcome === "settled"
+                ? marketDataVersionReceived(handlerResult, ingressArgs.data_version, rowsKey) : undefined;
               const settlement = await settleAcpToolIngress(
                 BACKEND_URL, ingressProof, auth.claims, ingress, outcome, fetch, refusalReceipt, marketDataVersion);
               if (!settlement) return acpBridgeUnavailable("acp_ingress_settlement_unknown");
@@ -1544,7 +1558,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. The Data Worker accesses the provider.",
+      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. For SW2021 use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or null for aggregate breadth; both use symbols [SW2021]. The Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1619,6 +1633,17 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
           start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          ...industryResearchDemand,
+          capability_id: z.literal("sw2021_comparison"),
+          fields: industryComparisonFields,
+        }).strict(),
+        z.object({
+          ...industryResearchDemand,
+          capability_id: z.literal("sw2021_breadth"),
+          industry_code: z.string().regex(/^\d{6}\.SI$/).nullable()
+            .describe("Use the exact requested industry code for member details; null only for aggregate breadth."),
         }).strict(),
         z.object({
           purpose: z.literal("research"),
@@ -1698,13 +1723,12 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         "For prepared historical membership and breadth, send mode=breadth without fields for the same dates.",
         "Breadth reports base membership, gainers/losers/flat, median adjusted return and excluded counts; ratios use participants as denominator.",
         "Use an optional single industry_code for a page of base member returns or exclusions. Keep that industry, window and returned version when paging.",
-        "Keep industry index performance separate from member statistics. If state is not_published, report the returned request dates without rows or version. If state is not_prepared, an administrator prepares the window.",
+        "Keep industry index performance separate from member statistics. If state is not_published, report the returned request dates without rows or version. For a verified SW2021 gap, use the corresponding registered capability in byq_data_demand_create.",
       ].join(" "),
       inputSchema: z.object({
         start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        fields: z.array(z.enum(["close", "amount_ten_thousand_cny", "pe", "pb"])).min(1).max(4)
-          .refine(fields => new Set(fields).size === fields.length).optional(),
+        fields: industryComparisonFields.optional(),
         mode: z.literal("breadth").optional(),
         industry_code: z.string().regex(/^\d{6}\.SI$/).optional(),
         offset: z.number().int().min(0).max(10000).optional(),

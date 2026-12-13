@@ -131,9 +131,10 @@ membership and adjusted endpoint returns, with explicit participant
 and exclusion counts. An empty historical partition is reported as partial
 membership coverage. Statistics for that industry describe evidenced members. A single `industry_code` returns a versioned page
 of base members. Returns and the up ratio are fractions. Industry benchmark
-price returns remain part of the comparison projection. The breadth
-projection is read-only and does not grant self-service preparation,
-automatic continuation or backtest inputs.
+price returns remain part of the comparison projection. ADR-0127 allows
+ordinary research to prepare these registered projections through Product MCP
+and continue in the original conversation with a pinned data version. Both
+remain research-only.
 
 ## Fund and ETF research
 

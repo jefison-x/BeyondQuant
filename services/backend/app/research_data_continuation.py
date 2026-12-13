@@ -17,10 +17,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from .data_demand import DataDemandConflict, DataDemandNotFound, DataDemandPersistenceError
 from .db import PgStoreMixin, execute, fetch_one
 from .domain_call_admission import (
-    _FUND_NAV_TOOL, _INDEX_HISTORY_TOOL, _canonical_acp_arguments, _require_research_continuation_arguments,
+    _FUND_NAV_TOOL, _INDEX_HISTORY_TOOL, _INDUSTRY_RESEARCH_TOOL,
+    _canonical_acp_arguments, _require_research_continuation_arguments,
 )
 
 from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
+from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, SW2021_SYMBOL
 
 
 _ROOT = re.compile(r"^[0-9a-f]{32}$")
@@ -179,6 +181,33 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 + checks + "回答原问题并引用实际数据版本。"
                 "若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
             )
+        if scope.get("asset_type") == "industry":
+            arguments = {"data_version": data_version}
+            for key in ("start_date", "end_date"):
+                day = scope[key]
+                arguments[key] = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            if scope["capability_id"] == BREADTH_REPAIR_KIND:
+                arguments["mode"] = "breadth"
+                if "industry_code" in scope:
+                    arguments["industry_code"] = scope["industry_code"]
+                checks = (
+                    "按基期有效成分核对纳入日含、剔除日不含的边界。成分收益采用复权收盘收益，"
+                    "上涨比例以参与家数为分母。披露历史成分缺口、参与与排除人数和原因。"
+                )
+            else:
+                arguments["fields"] = scope["fields"]
+                checks = (
+                    "只用已返回的字段和实际交易日，核对申万一级行业及三只宽基的同收盘基期。"
+                    "计算收盘涨跌幅时使用期末收盘除以基期收盘减一。行业成交额单位为万元。"
+                )
+            serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            return (
+                start + f"调用 byq_agent_authorize，action 填 {_INDUSTRY_RESEARCH_TOOL}，"
+                f"resource_type 填 market_data，resource_id 填 {SW2021_SYMBOL}。"
+                f"然后使用该只读工具和精确参数 {serialized} 复读核验数据。"
+                + checks + "回答原问题。直接复制工具返回的完整 data_version 一次。"
+                "涨跌幅保留两位小数。若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
+            )
         if scope.get("asset_type") == "index":
             arguments = {field: scope[field] for field in ("symbols", "start_date", "end_date")}
             valuation_fields = scope.get("data_requirements", {}).get("index_valuation")
@@ -232,6 +261,16 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 or not isinstance(requirements, list) or not 1 <= len(requirements) <= 16):
             return None
         index_history = scope.get("asset_type") == "index"
+        if scope.get("asset_type") == "industry":
+            if (len(requirements) != 1 or not isinstance(requirements[0], dict)
+                    or requirements[0].get("kind") not in INDUSTRY_REPAIR_KINDS
+                    or requirements[0].get("kind") != scope.get("capability_id")):
+                return None
+            assessment = readiness_store.assess(requirements[0], industry_scope=scope)
+            digest = assessment.get("ready_input_sha256")
+            return digest if (
+                assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            ) else None
         if scope.get("asset_type") == "fund":
             if len(requirements) != 1 or not isinstance(requirements[0], dict):
                 return None
@@ -364,7 +403,8 @@ class ResearchDataContinuationStore(PgStoreMixin):
             asset_type = continuation["scope_json"].get("asset_type")
             if (continuation["status"] != "bound" or ingress != {"origin": "root", "depth": 0}
                     or not ((foreground_tool is None and asset_type == "index")
-                            or (foreground_tool == _FUND_NAV_TOOL and asset_type == "fund"))):
+                            or (foreground_tool == _FUND_NAV_TOOL and asset_type == "fund")
+                            or (foreground_tool == _INDUSTRY_RESEARCH_TOOL and asset_type == "industry"))):
                 raise DataDemandConflict("该续研授权未绑定此行情范围。")
             version = continuation["ready_input_sha256"]
             _require_research_continuation_arguments(
@@ -705,10 +745,13 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     AND settlement_json->>'index_data_version'=:version)
                    OR (:asset_type='fund' AND tool_name=:fund_tool
                     AND settlement_json->>'fund_data_version'=:version)
-                   OR (:asset_type NOT IN ('index','fund') AND tool_name IN
+                   OR (:asset_type='industry' AND tool_name=:industry_tool
+                    AND settlement_json->>'industry_data_version'=:version)
+                   OR (:asset_type NOT IN ('index','fund','industry') AND tool_name IN
                        ('byq_market_daily','byq_market_valuation','byq_market_fundamentals'))) LIMIT 1""",
             {"root": row["dispatch_root_id"], "asset_type": asset_type or "stock",
-             "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL, "version": row.get("ready_input_sha256")})
+             "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL,
+             "industry_tool": _INDUSTRY_RESEARCH_TOOL, "version": row.get("ready_input_sha256")})
         if read is None:
             return self._finish(connection, row, "failed", "no_verified_market_read")
         answer = fetch_one(connection, """SELECT 1 AS present FROM product_conversation_messages m

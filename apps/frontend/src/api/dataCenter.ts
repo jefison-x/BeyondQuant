@@ -38,6 +38,9 @@ export interface ResearchSyncRequest {
   request_id: string;
   status: string;
   symbols: string[];
+  capability_id?: "sw2021_comparison" | "sw2021_breadth";
+  fields?: string[];
+  industry_code?: string;
   start_date: string | null;
   end_date: string | null;
   updated_at: string;

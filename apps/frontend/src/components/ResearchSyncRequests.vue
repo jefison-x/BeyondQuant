@@ -18,6 +18,14 @@ function label(status?: string | null) {
   return status ? states[status] ?? status : "—";
 }
 
+function scopeLabel(row: ResearchSyncRequest) {
+  if (row.capability_id === "sw2021_comparison") return "申万一级与宽基对照";
+  if (row.capability_id === "sw2021_breadth") {
+    return ["申万一级历史成分与广度", row.industry_code].filter(Boolean).join(" · ");
+  }
+  return row.symbols.join("、") || "—";
+}
+
 async function refresh() {
   if (busy.value) return;
   busy.value = true;
@@ -55,7 +63,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
     <el-table v-loading="busy && !requests.length" :data="requests" row-key="request_id" empty-text="暂无会话补数请求">
       <el-table-column label="范围" min-width="220">
         <template #default="{ row }">
-          <div>{{ row.symbols.join("、") || "—" }}</div>
+          <div>{{ scopeLabel(row) }}</div>
           <small>{{ row.start_date }} 至 {{ row.end_date }}</small>
         </template>
       </el-table-column>

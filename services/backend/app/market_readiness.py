@@ -468,6 +468,7 @@ class MarketReadinessStore(PgStoreMixin):
     def __init__(
         self, database_url: str | None = None, *,
         fund_research_assessor: Callable[[dict[str, object]], dict[str, object]] | None = None,
+        industry_research_assessor: Callable[[dict, dict], dict] | None = None,
     ) -> None:
         from .index_indicators import IndexIndicatorStore
 
@@ -476,6 +477,7 @@ class MarketReadinessStore(PgStoreMixin):
             self._backfill_index_snapshot_evidence()
             self.index_indicators = IndexIndicatorStore(self.database_url)
             self._fund_research_assessor = fund_research_assessor
+            self._industry_research_assessor = industry_research_assessor
         except SQLAlchemyError as error:
             raise MarketReadinessPersistenceError("market readiness storage is unavailable") from error
 
@@ -1862,9 +1864,14 @@ class MarketReadinessStore(PgStoreMixin):
             })
             return response
 
-    def assess(self, requirement: dict[str, object]) -> dict[str, object]:
+    def assess(self, requirement: dict[str, object], *, industry_scope: dict | None = None) -> dict[str, object]:
         from .fund_research import FUND_RESEARCH_KINDS
+        from .industry_preparation import INDUSTRY_REPAIR_KINDS
 
+        if requirement.get("kind") in INDUSTRY_REPAIR_KINDS and industry_scope is not None:
+            if self._industry_research_assessor is None:
+                raise ValueError("SW2021 conversation assessor is unavailable")
+            return self._industry_research_assessor(requirement, industry_scope)
         if requirement.get("kind") in FUND_RESEARCH_KINDS and self._fund_research_assessor is not None:
             return self._fund_research_assessor(requirement)
         if requirement.get("kind") == "index_valuation":

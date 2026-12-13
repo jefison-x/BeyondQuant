@@ -251,20 +251,26 @@
       byq_market_data_capabilities. Match the requested symbols, fields, dates
       and purpose to an actual registered capability. Its observed date bounds
       do not prove complete coverage or provider permission. index_daily,
-      index_valuation, fund_nav_research and etf_price_share_research allow their registered
-      conversation preparation scopes.
-      For an approved foreground SW2021 and broad-index comparison, read
-      byq_market_industry_comparison with the exact dates and needed fields.
-      Require ready coverage for a common-base comparison. If partial, explain
-      the returned gaps without submitting a data demand. Industry amount is
-      in ten thousand CNY. Its data_version binds the exact dates and field set.
-      To add turnover or another field, read the revised projection without the
-      old data_version and cite the new returned version. For historical members
-      or breadth, call the same tool with mode=breadth and no fields. Use the
-      fixed base-date cohort and report participants, exclusions, up/down/flat,
-      participant-denominator up ratio and median adjusted return separately
-      from industry index performance. Use industry_code for member details.
-      If breadth is not prepared, report the missing scope for an administrator.
+      index_valuation, fund_nav_research, etf_price_share_research,
+      sw2021_comparison and sw2021_breadth allow their registered conversation
+      preparation scopes.
+      For SW2021 use byq_market_industry_comparison with the exact dates and
+      fields. Require ready coverage for a common-base comparison with CSI
+      300, 500 and 1000. Industry amount is in ten thousand CNY. Adding fields
+      needs a fresh unpinned read and the new returned data_version. For historical
+      members or breadth use mode=breadth with no fields, and industry_code only
+      for member details. Use the fixed base-date cohort, and report participants,
+      exclusions, up/down/flat, participant-denominator up ratio and median
+      adjusted return separately from industry index performance. Explicitly
+      disclose historical membership coverage gaps. On partial, calendar_incomplete
+      or catalogue_changed comparison coverage, or not_prepared breadth, authorize
+      one byq_data_demand_create with scope_kind capability, symbols ["SW2021"],
+      the same dates, purpose research and a stable idempotency key. Use capability_id
+      sw2021_comparison with the same fields, or sw2021_breadth with the same
+      industry_code if requested. Wait for original-conversation continuation
+      if queued. For pre-open use the market session context and latest verified
+      completed close. When an explicit end date is not_published, report that
+      date without submitting a demand or implying a completed session.
       For 015915 fund NAV or 512480 ETF research, discover the exact capability
       and read byq_market_fund_research with bounded dates. For NAV use an explicit
       end-of-day as_of_date and state the NAV basis. If the requested 015915.OF

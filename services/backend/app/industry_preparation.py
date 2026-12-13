@@ -1,7 +1,8 @@
-"""Bounded administrator preparation for SW2021 comparisons and breadth."""
+"""Bounded data preparation for SW2021 comparisons and breadth."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -15,8 +16,11 @@ BREADTH_REPAIR_KIND = "sw2021_breadth"
 INDUSTRY_REPAIR_KINDS = (INDUSTRY_REPAIR_KIND, BREADTH_REPAIR_KIND)
 COMPARISON_INDEXES = ("000300.SH", "000905.SH", "000852.SH")
 MAX_COMPARISON_SESSIONS = 20
+SW2021_SYMBOL = "SW2021"
+COMPARISON_FIELDS = ("close", "amount_ten_thousand_cny", "pe", "pb")
+INDUSTRY_CODE = re.compile(r"[0-9]{6}\.SI")
 # Bound calendar verification and provider calls even on malformed or sparse calendars.
-_MAX_CALENDAR_DAYS = 60
+MAX_INDUSTRY_CALENDAR_DAYS = 60
 
 
 def industry_preparation_requirement(payload: dict) -> dict:
@@ -24,7 +28,7 @@ def industry_preparation_requirement(payload: dict) -> dict:
         raise ValueError("SW2021 preparation requires only scope_kind, start_date and end_date")
     start, end = (_research_date(payload[key], key) for key in ("start_date", "end_date"))
     span = (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days + 1
-    if not 1 <= span <= _MAX_CALENDAR_DAYS:
+    if not 1 <= span <= MAX_INDUSTRY_CALENDAR_DAYS:
         raise ValueError("SW2021 preparation requires an ordered interval of at most 60 calendar days")
     kind = payload["scope_kind"]
     requirement = {
@@ -34,6 +38,30 @@ def industry_preparation_requirement(payload: dict) -> dict:
         "end_date": end,
     }
     return {**requirement, "requirement_sha256": _hash(requirement)}
+
+
+def industry_conversation_scope(kind: str, payload: dict) -> tuple[dict, dict]:
+    requirement = industry_preparation_requirement({
+        "scope_kind": kind, "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
+    })
+    if payload.get("symbols") != [SW2021_SYMBOL]:
+        raise ValueError("industry preparation requires only SW2021")
+    scope = {
+        "asset_type": "industry", "capability_id": kind, "symbols": [SW2021_SYMBOL],
+        "use_case": "research", "start_date": requirement["start_date"], "end_date": requirement["end_date"],
+    }
+    if kind == INDUSTRY_REPAIR_KIND:
+        fields = payload.get("fields")
+        if (not isinstance(fields, list) or not fields or any(field not in COMPARISON_FIELDS for field in fields)
+                or len(set(fields)) != len(fields)):
+            raise ValueError("select one or more unique SW2021 research fields")
+        scope["fields"] = [field for field in COMPARISON_FIELDS if field in fields]
+    elif payload.get("industry_code") is not None:
+        code = payload["industry_code"]
+        if not isinstance(code, str) or not INDUSTRY_CODE.fullmatch(code):
+            raise ValueError("industry_code must be a canonical SW2021 industry code")
+        scope["industry_code"] = code
+    return scope, requirement
 
 
 def prepare_industry_comparison(

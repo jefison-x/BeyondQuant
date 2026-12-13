@@ -235,7 +235,8 @@ const backend = createServer(async (req, res) => {
     } else {
       send(200, { ...commonReceipt, settlement_sha256: "9".repeat(64),
         ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}),
-        ...(body?.fund_data_version ? { fund_data_version: body.fund_data_version } : {}) });
+        ...(body?.fund_data_version ? { fund_data_version: body.fund_data_version } : {}),
+        ...(body?.industry_data_version ? { industry_data_version: body.industry_data_version } : {}) });
     }
     return;
   }
@@ -418,7 +419,14 @@ const backend = createServer(async (req, res) => {
     assert.ok(observed);
     assert.equal(observed.receipt.tool_name, "byq_market_industry_comparison");
     assert.deepEqual(body, observed.arguments);
-    send(200, { state: "partial", missing_industry_dates: ["20261203"] });
+    if (body?.data_version === "c".repeat(64)) {
+      const projection = body.mode === "breadth"
+        ? { industries: [{ index_code: "801010.SI", participants: 25 }] }
+        : { industry_rows: [["20261202", "801010.SI", 100]] };
+      send(200, { state: "ready", data_version: body.data_version, ...projection });
+    } else {
+      send(200, { state: "partial", missing_industry_dates: ["20261203"] });
+    }
     return;
   }
   if (req.url === "/v1/data/research/fund" && req.method === "POST") {
@@ -735,6 +743,32 @@ try {
   assert.deepEqual(requests.slice(beforeComparison).map(request => request.path), [
     "/internal/acp/tool-ingress-observe", "/v1/data/research/industry-comparison", "/internal/acp/tool-ingress-settle",
   ]);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
+  const swWindow = { start_date: "2026-11-27", end_date: "2026-12-02" };
+  for (const selection of [{ fields: ["close"] }, { mode: "breadth", industry_code: "801010.SI" }]) {
+    const pinnedIndustry = await acp.value.callTool({ name: "byq_market_industry_comparison", arguments: {
+      ...swWindow, ...selection, data_version: "c".repeat(64),
+    } });
+    assert.equal(pinnedIndustry.isError, false);
+    assert.equal(requests.at(-1)?.body?.industry_data_version, "c".repeat(64));
+  }
+  const swRequest = {
+    purpose: "research", scope_kind: "capability", capability_id: "sw2021_breadth",
+    symbols: ["SW2021"], ...swWindow, industry_code: "801010.SI", idempotency_key: "industry-breadth-test",
+  };
+  const beforeWrongIndustryDemand = requests.length;
+  const wrongIndustryDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    ...swRequest, fields: ["close"],
+  } });
+  assert.equal(wrongIndustryDemand.isError, true);
+  assert.equal(requests.length, beforeWrongIndustryDemand);
+  const { industry_code, ...noSelection } = swRequest;
+  const unselected = await acp.value.callTool({ name: "byq_data_demand_create", arguments: noSelection });
+  assert.equal(unselected.isError, true);
+  assert.equal(requests.length, beforeWrongIndustryDemand);
+  const industryDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: swRequest });
+  assert.equal(industryDemand.isError, false);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
 
   const beforeFundRead = requests.length;

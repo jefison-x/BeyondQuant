@@ -81,19 +81,20 @@ const preparationMatchesCurrentScope = computed(() => Boolean(preparation.value 
 const autoContinuationStatus = computed(() => preparation.value?.auto_continuation?.status ?? null);
 const isIndexHistory = computed(() => preparation.value?.scope.asset_type === "index");
 const isFundResearch = computed(() => preparation.value?.scope.asset_type === "fund");
+const isIndustryResearch = computed(() => preparation.value?.scope.asset_type === "industry");
 const isIndexValuation = computed(() => isIndexHistory.value
   && Boolean(preparation.value?.scope.data_requirements.index_valuation?.length));
 const completionId = computed(() => autoContinuationStatus.value === "succeeded"
   ? preparation.value?.request_id ?? "succeeded" : "");
 const showCompletionNotice = computed(() => Boolean(completionId.value && completionId.value !== dismissedCompletionId.value));
-const showAutomaticStatus = computed(() => Boolean((autoContinuationStatus.value || isIndexHistory.value || isFundResearch.value) && !completionId.value));
+const showAutomaticStatus = computed(() => Boolean((autoContinuationStatus.value || isIndexHistory.value || isFundResearch.value || isIndustryResearch.value) && !completionId.value));
 const automaticContinuationCanStop = computed(() => ["waiting", "dispatching"].includes(autoContinuationStatus.value ?? "")
   && Boolean(preparation.value?.request_id) && !stoppingContinuation.value);
 const automaticContinuationNeedsObservation = computed(() => ["waiting", "dispatching", "bound"].includes(autoContinuationStatus.value ?? ""));
 const preparationNeedsObservation = computed(() => ["queued", "running"].includes(preparation.value?.status ?? ""));
 const shouldObservePreparation = computed(() => preparationNeedsObservation.value || automaticContinuationNeedsObservation.value);
 const manualFallbackAvailable = computed(() => !isIndexHistory.value && ["failed", "cancelled"].includes(autoContinuationStatus.value ?? ""));
-const manualToolsAvailable = computed(() => !isFundResearch.value && (props.enabled || manualFallbackAvailable.value)
+const manualToolsAvailable = computed(() => !isFundResearch.value && !isIndustryResearch.value && (props.enabled || manualFallbackAvailable.value)
   && !automaticContinuationNeedsObservation.value && autoContinuationStatus.value !== "succeeded");
 const manualToolsVisible = computed(() => manualToolsAvailable.value && (expanded.value || Boolean(preparation.value)));
 
@@ -120,6 +121,7 @@ const automaticStatusLabel = computed(() => {
     : "数据准备已结束，正在等待自动复查并继续原研究。";
   if (status === "dispatching") return "数据已核验，正在原会话自动继续研究。";
   if (status === "bound") return "小巴已在原会话继续研究；如需停止当前回复，请使用会话下方的“停止本轮”。";
+  if (isIndustryResearch.value) return preparation.value?.error ?? (status === "failed" ? "行业数据续研未完成。" : "");
   if (isFundResearch.value) return preparation.value?.error ?? (status === "failed" ? "基金数据续研未完成。" : "");
   if (isIndexHistory.value) {
     if (status === "failed") return preparation.value?.error ?? (isIndexValuation.value
@@ -160,9 +162,21 @@ const preparationStatusLabel = computed(() => {
     not_published: "所需行情尚未发布，暂未创建补数任务",
   }[preparation.value?.status ?? ""] ?? (preparation.value ? "数据准备状态待核对" : ""));
 });
-const preparationScopeLabel = computed(() => preparation.value
-  ? `${isIndexValuation.value ? "中证500历史估值（" + (preparation.value.scope.data_requirements.index_valuation ?? []).map((field) => INDEX_VALUATION_FIELD_LABELS[field as keyof typeof INDEX_VALUATION_FIELD_LABELS] ?? field).join("、") + "） · " : ""}${preparation.value.scope.symbols.join("、")} · ${formatResearchPreparationDate(preparation.value.scope.start_date)} 至 ${formatResearchPreparationDate(preparation.value.scope.end_date)}`
-  : "");
+const preparationScopeLabel = computed(() => {
+  const scope = preparation.value?.scope;
+  if (!scope) return "";
+  const parts = [scope.symbols.join("、")];
+  if (isIndexValuation.value) {
+    const fields = (scope.data_requirements.index_valuation ?? []).map((field) =>
+      INDEX_VALUATION_FIELD_LABELS[field as keyof typeof INDEX_VALUATION_FIELD_LABELS] ?? field);
+    parts.unshift(`中证500历史估值（${fields.join("、")}）`);
+  }
+  if (scope.capability_id === "sw2021_comparison") parts.unshift("申万一级与宽基对照");
+  if (scope.capability_id === "sw2021_breadth") parts.unshift("申万一级历史成分与广度");
+  if (scope.industry_code) parts.push(scope.industry_code);
+  parts.push(`${formatResearchPreparationDate(scope.start_date)} 至 ${formatResearchPreparationDate(scope.end_date)}`);
+  return parts.join(" · ");
+});
 const retryEligible = computed(() => Boolean(preparationMatchesCurrentScope.value && preparation.value?.request_id
   && preparation.value.retry_token && preparation.value.status === "failed"
   && !retryingPreparation.value && !refreshingPreparation.value && !preparationUncertain.value));
@@ -285,6 +299,8 @@ function sameScope(left: ResearchPreparationScope, right: ResearchPreparationSco
     && left.start_date === right.start_date
     && left.end_date === right.end_date
     && left.use_case === right.use_case
+    && left.capability_id === right.capability_id && left.industry_code === right.industry_code
+    && sameSet(left.fields ?? [], right.fields ?? [])
     && sameSet(left.data_requirements.daily_basic ?? [], right.data_requirements.daily_basic ?? [])
     && sameSet(left.data_requirements.fundamentals ?? [], right.data_requirements.fundamentals ?? [])
     && sameSet(left.data_requirements.index_valuation ?? [], right.data_requirements.index_valuation ?? []);
@@ -293,7 +309,7 @@ function sameScope(left: ResearchPreparationScope, right: ResearchPreparationSco
 function parseReceipt(value: unknown): ConversationResearchPreparationReceipt | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
-  const scope = normalizeResearchPreparationScope(candidate.scope, { allowIndexHistory: true, allowFundResearch: true });
+  const scope = normalizeResearchPreparationScope(candidate.scope, { allowIndexHistory: true, allowFundResearch: true, allowIndustryResearch: true });
   if (!scope || typeof candidate.status !== "string"
       || !(candidate.request_id === null || (typeof candidate.request_id === "string" && Boolean(candidate.request_id)))
       || !(candidate.retry_token === undefined || candidate.retry_token === null || typeof candidate.retry_token === "string")

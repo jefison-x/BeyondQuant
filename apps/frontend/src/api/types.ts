@@ -785,11 +785,12 @@ export interface MarketDataCapabilities {
   datasets: Array<{
     id: string;
     capability_id: string;
-    asset_type: "stock" | "index" | "fund";
+    asset_type: "stock" | "index" | "fund" | "industry";
     label: string;
     endpoint: string;
     market: string;
-    modes: Array<"trade_date" | "series" | "as_of">;
+    modes: Array<"trade_date" | "series" | "as_of" | "breadth">;
+    preparation_symbols?: string[];
     symbols?: string[];
     fields: string[];
     units: Record<string, string>;

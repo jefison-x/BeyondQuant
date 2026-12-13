@@ -2180,3 +2180,33 @@ def test_index_valuation_continuation_binds_the_exact_fields_as_well_as_the_vers
             check(scope, tool, {**arguments, **changes}, data_version=version)
     with pytest.raises(AgentUnauthorized):
         check({**scope, "data_requirements": {}}, tool, arguments, data_version=version)
+
+
+@pytest.mark.parametrize(("kind", "selection", "args", "changes"), [
+    ("sw2021_comparison", {"fields": ["close", "pb"]}, {"fields": ["pb", "close"]},
+     [{"fields": ["close"]}, {"fields": ["close", "pe"]}, {"industry_code": "801010.SI"}]),
+    ("sw2021_breadth", {"industry_code": "801010.SI"},
+     {"mode": "breadth", "industry_code": "801010.SI", "offset": 10, "limit": 20},
+     [{"mode": "comparison"}, {"industry_code": "801020.SI"}, {"fields": ["close"]}]),
+    ("sw2021_breadth", {}, {"mode": "breadth"}, [{"industry_code": "801010.SI"}, {"offset": 10}]),
+])
+def test_industry_continuation_pins_mode_fields_code_window_and_version(kind, selection, args, changes):
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments as check
+
+    tool = "byq_market_industry_comparison"
+    version = "e" * 64
+    scope = {"asset_type": "industry", "capability_id": kind, "symbols": ["SW2021"],
+             "start_date": "20261127", "end_date": "20261202", **selection}
+    arguments = {"start_date": "2026-11-27", "end_date": "2026-12-02", "data_version": version, **args}
+    check(scope, tool, arguments, data_version=version)
+    auth = {"run_id": "agent_run_" + "1" * 32, "action": tool, "resource_type": kind, "resource_id": "SW2021"}
+    check(scope, "byq_agent_authorize", auth, data_version=version)
+    for delta in ({"start_date": "2026-11-26"}, {"data_version": "b" * 64}, *changes):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, {**arguments, **delta}, data_version=version)
+    for other in ("byq_market_index_daily", "byq_data_demand_create"):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, other, {}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_agent_authorize", {**auth, "resource_id": "801020.SI"}, data_version=version)

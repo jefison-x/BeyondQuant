@@ -265,8 +265,10 @@ def test_foreground_industry_and_index_history_share_publication_cutoff(
     monkeypatch.setattr(main.market_automation_store, "get_config", lambda: {"schedule_time": "19:00"})
     history = Mock(return_value={"state": "ready", "data_version": "d" * 64})
     industry = Mock(return_value={"state": "ready", "data_version": "d" * 64})
+    breadth = Mock(return_value={"state": "ready", "data_version": "d" * 64})
     monkeypatch.setattr(main.market_readiness_store, "index_history_query", history)
     monkeypatch.setattr(main.industry_market_data_store, "read_comparison", industry)
+    monkeypatch.setattr(main.industry_market_data_store, "read_breadth", breadth)
     monkeypatch.setattr(main.research_data_continuation_store, "read_index_history",
                         lambda _scope, _observation, _payload, read, **_kwargs: read(False))
 
@@ -276,6 +278,7 @@ def test_foreground_industry_and_index_history_share_publication_cutoff(
     routes = [
         ("/v1/data/research/index-daily", {"symbols": ["000300.SH", "000905.SH"]}, history),
         ("/v1/data/research/industry-comparison", {"fields": ["close"]}, industry),
+        ("/v1/data/research/industry-comparison", {"mode": "breadth", "industry_code": "801010.SI"}, breadth),
     ]
     for route, filters, store_read in routes:
         result = client.post(route, json={**scope, **filters}, headers=headers)
@@ -297,3 +300,47 @@ def test_foreground_industry_and_index_history_share_publication_cutoff(
         reply = client.post(route, json={**scope, **filters}, headers=headers)
         assert reply.json()["state"] == "ready"
         store_read.assert_called_once()
+
+
+@pytest.mark.parametrize(("kind", "selection"), [
+    ("sw2021_comparison", {"fields": ["close", "pb"]}),
+    ("sw2021_breadth", {"industry_code": "801010.SI"}),
+])
+def test_industry_preparation_publication_and_exact_scope(monkeypatch, kind, selection):
+    from datetime import datetime
+    from unittest.mock import Mock
+    from zoneinfo import ZoneInfo
+
+    from app import main
+
+    now = datetime(2026, 12, 3, 8, 45, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(main, "datetime", Mock(wraps=datetime, now=Mock(return_value=now)))
+    monkeypatch.setattr(main.market_automation_store, "get_config", lambda: {"schedule_time": "19:00"})
+    assess = Mock(return_value={"state": "partial"})
+    submit = Mock(return_value=({"demand_id": "industry-demand"}, True))
+    monkeypatch.setattr(main.market_readiness_store, "assess", assess)
+    monkeypatch.setattr(main.data_demand_store, "submit_conversation_preparation", submit)
+    body = {"symbols": ["SW2021"], "start_date": "2026-11-27", "end_date": "2026-12-03", **selection}
+    context = {"owner_principal": "ordinary", "workspace_id": "work"}
+    options = {"kind": kind, "idempotency_key": "industry-test", "on_submit": None}
+    result, created = main._submit_conversation_industry_preparation(body, context, **options)
+    assert not created and result["status"] == "not_published"
+    assess.assert_not_called()
+    submit.assert_not_called()
+    historical = {**body, "end_date": "2026-12-02"}
+    assert main._submit_conversation_industry_preparation(historical, context, **options)[1] is True
+    scope = submit.call_args.kwargs["scope"]
+    assert scope == {
+        "asset_type": "industry", "capability_id": kind, "symbols": ["SW2021"], "use_case": "research",
+        "start_date": "20261127", "end_date": "20261202", **selection,
+    }
+    assert submit.call_args.kwargs["requirement"]["kind"] == kind
+    assert assess.call_args.kwargs["industry_scope"] == scope
+    with pytest.raises(ValueError, match="only SW2021"):
+        main._submit_conversation_industry_preparation({**historical, "symbols": ["000300.SH"]}, context, **options)
+    if kind == "sw2021_breadth":
+        without_selection = {key: val for key, val in historical.items() if key != "industry_code"}
+        with pytest.raises(ValueError, match="explicit industry_code"):
+            main._submit_conversation_industry_preparation(without_selection, context, **options)
+        main._submit_conversation_industry_preparation({**without_selection, "industry_code": None}, context, **options)
+        assert "industry_code" not in submit.call_args.kwargs["scope"]

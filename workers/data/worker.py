@@ -56,6 +56,7 @@ def main() -> int:
     funds = FundResearchStore.from_env()
     readiness = MarketReadinessStore(
         fund_research_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
+        industry_research_assessor=industry.assess_conversation,
     )
     fund_events = FundEventResearchStore.from_env()
     securities = SecurityMasterStore.from_env()
@@ -144,8 +145,9 @@ def main() -> int:
                         automation.complete_data_repair(str(repair["request_id"]), error=error)
                         continue
                     if kind in INDUSTRY_REPAIR_KINDS:
-                        if not str(repair["requested_by"]).startswith("research-preparation:"):
-                            raise ValueError("SW2021 preparation requires a Data Center administrator")
+                        requested_by = str(repair["requested_by"])
+                        if requested_by != CONVERSATION_REPAIR_ACTOR and not requested_by.startswith("research-preparation:"):
+                            raise ValueError("SW2021 preparation requires a verified research request")
                         error = prepare_industry_comparison(
                             requirement, automation=automation, readiness=readiness,
                             industry=industry, provider_factory=provider_factory,
