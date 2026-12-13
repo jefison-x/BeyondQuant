@@ -12,6 +12,7 @@ from app.credentials import CredentialStore
 from app.data_demand import DataDemandStore
 from app.data_sync import DataSyncLeaseLost, DataSyncStore
 from app.industry_market_data import IndustryMarketDataStore
+from app.macro_releases import MACRO_KIND, MacroReleaseStore
 from app.fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore
 from app.fund_research import FUND_NAV_KIND, FUND_RESEARCH_KINDS, FundResearchStore
 from app.industry_preparation import INDUSTRY_REPAIR_KINDS, prepare_industry_comparison
@@ -55,7 +56,9 @@ def main() -> int:
     industry = IndustryMarketDataStore.from_env()
     funds = FundResearchStore.from_env()
     fund_events = FundEventResearchStore.from_env()
+    macro = MacroReleaseStore.from_env()
     readiness = MarketReadinessStore(
+        macro_release_assessor=macro.assess,
         fund_research_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
         industry_research_assessor=industry.assess_conversation,
         fund_event_assessor=lambda requirement, scope: fund_events.assess_conversation(requirement, scope, calendar=industry),
@@ -124,6 +127,12 @@ def main() -> int:
                 try:
                     requirement = dict(repair["requirement_json"])
                     kind = requirement.get("kind")
+                    if kind == MACRO_KIND:
+                        if repair["requested_by"] != CONVERSATION_REPAIR_ACTOR:
+                            raise ValueError("macro preparation requires a verified research request")
+                        macro.prepare(requirement)
+                        automation.complete_data_repair(str(repair["request_id"]), error=None)
+                        continue
                     if kind in (*FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
                         requested_by = str(repair["requested_by"])
                         conversation_fund = requested_by == CONVERSATION_REPAIR_ACTOR
@@ -379,6 +388,7 @@ def main() -> int:
         readiness.close()
         funds.close()
         fund_events.close()
+        macro.close()
         securities.close()
         market.close()
         automation.close()

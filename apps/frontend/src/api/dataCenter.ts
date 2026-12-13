@@ -39,7 +39,7 @@ export interface ResearchSyncRequest {
   request_id: string;
   status: string;
   symbols: string[];
-  capability_id?: "sw2021_comparison" | "sw2021_breadth" | FundEventCapability;
+  capability_id?: "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | FundEventCapability;
   as_of_date?: string;
   fields?: string[];
   industry_code?: string;

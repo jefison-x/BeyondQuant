@@ -481,7 +481,7 @@ class DataDemandStore(PgStoreMixin):
             for date in list(assessment.get("missing_trade_dates", []))
         })
         session_jobs = ({"queued": 0, "running": 0, "failed": 0, "completed": 0}
-                        if row["scope_json"].get("asset_type") in {"index", "fund", "industry"}
+                        if row["scope_json"].get("asset_type") in {"index", "fund", "industry", "macro"}
                         else automation_store.session_job_counts(missing_dates))
         conversation_preparation = row["scope_json"].get("kind") == "conversation_research"
         ready_count = sum(item.get("state") == "ready" and (not conversation_preparation or (

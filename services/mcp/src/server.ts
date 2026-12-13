@@ -104,6 +104,8 @@ import {
   fetchByqMarketSessionContext,
   fetchByqMarketDataCapabilities,
   fetchByqMarketIndustryComparison,
+  fetchByqMarketMacroReleases,
+  type MarketMacroRequest,
   fetchByqMarketFundResearch,
   MARKET_FUND_RESEARCH_KINDS,
   fetchByqMarketValuation,
@@ -213,6 +215,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_data_capabilities",
   "byq_market_fund_research",
   "byq_market_industry_comparison",
+  "byq_market_macro_releases",
   "byq_market_valuation",
   "byq_market_fundamentals",
 ]);
@@ -1204,7 +1207,8 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                   }
                 } else if (auth.kind === "acp-agent" && (name === "byq_backtest_task_create"
                     || name === "byq_data_demand_create" || name === "byq_market_index_daily"
-                    || name === "byq_market_industry_comparison" || name === "byq_market_fund_research")) {
+                    || name === "byq_market_industry_comparison" || name === "byq_market_macro_releases"
+                    || name === "byq_market_fund_research")) {
                   // These callbacks bind the Backend operation to its exact tool ingress.
                   const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
                   handlerResult = await (callback as (...args: unknown[]) => unknown)(
@@ -1242,6 +1246,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               const outcome: AcpToolIngressOutcome = refusalReceipt
                 ? "denied" : classifyAcpToolCompletion(name, handlerResult);
               const pinnedMarketRead = name === "byq_market_index_daily"
+                || (name === "byq_market_macro_releases" && typeof ingressArgs.data_version === "string")
                 || (name === "byq_market_fund_research" && typeof ingressArgs.data_version === "string"
                     && (ingressArgs.scope_kind !== "fund_nav_research" || ingressArgs.nav_basis === "unit_nav"));
               const pinnedIndustryRead = name === "byq_market_industry_comparison"
@@ -1663,6 +1668,12 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         }).strict(),
         z.object({
           ...fundEventDemand,
+          capability_id: z.literal("cn_macro_release_research"),
+          symbols: z.tuple([z.literal("CN_MACRO")]),
+          as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        }).strict(),
+        z.object({
+          ...fundEventDemand,
           capability_id: z.literal("fund_holdings_research"),
           symbols: z.tuple([z.literal("512480.SH")]),
           start_date: z.literal("2024-12-31"),
@@ -1743,6 +1754,21 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         || args.symbols.length === 1 && args.symbols[0] === "000905.SH"),
     },
     (args, extra) => byqMarketIndexDaily(args, extra),
+  );
+  registerTool(
+    "byq_market_macro_releases",
+    {
+      description: "Read qualified dated China NBS releases as of a completed historical Shanghai date. Scope: 2024 annual GDP, 2026 Q1 GDP, March 2026 CPI, PPI and manufacturing PMI. For not_prepared, request cn_macro_release_research with symbols [CN_MACRO] and the same as_of_date. Preserve first release and revision stages.",
+      inputSchema: z.object({
+        as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+      }).strict(),
+    },
+    (args: MarketMacroRequest, extra) => {
+      const context = completeAgentContext(extra);
+      const fetcher = context && acpBackendProofFetcher(context);
+      return fetcher ? fetchByqMarketMacroReleases(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+    },
   );
   registerTool(
     "byq_market_industry_comparison",

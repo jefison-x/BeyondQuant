@@ -195,10 +195,12 @@ export async function fetchByqMarketDataCapabilities(
   }
 }
 
+export type MarketMacroRequest = { as_of_date: string; data_version?: string };
+
 async function fetchPersistedResearch(
   backendUrl: string,
   path: string,
-  request: MarketValuationRequest | MarketFundamentalsRequest | MarketIndexDailyRequest | MarketIndustryComparisonRequest,
+  request: MarketValuationRequest | MarketFundamentalsRequest | MarketIndexDailyRequest | MarketIndustryComparisonRequest | MarketMacroRequest,
   fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   try {
@@ -241,6 +243,10 @@ export function fetchByqMarketIndexDaily(
   fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   return fetchPersistedResearch(backendUrl, "/v1/data/research/index-daily", request, fetcher);
+}
+
+export function fetchByqMarketMacroReleases(backendUrl: string, request: MarketMacroRequest, fetcher: Fetcher) {
+  return fetchPersistedResearch(backendUrl, "/v1/data/research/macro-releases", request, fetcher);
 }
 
 export function fetchByqMarketIndustryComparison(

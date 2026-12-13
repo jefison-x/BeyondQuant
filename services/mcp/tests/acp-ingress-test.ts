@@ -236,7 +236,8 @@ const backend = createServer(async (req, res) => {
       send(200, { ...commonReceipt, settlement_sha256: "9".repeat(64),
         ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}),
         ...(body?.fund_data_version ? { fund_data_version: body.fund_data_version } : {}),
-        ...(body?.industry_data_version ? { industry_data_version: body.industry_data_version } : {}) });
+        ...(body?.industry_data_version ? { industry_data_version: body.industry_data_version } : {}),
+        ...(body?.macro_data_version ? { macro_data_version: body.macro_data_version } : {}) });
     }
     return;
   }
@@ -411,6 +412,14 @@ const backend = createServer(async (req, res) => {
     assert.equal(observed.receipt.tool_name, "byq_market_index_daily");
     assert.deepEqual(body, observed.arguments);
     send(200, { state: "ready", data_version: body?.data_version, rows: [{ symbol: "000300.SH" }] });
+    return;
+  }
+  if (req.url === "/v1/data/research/macro-releases" && req.method === "POST") {
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
+    assert.equal(observed?.receipt.tool_name, "byq_market_macro_releases");
+    assert.deepEqual(body, observed?.arguments);
+    send(200, { state: "ready", data_version: body?.data_version, rows: [{ series: "gdp_annual" }] });
     return;
   }
   if (req.url === "/v1/data/research/industry-comparison" && req.method === "POST") {
@@ -736,6 +745,18 @@ try {
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexRead].body?.mcp_request_id);
   assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
+
+  const macroCutoff = "2025-12-25";
+  const macroRead = await acp.value.callTool({ name: "byq_market_macro_releases", arguments: {
+    as_of_date: macroCutoff, data_version: "c".repeat(64),
+  } });
+  assert.equal(macroRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.macro_data_version, "c".repeat(64));
+  const macroDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    purpose: "research", scope_kind: "capability", capability_id: "cn_macro_release_research",
+    symbols: ["CN_MACRO"], as_of_date: macroCutoff, idempotency_key: "macro-test",
+  } });
+  assert.equal(macroDemand.isError, false);
 
   const beforeComparison = requests.length;
   const comparison = await acp.value.callTool({ name: "byq_market_industry_comparison", arguments: {

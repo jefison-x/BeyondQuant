@@ -469,6 +469,7 @@ class MarketReadinessStore(PgStoreMixin):
         self, database_url: str | None = None, *,
         fund_research_assessor: Callable[[dict[str, object]], dict[str, object]] | None = None,
         industry_research_assessor: Callable[[dict, dict], dict] | None = None,
+        macro_release_assessor: Callable[[dict, dict], dict] | None = None,
         fund_event_assessor: Callable[[dict, dict], dict] | None = None,
     ) -> None:
         from .index_indicators import IndexIndicatorStore
@@ -479,6 +480,7 @@ class MarketReadinessStore(PgStoreMixin):
             self.index_indicators = IndexIndicatorStore(self.database_url)
             self._fund_research_assessor = fund_research_assessor
             self._industry_research_assessor = industry_research_assessor
+            self._macro_release_assessor = macro_release_assessor
             self._fund_event_assessor = fund_event_assessor
         except SQLAlchemyError as error:
             raise MarketReadinessPersistenceError("market readiness storage is unavailable") from error
@@ -1871,6 +1873,12 @@ class MarketReadinessStore(PgStoreMixin):
         from .fund_research import FUND_RESEARCH_KINDS
         from .industry_preparation import INDUSTRY_REPAIR_KINDS
 
+        from .macro_releases import MACRO_KIND
+
+        if requirement.get("kind") == MACRO_KIND and projection_scope is not None:
+            if self._macro_release_assessor is None:
+                raise ValueError("macro release assessor is unavailable")
+            return self._macro_release_assessor(requirement, projection_scope)
         if requirement.get("kind") in FUND_EVENT_KINDS and projection_scope is not None:
             if self._fund_event_assessor is None:
                 raise ValueError("fund event conversation assessor is unavailable")

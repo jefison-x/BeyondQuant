@@ -28,10 +28,10 @@ type ConversationResearchScope = {
   purpose: "research";
   scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation" | "capability";
   capability_id?: "index_daily" | "index_valuation" | "fund_nav_research" | "etf_price_share_research"
-    | "sw2021_comparison" | "sw2021_breadth" | FundEventKind;
+    | "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | FundEventKind;
   symbols: string[];
-  start_date: string;
-  end_date: string;
+  start_date?: string;
+  end_date?: string;
   fields?: string[];
   industry_code?: string | null;
   as_of_date?: string;
@@ -52,9 +52,10 @@ function conversationResearchRequest(init: RequestInit): ConversationResearchSco
     const body = JSON.parse(init.body) as Record<string, unknown>;
     if (body.purpose !== "research" || !["conversation_research", "conversation_index_history", "conversation_index_valuation", "capability"].includes(String(body.scope_kind))
         || !Array.isArray(body.symbols) || !body.symbols.every((symbol) => typeof symbol === "string")
-        || typeof body.start_date !== "string" || typeof body.end_date !== "string") return undefined;
+        || (body.capability_id === "cn_macro_release_research" ? typeof body.as_of_date !== "string"
+          : typeof body.start_date !== "string" || typeof body.end_date !== "string")) return undefined;
     if (body.scope_kind === "capability" && !["index_daily", "index_valuation", "fund_nav_research", "etf_price_share_research",
-      "sw2021_comparison", "sw2021_breadth", ...Object.keys(FUND_EVENT_SYMBOLS)].includes(String(body.capability_id))) return undefined;
+      "sw2021_comparison", "sw2021_breadth", "cn_macro_release_research", ...Object.keys(FUND_EVENT_SYMBOLS)].includes(String(body.capability_id))) return undefined;
     if ((body.scope_kind === "conversation_index_valuation" || body.capability_id === "index_valuation")
         && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
@@ -94,6 +95,18 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
       || keys.join(",") === "error,request_id,scope,status")) return false;
   const indexHistory = request.scope_kind === "conversation_index_history" || request.capability_id === "index_daily";
   const indexValuation = request.scope_kind === "conversation_index_valuation" || request.capability_id === "index_valuation";
+  if (request.capability_id === "cn_macro_release_research") {
+    const scope = result.scope as Record<string, unknown> | null;
+    return result.request_id === null && ["ready", "not_published"].includes(String(result.status))
+      && scope !== null && typeof scope === "object" && !Array.isArray(scope)
+      && Object.keys(scope).sort().join(",") === "as_of_date,asset_type,capability_id,end_date,start_date,symbols,use_case"
+      && scope.asset_type === "macro" && scope.capability_id === request.capability_id && scope.use_case === "research"
+      && scope.start_date === "20241231" && scope.end_date === "20260331"
+      && request.symbols.length === 1 && request.symbols[0] === "CN_MACRO"
+      && Array.isArray(scope.symbols) && scope.symbols.length === 1 && scope.symbols[0] === "CN_MACRO"
+      && canonicalDate(request.as_of_date) !== undefined
+      && canonicalDate(scope.as_of_date) === canonicalDate(request.as_of_date);
+  }
   const swComparison = request.capability_id === "sw2021_comparison";
   if (swComparison || request.capability_id === "sw2021_breadth") {
     const scope = result.scope as Record<string, unknown> | null;

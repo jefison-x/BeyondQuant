@@ -553,7 +553,7 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     datasets = {item["id"]: item for item in payload["datasets"]}
     assert set(datasets) == {
         "stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation", "sw2021_comparison", "sw2021_breadth",
-        "fund_nav_research", "etf_price_share_research", "fund_holdings_research",
+        "fund_nav_research", "etf_price_share_research", "fund_holdings_research", "cn_macro_release_research",
         "fund_dividend_research", "etf_split_research",
     }
     for key, symbol in (

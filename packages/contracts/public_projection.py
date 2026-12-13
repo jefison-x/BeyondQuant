@@ -44,6 +44,7 @@ _INTERNAL_PUBLIC_TERMS = (
     (re.compile(r"\bbyq_market_session_context\b", re.IGNORECASE), "交易日与数据截止查询"),
     (re.compile(r"\bbyq_market_data_capabilities\b", re.IGNORECASE), "数据能力目录查询"),
     (re.compile(r"\bbyq_market_industry_comparison\b", re.IGNORECASE), "行业与宽基对照查询"),
+    (re.compile(r"\bbyq_market_macro_releases\b", re.IGNORECASE), "宏观历史发布查询"),
     (re.compile(r"\bbyq_market_fund_research\b", re.IGNORECASE), "基金与 ETF 研究查询"),
     (re.compile(r"\bbyq_market_daily\b", re.IGNORECASE), "日线行情查询"),
     (re.compile(r"\bbyq_market_index_daily\b", re.IGNORECASE), "指数历史行情查询"),

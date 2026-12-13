@@ -13,6 +13,7 @@ from .db import execute, fetch_one
 from .fund_event_research import FUND_EVENT_DISCLOSURES, FUND_EVENT_SYMBOLS
 from .fund_research import FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KIND
+from .macro_releases import MACRO_KIND, MACRO_TOOL
 
 
 _ACP_SESSION_ID = re.compile(
@@ -70,7 +71,10 @@ def _require_research_continuation_arguments(
             if fund_kind is None:
                 denied()
     industry_scope = isinstance(scope, dict) and scope.get("asset_type") == "industry"
-    if industry_scope:
+    macro = isinstance(scope, dict) and scope.get("asset_type") == "macro"
+    if macro:
+        read_tools = {MACRO_TOOL}
+    elif industry_scope:
         read_tools = {_INDUSTRY_RESEARCH_TOOL}
     elif fund_scope:
         read_tools = {_FUND_NAV_TOOL}
@@ -150,6 +154,15 @@ def _require_research_continuation_arguments(
             canonical = _research_continuation_date(day.replace("-", "")) if isinstance(day, str) else None
             if canonical is None or canonical != scope.get(key):
                 denied()
+        return
+
+    if macro:
+        if (scope.get("capability_id") != MACRO_KIND or not isinstance(arguments, dict)
+                or set(arguments) != {"as_of_date", "data_version"}
+                or not isinstance(arguments["as_of_date"], str)
+                or _research_continuation_date(arguments["as_of_date"].replace("-", "")) != scope.get("as_of_date")
+                or not data_version or arguments["data_version"] != data_version):
+            denied()
         return
 
     if industry_scope:
@@ -1780,10 +1793,11 @@ class DomainCallEvidenceMixin:
         outcome = payload.get("outcome")
         expected_fields = fields | ({"refusal_receipt"} if outcome == "denied" else set())
         versions = {}
-        for key, version_tool in (
-            ("index_data_version", _INDEX_HISTORY_TOOL), ("fund_data_version", _FUND_NAV_TOOL),
-            ("industry_data_version", _INDUSTRY_RESEARCH_TOOL),
-        ):
+        version_tools = {
+            "index_data_version": _INDEX_HISTORY_TOOL, "fund_data_version": _FUND_NAV_TOOL,
+            "industry_data_version": _INDUSTRY_RESEARCH_TOOL, "macro_data_version": MACRO_TOOL,
+        }
+        for key, version_tool in version_tools.items():
             if key in payload:
                 version = payload[key]
                 if (payload.get("tool_name") != version_tool or outcome != "settled"
@@ -1865,7 +1879,7 @@ class DomainCallEvidenceMixin:
                         or row["settlement_json"] is None
                         or row["settlement_json"].get("outcome") != outcome
                         or any(row["settlement_json"].get(key) != versions.get(key)
-                               for key in ("index_data_version", "fund_data_version"))
+                               for key in version_tools)
                         or (outcome == "denied" and row["settlement_json"].get("refusal_receipt_sha256")
                             != denial_receipt["receipt_sha256"])):
                     raise AgentConflict("ACP tool ingress settlement outcome is already fixed")

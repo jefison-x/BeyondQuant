@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from .data_provider import DAILY_BASIC_FIELDS, FINANCIAL_INDICATOR_FIELDS
 from .db import execute, fetch_one
+from .macro_releases import MACRO_KIND, MACRO_SYMBOL, MACRO_TOOL, macro_evidence_digest
 from .fund_event_research import (
     DIVIDEND_ANNOUNCEMENT_DATE,
     DIVIDEND_KIND,
@@ -163,6 +164,17 @@ _DATASETS = (
     },
 )
 
+_DATASETS += ({
+    "id": MACRO_KIND, "label": "中国宏观官方历史发布样本", "endpoint": "nbs_dated_release",
+    "market": "中国全国", "asset_type": "macro", "modes": ["as_of"], "symbols": [MACRO_SYMBOL],
+    "fields": ["gdp_annual", "gdp_quarter", "cpi", "ppi", "manufacturing_pmi"],
+    "units": {"nominal_cny_100m": "cny_100m", "yoy_pct": "percent", "mom_pct": "percent", "index_points": "index_points"},
+    "read_tool": MACRO_TOOL, "backtest_use": "not_eligible", "preparation_scope": MACRO_KIND,
+    "data_source": "National Bureau of Statistics of China dated official releases",
+    "qualification_periods": {"gdp_annual": ["2024"], "gdp_quarter": ["2026Q1"],
+                              "cpi": ["2026-03"], "ppi": ["2026-03"], "manufacturing_pmi": ["2026-03"]},
+},)
+
 _INDEX_RESEARCH_CONTRACT = {
     "date_range": "inclusive_trade_dates",
     "pagination": {
@@ -186,7 +198,7 @@ def capability_preparation_scope(capability_id: object) -> str | None:
                  if item["id"] == capability_id
                  and item.get("preparation_scope") in {
                      "conversation_index_history", "conversation_index_valuation", FUND_NAV_KIND, ETF_PRICE_SHARE_KIND,
-                     *INDUSTRY_REPAIR_KINDS, HOLDINGS_KIND, DIVIDEND_KIND, SPLIT_KIND,
+                     *INDUSTRY_REPAIR_KINDS, HOLDINGS_KIND, DIVIDEND_KIND, SPLIT_KIND, MACRO_KIND,
                  }), None)
 
 
@@ -256,6 +268,11 @@ def market_data_capabilities(connection) -> dict[str, object]:
             "windows": [result] if result and result["start_date"] is not None else [],
         } for dataset, (date_field, result) in bounds.items()
     }
+    macro_ready = fetch_one(connection, """SELECT 1 AS present FROM market_macro_release_snapshots
+        WHERE data_version=:digest""", {"digest": macro_evidence_digest()})
+    observations[MACRO_KIND] = {"date_field": "announcement_date", "windows": (
+        [{"start_date": "20250117", "end_date": "20260416"}] if macro_ready else []
+    )}
     observations["index_daily"] = {"date_field": "trade_date", "windows": index_windows}
     checked_at = datetime.now(timezone.utc).isoformat()
 

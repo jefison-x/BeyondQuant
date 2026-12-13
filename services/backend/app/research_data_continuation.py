@@ -23,6 +23,7 @@ from .domain_call_admission import (
 
 from .fund_event_research import DIVIDEND_KIND, FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, HOLDINGS_KIND, SPLIT_KIND
 from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
+from .macro_releases import MACRO_KIND, MACRO_TOOL
 from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, SW2021_SYMBOL
 
 
@@ -155,6 +156,14 @@ class ResearchDataContinuationStore(PgStoreMixin):
             f"参数为 {registration}。等待注册成功，后续授权使用此次返回的 run_id。"
             "不要复用前一轮的 run_id，也不要传 parent_run_id。"
         )
+        if scope.get("asset_type") == "macro":
+            day = scope["as_of_date"]
+            arguments = json.dumps({"as_of_date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "data_version": data_version})
+            return (
+                start + f"授权并调用 {MACRO_TOOL}（resource_type 为 market_data，resource_id 为 CN_MACRO），"
+                f"使用精确参数 {arguments}。按原截止日报告各指标的已发布数值、来源和修订阶段，"
+                "明确列出不可见的指标。版本可引用前十二位，不得扩大范围或再次补数。"
+            )
         if scope.get("asset_type") == "fund":
             symbol = scope["symbols"][0]
             kind = scope.get("capability_id") or (ETF_PRICE_SHARE_KIND if symbol == ETF_SYMBOL else FUND_NAV_KIND)
@@ -264,6 +273,15 @@ class ResearchDataContinuationStore(PgStoreMixin):
         if (not isinstance(scope, dict) or scope.get("kind") != "conversation_research"
                 or not isinstance(requirements, list) or not 1 <= len(requirements) <= 16):
             return None
+        if scope.get("asset_type") == "macro":
+            if (len(requirements) != 1 or not isinstance(requirements[0], dict)
+                    or requirements[0].get("kind") != MACRO_KIND):
+                return None
+            assessment = readiness_store.assess(requirements[0], projection_scope=scope)
+            digest = assessment.get("ready_input_sha256")
+            return digest if (
+                assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            ) else None
         index_history = scope.get("asset_type") == "index"
         if scope.get("asset_type") == "industry":
             if (len(requirements) != 1 or not isinstance(requirements[0], dict)
@@ -416,7 +434,8 @@ class ResearchDataContinuationStore(PgStoreMixin):
             if (continuation["status"] != "bound" or ingress != {"origin": "root", "depth": 0}
                     or not ((foreground_tool is None and asset_type == "index")
                             or (foreground_tool == _FUND_NAV_TOOL and asset_type == "fund")
-                            or (foreground_tool == _INDUSTRY_RESEARCH_TOOL and asset_type == "industry"))):
+                            or (foreground_tool == _INDUSTRY_RESEARCH_TOOL and asset_type == "industry")
+                            or (foreground_tool == MACRO_TOOL and asset_type == "macro"))):
                 raise DataDemandConflict("该续研授权未绑定此行情范围。")
             version = continuation["ready_input_sha256"]
             _require_research_continuation_arguments(
@@ -759,11 +778,13 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     AND settlement_json->>'fund_data_version'=:version)
                    OR (:asset_type='industry' AND tool_name=:industry_tool
                     AND settlement_json->>'industry_data_version'=:version)
-                   OR (:asset_type NOT IN ('index','fund','industry') AND tool_name IN
+                   OR (:asset_type='macro' AND tool_name=:macro_tool
+                    AND settlement_json->>'macro_data_version'=:version)
+                   OR (:asset_type NOT IN ('index','fund','industry','macro') AND tool_name IN
                        ('byq_market_daily','byq_market_valuation','byq_market_fundamentals'))) LIMIT 1""",
             {"root": row["dispatch_root_id"], "asset_type": asset_type or "stock",
              "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL,
-             "industry_tool": _INDUSTRY_RESEARCH_TOOL, "version": row.get("ready_input_sha256")})
+             "industry_tool": _INDUSTRY_RESEARCH_TOOL, "macro_tool": MACRO_TOOL, "version": row.get("ready_input_sha256")})
         if read is None:
             return self._finish(connection, row, "failed", "no_verified_market_read")
         answer = fetch_one(connection, """SELECT 1 AS present FROM product_conversation_messages m

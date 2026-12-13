@@ -20,6 +20,7 @@ function label(status?: string | null) {
 }
 
 function scopeLabel(row: ResearchSyncRequest) {
+  if (row.capability_id === "cn_macro_release_research") return "中国宏观官方历史发布";
   if (row.capability_id === "sw2021_comparison") return "申万一级与宽基对照";
   if (row.capability_id === "sw2021_breadth") {
     return ["申万一级历史成分与广度", row.industry_code].filter(Boolean).join(" · ");
@@ -66,7 +67,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
       <el-table-column label="范围" min-width="220">
         <template #default="{ row }">
           <div>{{ scopeLabel(row) }}</div>
-          <small>{{ row.start_date }} 至 {{ row.end_date }}</small>
+          <small v-if="row.capability_id !== 'cn_macro_release_research'">{{ row.start_date }} 至 {{ row.end_date }}</small>
           <div v-if="row.as_of_date"><small>日终截止 {{ row.as_of_date }}</small></div>
         </template>
       </el-table-column>

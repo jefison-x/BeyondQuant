@@ -50,8 +50,8 @@ export function fundEventLabel(capability: string | undefined) {
 }
 
 export interface ResearchPreparationScope {
-  asset_type?: "index" | "fund" | "industry";
-  capability_id?: "sw2021_comparison" | "sw2021_breadth" | FundEventCapability;
+  asset_type?: "index" | "fund" | "industry" | "macro";
+  capability_id?: "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | FundEventCapability;
   fields?: string[];
   industry_code?: string;
   as_of_date?: string;
@@ -64,10 +64,20 @@ export interface ResearchPreparationScope {
 }
 
 export function normalizeResearchPreparationScope(
-  value: unknown, { allowIndexHistory = false, allowFundResearch = false, allowIndustryResearch = false } = {},
+  value: unknown, { allowIndexHistory = false, allowFundResearch = false, allowIndustryResearch = false, allowMacroResearch = false } = {},
 ): ResearchPreparationScope | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
+  if (allowMacroResearch && item.asset_type === "macro") {
+    const as_of_date = normalizeDate(item.as_of_date);
+    return as_of_date && item.capability_id === "cn_macro_release_research"
+      && Array.isArray(item.symbols) && item.symbols.length === 1 && item.symbols[0] === "CN_MACRO"
+      && normalizeDate(item.start_date) === "20241231" && normalizeDate(item.end_date) === "20260331"
+      && item.use_case === "research"
+      ? { asset_type: "macro", capability_id: item.capability_id, symbols: ["CN_MACRO"], as_of_date,
+        start_date: "20241231", end_date: "20260331", use_case: "research", data_requirements: {} }
+      : null;
+  }
   const indexHistory = allowIndexHistory && item.asset_type === "index";
   const fundResearch = allowFundResearch && item.asset_type === "fund";
   const industryResearch = allowIndustryResearch && item.asset_type === "industry";

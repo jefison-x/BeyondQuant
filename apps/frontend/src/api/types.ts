@@ -785,7 +785,7 @@ export interface MarketDataCapabilities {
   datasets: Array<{
     id: string;
     capability_id: string;
-    asset_type: "stock" | "index" | "fund" | "industry";
+    asset_type: "stock" | "index" | "fund" | "industry" | "macro";
     label: string;
     endpoint: string;
     market: string;

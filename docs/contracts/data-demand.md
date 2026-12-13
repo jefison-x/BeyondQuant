@@ -129,6 +129,12 @@ returns `not_disclosed` without enqueuing. `etf_split_research` uses its
 fixed trading window. A continuation preserves the requested capability,
 dates, applicable cutoff and data version. The physical repair remains
 shared by event kind and window.
+`cn_macro_release_research` accepts `["CN_MACRO"]` and one completed
+Shanghai `as_of_date`. Its Worker materializes only the named dated
+official release evidence. The historical projection contains releases
+published on or before the cutoff, with the latest evidenced revision
+selected per series and previous visible stages retained. The receipt
+binds the exact cutoff, and a sealed read requires its projection version.
 For SW2021, `sw2021_comparison` and `sw2021_breadth` accept exactly
 `["SW2021"]`. Comparison requires its selected `fields`. Breadth uses
 an explicit single `industry_code` for member details or `null` for the
