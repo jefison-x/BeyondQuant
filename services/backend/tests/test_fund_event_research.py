@@ -211,6 +211,12 @@ def test_holdings_are_cutoff_visible_only_in_verified_public_scope(byq_test_engi
         after_prepare = research.read(requirement, calendar=calendar, as_of_date="20250121")
         assert status is None
         assert before_prepare == after_prepare
+        from app.fund_event_research import fund_event_conversation_scope
+
+        request = {"symbols": ["512480.SH"], "start_date": HOLDINGS_REPORT_DATE,
+                   "end_date": HOLDINGS_REPORT_DATE, "as_of_date": "20250121"}
+        scope, _ = fund_event_conversation_scope(HOLDINGS_KIND, request)
+        assert research.assess_conversation(requirement, scope, calendar=calendar) == {"state": "not_disclosed"}
         assert before_prepare["state"] == "not_disclosed"
         assert before_prepare["data_version"]
         assert "position_count" not in before_prepare
@@ -225,6 +231,10 @@ def test_holdings_are_cutoff_visible_only_in_verified_public_scope(byq_test_engi
 
         ready = research.read(requirement, calendar=calendar, as_of_date=HOLDINGS_ANNOUNCEMENT_DATE)
         later = research.read(requirement, calendar=calendar, as_of_date="20250330")
+        scope, _ = fund_event_conversation_scope(HOLDINGS_KIND, {**request, "as_of_date": HOLDINGS_ANNOUNCEMENT_DATE})
+        assessment = research.assess_conversation(requirement, scope, calendar=calendar)
+        assert assessment["state"] == "ready"
+        assert assessment["ready_input_sha256"] == ready["data_version"] != later["data_version"]
         assert ready["state"] == "ready"
         assert ready["position_count"] == 15
         assert ready["index_top10_count"] == 10
@@ -315,3 +325,32 @@ def test_split_retains_raw_rows_and_withholds_unqualified_adjusted_return(
             assert all(row["factor_adjusted_close_cny"] is None for row in result["rows"])
     finally:
         _close(stores)
+
+
+@pytest.mark.parametrize(("kind", "symbols", "dates", "cutoff"), [
+    (HOLDINGS_KIND, ["512480.SH"], ("2024-12-31", "2024-12-31"), "2025-01-22"),
+    (DIVIDEND_KIND, ["510880.SH"], ("2026-01-16", "2026-01-16"), "2026-01-16"),
+    (SPLIT_KIND, ["512480.SH"], ("2026-06-29", "2026-07-08"), None),
+])
+def test_event_continuation_binds_the_signed_projection(kind, symbols, dates, cutoff):
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments
+    from app.fund_event_research import fund_event_conversation_scope
+
+    tool = "byq_market_fund_research"
+    read = {"scope_kind": kind, "start_date": dates[0], "end_date": dates[1], "data_version": "a" * 64}
+    scope_input = {"symbols": symbols, "start_date": dates[0], "end_date": dates[1]}
+    if cutoff is not None:
+        read["as_of_date"] = scope_input["as_of_date"] = cutoff
+    scope, requirement = fund_event_conversation_scope(kind, scope_input)
+    check = _require_research_continuation_arguments
+    check(scope, tool, read, data_version=read["data_version"])
+    previous_read = {"scope_kind": "etf_price_share_research", "start_date": dates[0],
+                     "end_date": dates[1], "data_version": read["data_version"]}
+    for wrong in (previous_read, {**read, "as_of_date": "2026-12-11"}, {**read, "nav_basis": "unit_nav"},
+                  {**read, "data_version": "b" * 64}, {**read, "end_date": "2026-12-11"}):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, wrong, data_version=read["data_version"])
+    with pytest.raises(ValueError, match="exact approved"):
+        fund_event_conversation_scope(kind, {**scope_input, "end_date": "2026-12-11"})
+    assert requirement["kind"] == kind and scope["capability_id"] == kind

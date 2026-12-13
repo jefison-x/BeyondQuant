@@ -472,8 +472,8 @@ class DataDemandStore(PgStoreMixin):
     @staticmethod
     def _evaluate(row, *, readiness_store: Any, automation_store: Any):
         requirements = list(row["requirements_json"])
-        industry_scope = row["scope_json"] if row["scope_json"].get("asset_type") == "industry" else None
-        options = {"industry_scope": industry_scope} if industry_scope is not None else {}
+        scope = row["scope_json"]
+        options = {"projection_scope": scope} if "capability_id" in scope else {}
         assessments = [readiness_store.assess(dict(item), **options) for item in requirements]
         repairs = automation_store.get_data_repairs(list(row["repair_request_ids_json"]))
         missing_dates = sorted({
@@ -698,8 +698,9 @@ class DataDemandStore(PgStoreMixin):
                 "symbols": scope.get("symbols", []), "start_date": scope.get("start_date"),
                 "end_date": scope.get("end_date"), "asset_type": scope.get("asset_type", "stock"),
             }
-            if item["asset_type"] == "industry":
-                item.update({key: scope[key] for key in ("capability_id", "fields", "industry_code") if key in scope})
+            if "capability_id" in scope:
+                item.update({key: scope[key] for key in ("capability_id", "fields", "industry_code", "as_of_date")
+                             if key in scope})
             if personal_context is None:
                 item.update(requested_by=row["owner_principal"], sync_id=row["request_id"], sync_status=row["sync_status"])
             else:

@@ -15,6 +15,7 @@ import {
   FINANCIAL_FIELDS,
   INDEX_VALUATION_FIELD_LABELS,
   formatResearchPreparationDate,
+  fundEventLabel,
   normalizeResearchPreparationScope,
   type ResearchPreparationScope,
   VALUATION_FIELDS,
@@ -174,7 +175,10 @@ const preparationScopeLabel = computed(() => {
   if (scope.capability_id === "sw2021_comparison") parts.unshift("申万一级与宽基对照");
   if (scope.capability_id === "sw2021_breadth") parts.unshift("申万一级历史成分与广度");
   if (scope.industry_code) parts.push(scope.industry_code);
+  const eventLabel = fundEventLabel(scope.capability_id);
+  if (eventLabel) parts.unshift(eventLabel);
   parts.push(`${formatResearchPreparationDate(scope.start_date)} 至 ${formatResearchPreparationDate(scope.end_date)}`);
+  if (eventLabel && scope.as_of_date) parts.push(`日终截止 ${formatResearchPreparationDate(scope.as_of_date)}`);
   return parts.join(" · ");
 });
 const retryEligible = computed(() => Boolean(preparationMatchesCurrentScope.value && preparation.value?.request_id
@@ -300,6 +304,7 @@ function sameScope(left: ResearchPreparationScope, right: ResearchPreparationSco
     && left.end_date === right.end_date
     && left.use_case === right.use_case
     && left.capability_id === right.capability_id && left.industry_code === right.industry_code
+    && left.as_of_date === right.as_of_date && left.nav_basis === right.nav_basis
     && sameSet(left.fields ?? [], right.fields ?? [])
     && sameSet(left.data_requirements.daily_basic ?? [], right.data_requirements.daily_basic ?? [])
     && sameSet(left.data_requirements.fundamentals ?? [], right.data_requirements.fundamentals ?? [])

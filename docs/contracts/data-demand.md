@@ -122,6 +122,13 @@ thousand shares. All three series must cover every verified session before
 the continuation can run. Both fund capabilities accept up to 60 inclusive
 calendar days and 40 verified sessions, with at least two verified sessions.
 A sealed ETF read uses the original dates and pinned fund data version.
+The three named ADR-0126 fund-event samples accept their fixed symbol and
+window. `fund_holdings_research` and `fund_dividend_research` require the
+original completed Shanghai `as_of_date`. A cutoff before announcement
+returns `not_disclosed` without enqueuing. `etf_split_research` uses its
+fixed trading window. A continuation preserves the requested capability,
+dates, applicable cutoff and data version. The physical repair remains
+shared by event kind and window.
 For SW2021, `sw2021_comparison` and `sw2021_breadth` accept exactly
 `["SW2021"]`. Comparison requires its selected `fields`. Breadth uses
 an explicit single `industry_code` for member details or `null` for the

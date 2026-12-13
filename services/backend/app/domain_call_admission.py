@@ -10,6 +10,7 @@ from contextlib import nullcontext
 
 from packages.contracts.domain_call_admission import call_evidence_receipt, request_evidence, validate_call_evidence
 from .db import execute, fetch_one
+from .fund_event_research import FUND_EVENT_DISCLOSURES, FUND_EVENT_SYMBOLS
 from .fund_research import FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KIND
 
@@ -57,10 +58,17 @@ def _require_research_continuation_arguments(
 
     index_history = isinstance(scope, dict) and scope.get("asset_type") == "index"
     fund_scope = isinstance(scope, dict) and scope.get("asset_type") == "fund"
-    fund_kind = next((kind for kind, symbol in FUND_RESEARCH_SYMBOLS.items()
-                      if fund_scope and scope.get("symbols") == [symbol]), None)
-    if fund_scope and fund_kind is None:
-        denied()
+    fund_kind = None
+    if fund_scope:
+        if "capability_id" in scope:
+            fund_kind = scope["capability_id"]
+            if not isinstance(fund_kind, str) or scope.get("symbols") != [FUND_EVENT_SYMBOLS.get(fund_kind)] or fund_kind not in FUND_EVENT_SYMBOLS:
+                denied()
+        else:
+            fund_kind = next((kind for kind, symbol in FUND_RESEARCH_SYMBOLS.items()
+                              if scope.get("symbols") == [symbol]), None)
+            if fund_kind is None:
+                denied()
     industry_scope = isinstance(scope, dict) and scope.get("asset_type") == "industry"
     if industry_scope:
         read_tools = {_INDUSTRY_RESEARCH_TOOL}
@@ -123,9 +131,11 @@ def _require_research_continuation_arguments(
     if fund_scope:
         date_fields = ("start_date", "end_date")
         fields = {"scope_kind", "data_version", *date_fields}
-        if fund_kind == FUND_NAV_KIND:
+        if fund_kind == FUND_NAV_KIND or fund_kind in FUND_EVENT_DISCLOSURES:
             date_fields += ("as_of_date",)
-            fields.update(("as_of_date", "nav_basis"))
+            fields.add("as_of_date")
+        if fund_kind == FUND_NAV_KIND:
+            fields.add("nav_basis")
         if (not isinstance(arguments, dict)
                 or set(arguments) != fields or arguments["scope_kind"] != fund_kind
                 or not data_version or arguments["data_version"] != data_version):

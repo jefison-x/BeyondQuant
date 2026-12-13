@@ -180,6 +180,21 @@ const swWrongCode = await fetchByqDataDemandCreate("http://backend", swRequest,
   } }));
 assert.equal(JSON.parse(swWrongCode.content[0].text).status, "outcome_unknown");
 
+const eventDemand = {
+  scope_kind: "capability", purpose: "research", symbols: ["512480.SH"], capability_id: "fund_holdings_research",
+  start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-21", idempotency_key: "holdings-cutoff-test",
+};
+const eventScope = {
+  asset_type: "fund", use_case: "research", capability_id: eventDemand.capability_id, symbols: eventDemand.symbols,
+  start_date: "20241231", end_date: "20241231", as_of_date: "20250121",
+};
+const undisclosed = await fetchByqDataDemandCreate("http://backend", eventDemand, async () =>
+  Response.json({ preparation: { request_id: null, status: "not_disclosed", scope: eventScope } }));
+assert.equal(JSON.parse(undisclosed.content[0].text).preparation.status, "not_disclosed");
+const futureEvent = await fetchByqDataDemandCreate("http://backend", eventDemand, async () =>
+  Response.json({ preparation: { request_id: null, status: "ready", scope: { ...eventScope, as_of_date: "20250122" } } }));
+assert.equal(JSON.parse(futureEvent.content[0].text).status, "outcome_unknown");
+
 const mismatchedNoJobScope = await fetchByqDataDemandCreate("http://backend", conversationResearchRequest,
   async () => Response.json({ preparation: {
     request_id: null, status: "ready", scope: { ...readyScope, symbols: ["000002.SZ"] },

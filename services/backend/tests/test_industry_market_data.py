@@ -335,7 +335,7 @@ def test_industry_preparation_publication_and_exact_scope(monkeypatch, kind, sel
         "start_date": "20261127", "end_date": "20261202", **selection,
     }
     assert submit.call_args.kwargs["requirement"]["kind"] == kind
-    assert assess.call_args.kwargs["industry_scope"] == scope
+    assert assess.call_args.kwargs["projection_scope"] == scope
     with pytest.raises(ValueError, match="only SW2021"):
         main._submit_conversation_industry_preparation({**historical, "symbols": ["000300.SH"]}, context, **options)
     if kind == "sw2021_breadth":

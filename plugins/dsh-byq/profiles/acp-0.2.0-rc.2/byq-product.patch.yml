@@ -290,6 +290,19 @@
       symbols ["512480.SH"], the same dates, purpose research and a stable
       idempotency key. Do not supply NAV cutoff or basis. If queued, report
       the request and wait for original-conversation continuation.
+      For the three registered fund event samples, first read
+      byq_market_fund_research for the exact qualified window. A holdings or
+      dividend read requires an explicit historical end-of-day as_of_date.
+      If the response is not_disclosed, report that state for the original
+      cutoff without requesting preparation or revealing later details.
+      For not_prepared, partial or calendar_changed, request one
+      byq_data_demand_create using scope_kind capability, purpose research,
+      the same exact capability_id, symbol, dates and historical as_of_date
+      where applicable, and a stable idempotency key. fund_holdings_research
+      uses 512480.SH on 2024-12-31 for both range dates; fund_dividend_research
+      uses 510880.SH on 2026-01-16 for both range dates; etf_split_research uses
+      512480.SH from 2026-06-29 to 2026-07-08 and has no as_of_date.
+      If queued, wait for continuation in the original conversation.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after
       authorizing and auditing byq_data_demand_create. This is available to a

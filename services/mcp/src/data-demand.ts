@@ -19,16 +19,22 @@ function errorStatus(status: number): string {
   return "data_demand_unavailable";
 }
 
+const FUND_EVENT_SYMBOLS = {
+  fund_holdings_research: "512480.SH", fund_dividend_research: "510880.SH", etf_split_research: "512480.SH",
+} as const;
+type FundEventKind = keyof typeof FUND_EVENT_SYMBOLS;
+
 type ConversationResearchScope = {
   purpose: "research";
   scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation" | "capability";
   capability_id?: "index_daily" | "index_valuation" | "fund_nav_research" | "etf_price_share_research"
-    | "sw2021_comparison" | "sw2021_breadth";
+    | "sw2021_comparison" | "sw2021_breadth" | FundEventKind;
   symbols: string[];
   start_date: string;
   end_date: string;
   fields?: string[];
   industry_code?: string | null;
+  as_of_date?: string;
   data_requirements?: Record<string, unknown>;
 };
 
@@ -48,7 +54,7 @@ function conversationResearchRequest(init: RequestInit): ConversationResearchSco
         || !Array.isArray(body.symbols) || !body.symbols.every((symbol) => typeof symbol === "string")
         || typeof body.start_date !== "string" || typeof body.end_date !== "string") return undefined;
     if (body.scope_kind === "capability" && !["index_daily", "index_valuation", "fund_nav_research", "etf_price_share_research",
-      "sw2021_comparison", "sw2021_breadth"].includes(String(body.capability_id))) return undefined;
+      "sw2021_comparison", "sw2021_breadth", ...Object.keys(FUND_EVENT_SYMBOLS)].includes(String(body.capability_id))) return undefined;
     if ((body.scope_kind === "conversation_index_valuation" || body.capability_id === "index_valuation")
         && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
@@ -111,6 +117,23 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
           && new Set(scope.fields).size === scope.fields.length
           && request.fields.every(field => (scope.fields as unknown[]).includes(field))
         : scope.industry_code === (request.industry_code ?? undefined));
+  }
+  if (request.capability_id && Object.hasOwn(FUND_EVENT_SYMBOLS, request.capability_id)) {
+    const kind = request.capability_id as FundEventKind;
+    const scope = result.scope as Record<string, unknown> | null;
+    const disclosure = kind !== "etf_split_research";
+    const fields = `${disclosure ? "as_of_date," : ""}asset_type,capability_id,end_date,start_date,symbols,use_case`;
+    const cutoff = canonicalDate(request.as_of_date);
+    const symbol = FUND_EVENT_SYMBOLS[kind];
+    return result.request_id === null && (result.status === "ready" || (disclosure && result.status === "not_disclosed"))
+      && scope !== null && typeof scope === "object" && !Array.isArray(scope)
+      && Object.keys(scope).sort().join(",") === fields
+      && scope.asset_type === "fund" && scope.use_case === "research" && scope.capability_id === kind
+      && canonicalDate(scope.start_date) === canonicalDate(request.start_date)
+      && canonicalDate(scope.end_date) === canonicalDate(request.end_date)
+      && (!disclosure || (cutoff !== undefined && canonicalDate(scope.as_of_date) === cutoff))
+      && request.symbols.length === 1 && request.symbols[0] === symbol
+      && Array.isArray(scope.symbols) && scope.symbols.length === 1 && scope.symbols[0] === symbol;
   }
   const fundNav = request.capability_id === "fund_nav_research";
   if (fundNav || request.capability_id === "etf_price_share_research") {

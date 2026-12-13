@@ -5,6 +5,7 @@
 - Date: 2026-12-12
 - Depends on: [ADR-0125](ADR-0125-bounded-fund-etf-research.md)
 - Scope: BYQ 0.9.6 第三批后续切片，使用以下隔离实测样本。
+- Amended by: [ADR-0127](ADR-0127-research-sync-and-operations-boundaries.md)，普通研究会话可对三项具名样本自动补数和续研。
 
 ## 来源核验
 

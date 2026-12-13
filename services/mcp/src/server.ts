@@ -237,6 +237,11 @@ const industryResearchDemand = {
   end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   idempotency_key: dataDemandIdempotencyKey,
 };
+const fundEventDemand = {
+  purpose: z.literal("research"),
+  scope_kind: z.literal("capability"),
+  idempotency_key: dataDemandIdempotencyKey,
+};
 const indexValuationFields = z.array(z.enum(["pe", "pe_ttm", "pb"]))
   .min(1).max(3).refine((fields) => new Set(fields).size === fields.length);
 const ACP_JUDGMENT_SUBSET = process.env.BYQ_MCP_ACP_JUDGMENT_SUBSET === "1";
@@ -1238,12 +1243,14 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                 ? "denied" : classifyAcpToolCompletion(name, handlerResult);
               const pinnedMarketRead = name === "byq_market_index_daily"
                 || (name === "byq_market_fund_research" && typeof ingressArgs.data_version === "string"
-                    && (ingressArgs.scope_kind === "etf_price_share_research"
-                      || (ingressArgs.scope_kind === "fund_nav_research" && ingressArgs.nav_basis === "unit_nav")));
+                    && (ingressArgs.scope_kind !== "fund_nav_research" || ingressArgs.nav_basis === "unit_nav"));
               const pinnedIndustryRead = name === "byq_market_industry_comparison"
                 && typeof ingressArgs.data_version === "string";
               const rowsKey = pinnedIndustryRead
-                ? (ingressArgs.mode === "breadth" ? "industries" : "industry_rows") : "rows";
+                ? (ingressArgs.mode === "breadth" ? "industries" : "industry_rows")
+                : name === "byq_market_fund_research" && ingressArgs.scope_kind === "fund_holdings_research" ? "positions"
+                : name === "byq_market_fund_research" && ingressArgs.scope_kind === "fund_dividend_research" ? "events"
+                : "rows";
               const marketDataVersion = (pinnedMarketRead || pinnedIndustryRead) && outcome === "settled"
                 ? marketDataVersionReceived(handlerResult, ingressArgs.data_version, rowsKey) : undefined;
               const settlement = await settleAcpToolIngress(
@@ -1558,7 +1565,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. For SW2021 use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or null for aggregate breadth; both use symbols [SW2021]. The Data Worker accesses the provider.",
+      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. For SW2021 use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or null for aggregate breadth; both use symbols [SW2021]. Verified fund disclosure or split samples can use the registered exact fund_holdings_research, fund_dividend_research and etf_split_research windows. Holdings and dividends require the original historical as_of_date. The Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1653,6 +1660,29 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
           start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
           idempotency_key: dataDemandIdempotencyKey,
+        }).strict(),
+        z.object({
+          ...fundEventDemand,
+          capability_id: z.literal("fund_holdings_research"),
+          symbols: z.tuple([z.literal("512480.SH")]),
+          start_date: z.literal("2024-12-31"),
+          end_date: z.literal("2024-12-31"),
+          as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        }).strict(),
+        z.object({
+          ...fundEventDemand,
+          capability_id: z.literal("fund_dividend_research"),
+          symbols: z.tuple([z.literal("510880.SH")]),
+          start_date: z.literal("2026-01-16"),
+          end_date: z.literal("2026-01-16"),
+          as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        }).strict(),
+        z.object({
+          ...fundEventDemand,
+          capability_id: z.literal("etf_split_research"),
+          symbols: z.tuple([z.literal("512480.SH")]),
+          start_date: z.literal("2026-06-29"),
+          end_date: z.literal("2026-07-08"),
         }).strict(),
       ]),
     },
@@ -1750,7 +1780,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         "fund_holdings_research reads the verified 512480.SH quarterly disclosure. Use 2024-12-31 for both dates and an explicit end-of-day as_of_date.",
         "fund_dividend_research reads the verified 510880.SH dividend. Use 2026-01-16 for both dates and an explicit end-of-day as_of_date.",
         "etf_split_research reads 512480.SH over 2026-06-29 through 2026-07-08. It distinguishes raw closes, split-adjusted returns and raw share units.",
-        "Report unavailable observations and exact data version. Registered unit NAV and ETF price/share gaps may use byq_data_demand_create. Holdings, dividends and splits require administrator preparation. This tool does not call a provider.",
+        "Report unavailable observations and exact data version. The exact registered fund scopes may use byq_data_demand_create on a verified gap. A not_disclosed result requires no preparation. This tool does not call a provider.",
       ].join(" "),
       inputSchema: z.object({
         scope_kind: z.enum(MARKET_FUND_RESEARCH_KINDS),

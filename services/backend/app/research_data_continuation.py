@@ -21,6 +21,7 @@ from .domain_call_admission import (
     _canonical_acp_arguments, _require_research_continuation_arguments,
 )
 
+from .fund_event_research import DIVIDEND_KIND, FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, HOLDINGS_KIND, SPLIT_KIND
 from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, SW2021_SYMBOL
 
@@ -156,24 +157,27 @@ class ResearchDataContinuationStore(PgStoreMixin):
         )
         if scope.get("asset_type") == "fund":
             symbol = scope["symbols"][0]
-            etf = symbol == ETF_SYMBOL
-            arguments = {
-                "scope_kind": ETF_PRICE_SHARE_KIND if etf else FUND_NAV_KIND,
-                "data_version": data_version,
-            }
+            kind = scope.get("capability_id") or (ETF_PRICE_SHARE_KIND if symbol == ETF_SYMBOL else FUND_NAV_KIND)
+            arguments = {"scope_kind": kind, "data_version": data_version}
             date_fields = ("start_date", "end_date")
-            if not etf:
-                arguments["nav_basis"] = "unit_nav"
+            if kind == FUND_NAV_KIND or kind in FUND_EVENT_DISCLOSURES:
                 date_fields += ("as_of_date",)
+            if kind == FUND_NAV_KIND:
+                arguments["nav_basis"] = "unit_nav"
             for key in date_fields:
                 day = scope[key]
                 arguments[key] = f"{day[:4]}-{day[4:6]}-{day[6:]}"
             serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            checks = (
-                "使用共同交易日的未复权收盘价与沪深300收盘点位及其区间涨跌幅。"
-                "单独报告期初、期末份额及变化，单位为万份，不从份额变化推定资金流。"
-                if etf else "核对公告截止日、可见观测数、收益和最大回撤。"
-            )
+            checks = {
+                HOLDINGS_KIND: "按原截止日核对季报公告、披露分组和以基金资产净值为分母的集中度。",
+                DIVIDEND_KIND: "分开报告公告、登记、除息和发放日期，以及截至原截止日的各事件状态和每份金额。",
+                SPLIT_KIND: "分别报告原始价格、拆分调整参考收益和登记日份额口径。不得从份额变化推定资金流。",
+                ETF_PRICE_SHARE_KIND: (
+                    "使用共同交易日的未复权收盘价与沪深300收盘点位及其区间涨跌幅。"
+                    "单独报告期初、期末份额及变化，单位为万份，不从份额变化推定资金流。"
+                ),
+                FUND_NAV_KIND: "核对公告截止日、可见观测数、收益和最大回撤。",
+            }[kind]
             return (
                 start + "调用 byq_agent_authorize，action 填 byq_market_fund_research，"
                 f"resource_type 填 market_data，resource_id 填 {symbol}。"
@@ -266,7 +270,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     or requirements[0].get("kind") not in INDUSTRY_REPAIR_KINDS
                     or requirements[0].get("kind") != scope.get("capability_id")):
                 return None
-            assessment = readiness_store.assess(requirements[0], industry_scope=scope)
+            assessment = readiness_store.assess(requirements[0], projection_scope=scope)
             digest = assessment.get("ready_input_sha256")
             return digest if (
                 assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
@@ -276,6 +280,14 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 return None
             requirement = requirements[0]
             kind = requirement.get("kind")
+            if "capability_id" in scope:
+                if kind not in FUND_EVENT_KINDS or kind != scope["capability_id"]:
+                    return None
+                assessment = readiness_store.assess(requirement, projection_scope=scope)
+                digest = assessment.get("ready_input_sha256")
+                return digest if (
+                    assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+                ) else None
             if (not isinstance(kind, str) or kind not in FUND_RESEARCH_SYMBOLS
                     or scope.get("symbols") != [FUND_RESEARCH_SYMBOLS[kind]]
                     or scope.get("start_date") != requirement.get("start_date")

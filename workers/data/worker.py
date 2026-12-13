@@ -54,11 +54,12 @@ def main() -> int:
     market = MarketDataStore.from_env()
     industry = IndustryMarketDataStore.from_env()
     funds = FundResearchStore.from_env()
+    fund_events = FundEventResearchStore.from_env()
     readiness = MarketReadinessStore(
         fund_research_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
         industry_research_assessor=industry.assess_conversation,
+        fund_event_assessor=lambda requirement, scope: fund_events.assess_conversation(requirement, scope, calendar=industry),
     )
-    fund_events = FundEventResearchStore.from_env()
     securities = SecurityMasterStore.from_env()
     pool_producers = StockPoolProducerStore.from_env()
     running = True
@@ -125,10 +126,10 @@ def main() -> int:
                     kind = requirement.get("kind")
                     if kind in (*FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
                         requested_by = str(repair["requested_by"])
-                        conversation_fund = kind in FUND_RESEARCH_KINDS and requested_by == CONVERSATION_REPAIR_ACTOR
+                        conversation_fund = requested_by == CONVERSATION_REPAIR_ACTOR
                         if not conversation_fund and not requested_by.startswith("research-preparation:"):
-                            raise ValueError("fund research preparation requires a Data Center administrator")
-                        if conversation_fund:
+                            raise ValueError("fund research preparation requires a verified research request")
+                        if conversation_fund and kind in FUND_RESEARCH_KINDS:
                             state = readiness.assess(requirement)["state"]
                             if state in {"ready", "not_published"}:
                                 error = None

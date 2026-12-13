@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { listResearchSyncRequests, type ResearchSyncRequest } from "@/api/dataCenter";
+import { fundEventLabel } from "@/researchPreparation";
 
 const props = withDefaults(defineProps<{ view?: "personal" | "operations" }>(), { view: "personal" });
 const requests = ref<ResearchSyncRequest[]>([]);
@@ -23,7 +24,8 @@ function scopeLabel(row: ResearchSyncRequest) {
   if (row.capability_id === "sw2021_breadth") {
     return ["申万一级历史成分与广度", row.industry_code].filter(Boolean).join(" · ");
   }
-  return row.symbols.join("、") || "—";
+  const event = fundEventLabel(row.capability_id);
+  return [event, row.symbols.join("、")].filter(Boolean).join(" · ") || "—";
 }
 
 async function refresh() {
@@ -65,6 +67,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
         <template #default="{ row }">
           <div>{{ scopeLabel(row) }}</div>
           <small>{{ row.start_date }} 至 {{ row.end_date }}</small>
+          <div v-if="row.as_of_date"><small>日终截止 {{ row.as_of_date }}</small></div>
         </template>
       </el-table-column>
       <el-table-column label="数据准备" min-width="110">

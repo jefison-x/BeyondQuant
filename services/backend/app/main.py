@@ -20,7 +20,10 @@ from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, 
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
 from .industry_market_data import IndustryMarketDataStore
-from .fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore, fund_event_preparation_requirement
+from .fund_event_research import (
+    FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, FundEventResearchStore,
+    fund_event_conversation_scope, fund_event_preparation_requirement,
+)
 from .fund_research import (
     FUND_NAV_KIND, FUND_RESEARCH_KINDS, FUND_RESEARCH_SYMBOLS,
     FundResearchStore, fund_preparation_requirement,
@@ -442,13 +445,16 @@ data_demand_store = DataDemandStore.from_env()
 market_automation_store = MarketAutomationStore.from_env()
 industry_market_data_store = IndustryMarketDataStore.from_env()
 fund_research_store = FundResearchStore.from_env()
+fund_event_research_store = FundEventResearchStore.from_env()
 market_readiness_store = MarketReadinessStore(
     fund_research_assessor=lambda requirement: fund_research_store.assess_conversation(
         requirement, calendar=industry_market_data_store,
     ),
     industry_research_assessor=industry_market_data_store.assess_conversation,
+    fund_event_assessor=lambda requirement, scope: fund_event_research_store.assess_conversation(
+        requirement, scope, calendar=industry_market_data_store,
+    ),
 )
-fund_event_research_store = FundEventResearchStore.from_env()
 security_master_store = SecurityMasterStore.from_env()
 conversation_store = ConversationCatalogStore.from_env()
 research_data_continuation_store = ResearchDataContinuationStore.from_env()
@@ -2277,7 +2283,8 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                              if generic_capability else scope_kind)
         if preparation_scope is None:
             raise HTTPException(status_code=422, detail="data capability is not registered for conversation preparation")
-        fund_scope = preparation_scope in FUND_RESEARCH_KINDS
+        fund_event_scope = preparation_scope in FUND_EVENT_KINDS
+        fund_scope = fund_event_scope or preparation_scope in FUND_RESEARCH_KINDS
         industry_scope = preparation_scope in INDUSTRY_REPAIR_KINDS
         index_scope = preparation_scope in {"conversation_index_history", "conversation_index_valuation"}
         index_valuation = preparation_scope == "conversation_index_valuation"
@@ -2286,6 +2293,8 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
             scope_fields.add("fields")
         elif preparation_scope == BREADTH_REPAIR_KIND:
             scope_fields.add("industry_code")
+        elif preparation_scope in FUND_EVENT_DISCLOSURES:
+            scope_fields.add("as_of_date")
         elif not index_scope and not fund_scope:
             scope_fields.add("data_requirements")
         allowed_fields = {"scope_kind", "purpose", "idempotency_key", *scope_fields}
@@ -2315,7 +2324,12 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                         connection, demand_id, source, observation_id, arguments_sha256,
                     )
 
-            if fund_scope:
+            if fund_event_scope:
+                result, created = _submit_conversation_fund_event_preparation(
+                    scope_payload, scoped, kind=preparation_scope,
+                    idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                )
+            elif fund_scope:
                 result, created = _submit_conversation_fund_preparation(
                     scope_payload, scoped, kind=preparation_scope,
                     idempotency_key=payload["idempotency_key"], on_submit=on_submit,
@@ -2659,6 +2673,7 @@ def _conversation_research_preparation_receipt(
             "sw2021_benchmark_incomplete": "宽基指数数据仍有缺行。",
             "fund_nav_not_published": "指定截止日仍有单位净值尚未公告。",
             "fund_coverage_incomplete": "基金数据仍有缺项，未启动续研。",
+            "fund_event_coverage_incomplete": "基金事件缺少来源证据或与已核验公告不一致，未启动续研。",
         }
         receipt["error"] = messages.get(failure, "这次准备后仍有缺项，请复查原范围。")
         revision = None if scope.get("asset_type") in {"index", "fund", "industry"} else conversation_repair_retry_revision(record)
@@ -2739,9 +2754,23 @@ def _submit_conversation_industry_preparation(
     local = datetime.now(ZoneInfo("Asia/Shanghai"))
     if _index_publication_pending(requirement["end_date"], local):
         return {"request_id": None, "status": "not_published", "scope": scope}, False
-    assessment = _market_research_read(lambda: market_readiness_store.assess(requirement, industry_scope=scope))
+    assessment = _market_research_read(lambda: market_readiness_store.assess(requirement, projection_scope=scope))
     state = assessment["state"]
     if state in {"ready", "no_sessions", "insufficient_sessions", "unsupported_scope"}:
+        return {"request_id": None, "status": state, "scope": scope}, False
+    return data_demand_store.submit_conversation_preparation(
+        context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,
+        idempotency_key=idempotency_key, on_submit=on_submit,
+    )
+
+
+def _submit_conversation_fund_event_preparation(
+    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit,
+) -> tuple[dict[str, object], bool]:
+    scope, requirement = fund_event_conversation_scope(kind, payload)
+    assessment = _market_research_read(lambda: market_readiness_store.assess(requirement, projection_scope=scope))
+    state = assessment["state"]
+    if state in {"ready", "not_disclosed"}:
         return {"request_id": None, "status": state, "scope": scope}, False
     return data_demand_store.submit_conversation_preparation(
         context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,

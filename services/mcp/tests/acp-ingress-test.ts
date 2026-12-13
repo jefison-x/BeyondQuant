@@ -438,7 +438,9 @@ const backend = createServer(async (req, res) => {
     const rows = body?.scope_kind === "etf_price_share_research"
       ? [{ trade_date: "20261203", etf_close: 0.841, benchmark_close: 5035, share_ten_thousand: 2034600.72 }]
       : [{ nav_date: "20261203", unit_nav: 1.58 }];
-    send(200, { state: "ready", data_version: "d".repeat(64), rows });
+    const projection = body?.scope_kind === "fund_holdings_research" ? { positions: [{ symbol: "688981.SH" }] }
+      : body?.scope_kind === "fund_dividend_research" ? { events: [{ div_cash: 0.143 }] } : { rows };
+    send(200, { state: "ready", data_version: "d".repeat(64), ...projection });
     return;
   }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
@@ -822,6 +824,19 @@ try {
       "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
     ]);
     assert.deepEqual(requests[before + 1]?.body, scope);
+    assert.equal(requests.at(-1)?.body?.fund_data_version, undefined);
+    const verified = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+      ...scope, data_version: "d".repeat(64),
+    } });
+    assert.equal(verified.isError, false);
+    assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
+    const { scope_kind: capability_id, ...dates } = scope;
+    const queued = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+      ...dates, capability_id, scope_kind: "capability", purpose: "research",
+      symbols: [capability_id === "fund_dividend_research" ? "510880.SH" : "512480.SH"],
+      idempotency_key: capability_id + "-event-test",
+    } });
+    assert.equal(queued.isError, false);
   }
   const beforeInvalid = requests.length;
   const invalidFundEvent = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {

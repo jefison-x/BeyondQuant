@@ -111,7 +111,7 @@ _DATASETS = (
         "units": {"market_value_cny": "cny", "amount": "shares", "index_top10_nav_ratio_percent": "percent"},
         "qualification_window": {"start_date": HOLDINGS_REPORT_DATE, "end_date": HOLDINGS_REPORT_DATE},
         "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
-        "admin_preparation_scope": HOLDINGS_KIND,
+        "admin_preparation_scope": HOLDINGS_KIND, "preparation_scope": HOLDINGS_KIND,
     },
     {
         "id": DIVIDEND_KIND, "label": "上证红利 ETF 现金分红", "endpoint": "fund_div",
@@ -120,7 +120,7 @@ _DATASETS = (
         "units": {"div_cash": "cny_per_share"},
         "qualification_window": {"start_date": DIVIDEND_ANNOUNCEMENT_DATE, "end_date": DIVIDEND_ANNOUNCEMENT_DATE},
         "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
-        "admin_preparation_scope": DIVIDEND_KIND,
+        "admin_preparation_scope": DIVIDEND_KIND, "preparation_scope": DIVIDEND_KIND,
     },
     {
         "id": SPLIT_KIND, "label": "国联安半导体 ETF 份额拆分", "endpoint": "fund_adj",
@@ -131,7 +131,7 @@ _DATASETS = (
                   "adj_factor": "ratio", "split_adjusted_price_reference_return_20260702_to_20260703": "ratio"},
         "qualification_window": {"start_date": SPLIT_START_DATE, "end_date": SPLIT_END_DATE},
         "read_tool": "byq_market_fund_research", "backtest_use": "not_eligible",
-        "admin_preparation_scope": SPLIT_KIND,
+        "admin_preparation_scope": SPLIT_KIND, "preparation_scope": SPLIT_KIND,
     },
     {
         "id": INDUSTRY_REPAIR_KIND, "label": "申万一级与宽基对照", "endpoint": "sw_daily",
@@ -186,7 +186,7 @@ def capability_preparation_scope(capability_id: object) -> str | None:
                  if item["id"] == capability_id
                  and item.get("preparation_scope") in {
                      "conversation_index_history", "conversation_index_valuation", FUND_NAV_KIND, ETF_PRICE_SHARE_KIND,
-                     *INDUSTRY_REPAIR_KINDS,
+                     *INDUSTRY_REPAIR_KINDS, HOLDINGS_KIND, DIVIDEND_KIND, SPLIT_KIND,
                  }), None)
 
 

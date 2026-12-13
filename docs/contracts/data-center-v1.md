@@ -173,7 +173,8 @@ snapshot. Dividend results keep announcement, record, ex-dividend and
 payment dates distinct. The split scope separates unadjusted closes,
 split-adjusted price comparisons and raw share counts. Disclosure rows
 become visible only from their announcement date under the declared
-end-of-day convention. Ordinary sessions read prepared evidence only.
+end-of-day convention. ADR-0127 permits ordinary signed research sessions
+to prepare these three exact samples and continue with a pinned version.
 
 ## Task readiness
 

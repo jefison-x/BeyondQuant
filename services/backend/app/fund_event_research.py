@@ -27,6 +27,8 @@ FUND_EVENT_KINDS = (HOLDINGS_KIND, DIVIDEND_KIND, SPLIT_KIND)
 HOLDINGS_SYMBOL = "512480.SH"
 DIVIDEND_SYMBOL = "510880.SH"
 SPLIT_SYMBOL = "512480.SH"
+FUND_EVENT_SYMBOLS = {HOLDINGS_KIND: HOLDINGS_SYMBOL, DIVIDEND_KIND: DIVIDEND_SYMBOL, SPLIT_KIND: SPLIT_SYMBOL}
+FUND_EVENT_DISCLOSURES = (HOLDINGS_KIND, DIVIDEND_KIND)
 HOLDINGS_REPORT_DATE = "20241231"
 HOLDINGS_ANNOUNCEMENT_DATE = "20250122"
 DIVIDEND_ANNOUNCEMENT_DATE = "20260116"
@@ -131,6 +133,27 @@ def fund_event_preparation_requirement(payload: dict) -> dict[str, str]:
         "end_date": end,
     }
     return {**frozen, "requirement_sha256": _hash(frozen)}
+
+
+def fund_event_conversation_scope(kind: str, payload: dict) -> tuple[dict, dict]:
+    requirement = fund_event_preparation_requirement({
+        "scope_kind": kind, "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
+    })
+    symbol = FUND_EVENT_SYMBOLS[kind]
+    if payload.get("symbols") != [symbol]:
+        raise ValueError(f"fund event preparation requires only {symbol}")
+    scope = {
+        "asset_type": "fund", "capability_id": kind, "symbols": [symbol], "use_case": "research",
+        "start_date": requirement["start_date"], "end_date": requirement["end_date"],
+    }
+    if kind in FUND_EVENT_DISCLOSURES:
+        cutoff = _date(payload.get("as_of_date"), "as_of_date")
+        if cutoff >= datetime.now(_TIMEZONE).strftime("%Y%m%d"):
+            raise ValueError("as_of_date must be a completed historical Shanghai date")
+        scope["as_of_date"] = cutoff
+    elif "as_of_date" in payload:
+        raise ValueError("ETF split research has a fixed completed window and no as_of_date")
+    return scope, requirement
 
 
 def _validated_requirement(requirement: dict) -> dict[str, str]:
@@ -507,6 +530,19 @@ class FundEventResearchStore(PgStoreMixin):
             "price_event_control_valid": price_control_valid,
             "factor_visibility_note": "historical factor publication and revision timestamps were not qualified",
         }, source, complete and adjusted_allowed
+
+    def assess_conversation(self, requirement: dict, scope: dict, *, calendar) -> dict[str, object]:
+        frozen_scope, frozen = fund_event_conversation_scope(requirement["kind"], scope)
+        if frozen != requirement or frozen_scope != {key: value for key, value in scope.items() if key != "kind"}:
+            raise ValueError("fund event projection does not match its frozen request")
+        result = self.read(frozen, calendar=calendar, as_of_date=scope.get("as_of_date"))
+        if result["state"] == "not_disclosed":
+            return {"state": "not_disclosed"}
+        count = len(_SPLIT_SESSIONS) if frozen["kind"] == SPLIT_KIND else 1
+        return {
+            "state": result["state"], "required_session_count": count, "required_cell_count": 1,
+            "missing_count": int(result["state"] != "ready"), "ready_input_sha256": result.get("data_version"),
+        }
 
     def read(
         self, requirement: dict, *, calendar, as_of_date: str | None = None,

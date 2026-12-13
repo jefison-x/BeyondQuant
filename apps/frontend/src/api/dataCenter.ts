@@ -1,3 +1,4 @@
+import type { FundEventCapability } from "@/researchPreparation";
 import type { DataCenterStatus, DataReadinessResult, DataSyncJob, MarketDataCapabilities, MarketSyncAutomationConfig, SecurityCataloguePage, SecurityMasterSyncJob } from "./types";
 import type { ResearchPreparationScope } from "@/researchPreparation";
 
@@ -38,7 +39,8 @@ export interface ResearchSyncRequest {
   request_id: string;
   status: string;
   symbols: string[];
-  capability_id?: "sw2021_comparison" | "sw2021_breadth";
+  capability_id?: "sw2021_comparison" | "sw2021_breadth" | FundEventCapability;
+  as_of_date?: string;
   fields?: string[];
   industry_code?: string;
   start_date: string | null;
