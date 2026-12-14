@@ -531,6 +531,7 @@ class FundResearchStore(PgStoreMixin):
             "end_date": requirement["end_date"],
             "as_of_date": as_of_date,
             "visibility": "end_of_day",
+            "visibility_note": "按公告日期筛选至截止日日终。公告时刻和历史修订链未核验，无法确认收盘时已可见或数值未经修订。",
             "nav_basis": basis,
             "session_dates": sessions,
             "rows": rows,

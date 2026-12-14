@@ -1802,6 +1802,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
       description: [
         "Read a verified fund research window of up to 60 calendar days and 40 trading sessions.",
         "fund_nav_research is 015915.OF A shares. Use an explicit end-of-day as_of_date and optional unit_nav or adj_nav basis.",
+        "Report the NAV visibility_note. Announcement dates alone cannot establish availability at market close or an unrevised first release.",
         "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Do not convert those changes to cash flows.",
         "fund_holdings_research reads the verified 512480.SH quarterly disclosure. Use 2024-12-31 for both dates and an explicit end-of-day as_of_date.",
         "fund_dividend_research reads the verified 510880.SH dividend. Use 2026-01-16 for both dates and an explicit end-of-day as_of_date.",

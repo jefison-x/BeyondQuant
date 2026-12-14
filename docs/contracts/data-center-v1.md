@@ -148,14 +148,18 @@ open sessions. Only completed historical dates are prepared.
 The ordinary foreground MCP tool `byq_market_fund_research` reads an
 already prepared snapshot. NAV requests include an explicit end-of-day
 `as_of_date`. Each NAV row retains its valuation and announcement dates.
+The `visibility_note` explains that announcement dates establish neither
+market-close availability nor the original unrevised value.
 Only announced values can enter the selected unit NAV or adjusted NAV
 series. Return and maximum drawdown describe that basis and window.
 ETF requests compare unadjusted closing prices and benchmark points on
 the same trading dates and report share changes in ten thousand shares.
 Share changes give no currency flow measure. Missing or unpublished
 observations do not establish complete coverage. Exact versions bind
-the selected scope and visibility. The tool cannot prepare data or
-provide automatic continuation and backtest input.
+the selected scope and visibility. Under ADR-0127 ordinary research sessions can submit a verified gap
+through `byq_data_demand_create`. The Worker prepares the data and the original
+conversation resumes with the bound version. Backtest eligibility requires
+separate qualification.
 
 [ADR-0126](../architecture/adr/ADR-0126-fund-disclosure-and-corporate-action-evidence.md)
 adds three exact-window administrator preparation scopes to the same MCP

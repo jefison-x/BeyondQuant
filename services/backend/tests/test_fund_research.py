@@ -150,6 +150,8 @@ def test_nav_end_of_day_visibility_and_metrics_are_versioned(byq_test_engine) ->
         assert cutoff_read["missing_nav_dates"] == ["20261202"]
         assert cutoff_read["unpublished_nav_dates"] == ["20261202"]
         assert cutoff_read["visible_nav_count"] == 1
+        assert cutoff_read["visibility"] == "end_of_day"
+        assert "公告时刻和历史修订链未核验" in cutoff_read["visibility_note"]
 
         ready = research.read(requirement, calendar=calendar, as_of_date=_END)
         assert ready["state"] == "ready"
