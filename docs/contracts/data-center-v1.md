@@ -131,9 +131,54 @@ membership and adjusted endpoint returns, with explicit participant
 and exclusion counts. An empty historical partition is reported as partial
 membership coverage. Statistics for that industry describe evidenced members. A single `industry_code` returns a versioned page
 of base members. Returns and the up ratio are fractions. Industry benchmark
-price returns remain part of the comparison projection. The breadth
-projection is read-only and does not grant self-service preparation,
-automatic continuation or backtest inputs.
+price returns remain part of the comparison projection. ADR-0127 allows
+ordinary research to prepare these registered projections through Product MCP
+and continue in the original conversation with a pinned data version. Both
+remain research-only.
+
+## Fund and ETF research
+
+[ADR-0125](../architecture/adr/ADR-0125-bounded-fund-etf-research.md) registers
+`fund_nav_research` for 015915.OF A shares and `etf_price_share_research`
+for 512480.SH with the CSI 300 as a broad-index comparator. The existing
+administrator preparation endpoint accepts the scope kind and inclusive
+start/end dates. Windows are bounded to 60 calendar days and 40 verified
+open sessions. Only completed historical dates are prepared.
+
+The ordinary foreground MCP tool `byq_market_fund_research` reads an
+already prepared snapshot. NAV requests include an explicit end-of-day
+`as_of_date`. Each NAV row retains its valuation and announcement dates.
+The `visibility_note` explains that announcement dates establish neither
+market-close availability nor the original unrevised value.
+Only announced values can enter the selected unit NAV or adjusted NAV
+series. Return and maximum drawdown describe that basis and window.
+ETF requests compare unadjusted closing prices and benchmark points on
+the same trading dates and report share changes in ten thousand shares.
+Share changes give no currency flow measure. Missing or unpublished
+observations do not establish complete coverage. Exact versions bind
+the selected scope and visibility. Under ADR-0127 ordinary research sessions can submit a verified gap
+through `byq_data_demand_create`. The Worker prepares the data and the original
+conversation resumes with the bound version. Backtest eligibility requires
+separate qualification.
+
+[ADR-0126](../architecture/adr/ADR-0126-fund-disclosure-and-corporate-action-evidence.md)
+adds three exact-window administrator preparation scopes to the same MCP
+tool. Each has a separately versioned snapshot.
+
+| Scope | Inclusive request window | Read cutoff |
+| --- | --- | --- |
+| `fund_holdings_research` | `2024-12-31` to `2024-12-31` (512480.SH report period) | Required end-of-day `as_of_date` |
+| `fund_dividend_research` | `2026-01-16` to `2026-01-16` (510880.SH announcement date) | Required end-of-day `as_of_date` |
+| `etf_split_research` | `2026-06-29` to `2026-07-08` (512480.SH trading window) | Completed historical observations |
+
+Holdings use the approved quarterly disclosure and fund-asset-net-value
+denominator. Positions from the later annual report remain outside that
+snapshot. Dividend results keep announcement, record, ex-dividend and
+payment dates distinct. The split scope separates unadjusted closes,
+split-adjusted price comparisons and raw share counts. Disclosure rows
+become visible only from their announcement date under the declared
+end-of-day convention. ADR-0127 permits ordinary signed research sessions
+to prepare these three exact samples and continue with a pinned version.
 
 ## Task readiness
 

@@ -16,7 +16,16 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .data_demand import DataDemandConflict, DataDemandNotFound, DataDemandPersistenceError
 from .db import PgStoreMixin, execute, fetch_one
-from .domain_call_admission import _INDEX_HISTORY_TOOL, _canonical_acp_arguments, _require_research_continuation_arguments
+from .domain_call_admission import (
+    _FUND_NAV_TOOL, _INDEX_HISTORY_TOOL, _INDUSTRY_RESEARCH_TOOL,
+    _canonical_acp_arguments, _require_research_continuation_arguments,
+)
+
+from .fund_event_research import DIVIDEND_KIND, FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, HOLDINGS_KIND, SPLIT_KIND
+from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
+from .macro_releases import MACRO_KIND, MACRO_TOOL
+from .user_auth import research_sync_groups
+from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, SW2021_SYMBOL
 
 
 _ROOT = re.compile(r"^[0-9a-f]{32}$")
@@ -97,7 +106,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
         lock_clause = "FOR UPDATE OF c FOR SHARE OF u,w,m" if lock else "FOR SHARE OF c,u,w,m"
         row = fetch_one(connection, f"""SELECT c.conversation_id,c.runtime_session_id,c.trace_id,
                 c.message_count,c.status,u.status AS user_status,w.status AS workspace_status,
-                m.status AS membership_status
+                m.status AS membership_status,u.role,u.research_sync_groups
             FROM product_conversations c
             JOIN users u ON u.username=c.owner_principal
             JOIN workspaces w ON w.workspace_id=c.workspace_id AND w.owner_user_id=u.user_id
@@ -109,7 +118,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "conversation": conversation_id, "owner": owner, "workspace": workspace,
             "session": session, "trace": trace,
         })
-        if row is None:
+        if row is None or "research" not in research_sync_groups(row):
             raise DataDemandNotFound("research conversation is unavailable")
         return row
 
@@ -148,6 +157,71 @@ class ResearchDataContinuationStore(PgStoreMixin):
             f"参数为 {registration}。等待注册成功，后续授权使用此次返回的 run_id。"
             "不要复用前一轮的 run_id，也不要传 parent_run_id。"
         )
+        if scope.get("asset_type") == "macro":
+            day = scope["as_of_date"]
+            arguments = json.dumps({"as_of_date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "data_version": data_version})
+            return (
+                start + f"授权并调用 {MACRO_TOOL}（resource_type 为 market_data，resource_id 为 CN_MACRO），"
+                f"使用精确参数 {arguments}。按原截止日报告各指标的已发布数值、来源和修订阶段，"
+                "明确列出不可见的指标。版本可引用前十二位，不得扩大范围或再次补数。"
+            )
+        if scope.get("asset_type") == "fund":
+            symbol = scope["symbols"][0]
+            kind = scope.get("capability_id") or (ETF_PRICE_SHARE_KIND if symbol == ETF_SYMBOL else FUND_NAV_KIND)
+            arguments = {"scope_kind": kind, "data_version": data_version}
+            date_fields = ("start_date", "end_date")
+            if kind == FUND_NAV_KIND or kind in FUND_EVENT_DISCLOSURES:
+                date_fields += ("as_of_date",)
+            if kind == FUND_NAV_KIND:
+                arguments["nav_basis"] = "unit_nav"
+            for key in date_fields:
+                day = scope[key]
+                arguments[key] = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            checks = {
+                HOLDINGS_KIND: "按原截止日核对季报公告、披露分组和以基金资产净值为分母的集中度。",
+                DIVIDEND_KIND: "分开报告公告、登记、除息和发放日期，以及截至原截止日的各事件状态和每份金额。",
+                SPLIT_KIND: "分别报告原始价格、拆分调整参考收益和登记日份额口径。不得从份额变化推定资金流。",
+                ETF_PRICE_SHARE_KIND: (
+                    "使用共同交易日的未复权收盘价与沪深300收盘点位及其区间涨跌幅。"
+                    "单独报告期初、期末份额及变化，单位为万份，不从份额变化推定资金流。"
+                ),
+                FUND_NAV_KIND: "核对公告截止日、可见观测数、收益和最大回撤。",
+            }[kind]
+            return (
+                start + "调用 byq_agent_authorize，action 填 byq_market_fund_research，"
+                f"resource_type 填 market_data，resource_id 填 {symbol}。"
+                f"然后使用该只读工具和精确参数 {serialized} 复读已核验数据。"
+                + checks + "回答原问题并引用实际数据版本。"
+                "若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
+            )
+        if scope.get("asset_type") == "industry":
+            arguments = {"data_version": data_version}
+            for key in ("start_date", "end_date"):
+                day = scope[key]
+                arguments[key] = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+            if scope["capability_id"] == BREADTH_REPAIR_KIND:
+                arguments["mode"] = "breadth"
+                if "industry_code" in scope:
+                    arguments["industry_code"] = scope["industry_code"]
+                checks = (
+                    "按基期有效成分核对纳入日含、剔除日不含的边界。成分收益采用复权收盘收益，"
+                    "上涨比例以参与家数为分母。披露历史成分缺口、参与与排除人数和原因。"
+                )
+            else:
+                arguments["fields"] = scope["fields"]
+                checks = (
+                    "只用已返回的字段和实际交易日，核对申万一级行业及三只宽基的同收盘基期。"
+                    "计算收盘涨跌幅时使用期末收盘除以基期收盘减一。行业成交额单位为万元。"
+                )
+            serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            return (
+                start + f"调用 byq_agent_authorize，action 填 {_INDUSTRY_RESEARCH_TOOL}，"
+                f"resource_type 填 market_data，resource_id 填 {SW2021_SYMBOL}。"
+                f"然后使用该只读工具和精确参数 {serialized} 复读核验数据。"
+                + checks + "回答原问题。直接复制工具返回的完整 data_version 一次。"
+                "涨跌幅保留两位小数。若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
+            )
         if scope.get("asset_type") == "index":
             arguments = {field: scope[field] for field in ("symbols", "start_date", "end_date")}
             valuation_fields = scope.get("data_requirements", {}).get("index_valuation")
@@ -200,7 +274,54 @@ class ResearchDataContinuationStore(PgStoreMixin):
         if (not isinstance(scope, dict) or scope.get("kind") != "conversation_research"
                 or not isinstance(requirements, list) or not 1 <= len(requirements) <= 16):
             return None
+        if scope.get("asset_type") == "macro":
+            if (len(requirements) != 1 or not isinstance(requirements[0], dict)
+                    or requirements[0].get("kind") != MACRO_KIND):
+                return None
+            assessment = readiness_store.assess(requirements[0], projection_scope=scope)
+            digest = assessment.get("ready_input_sha256")
+            return digest if (
+                assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            ) else None
         index_history = scope.get("asset_type") == "index"
+        if scope.get("asset_type") == "industry":
+            if (len(requirements) != 1 or not isinstance(requirements[0], dict)
+                    or requirements[0].get("kind") not in INDUSTRY_REPAIR_KINDS
+                    or requirements[0].get("kind") != scope.get("capability_id")):
+                return None
+            assessment = readiness_store.assess(requirements[0], projection_scope=scope)
+            digest = assessment.get("ready_input_sha256")
+            return digest if (
+                assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            ) else None
+        if scope.get("asset_type") == "fund":
+            if len(requirements) != 1 or not isinstance(requirements[0], dict):
+                return None
+            requirement = requirements[0]
+            kind = requirement.get("kind")
+            if "capability_id" in scope:
+                if kind not in FUND_EVENT_KINDS or kind != scope["capability_id"]:
+                    return None
+                assessment = readiness_store.assess(requirement, projection_scope=scope)
+                digest = assessment.get("ready_input_sha256")
+                return digest if (
+                    assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+                ) else None
+            if (not isinstance(kind, str) or kind not in FUND_RESEARCH_SYMBOLS
+                    or scope.get("symbols") != [FUND_RESEARCH_SYMBOLS[kind]]
+                    or scope.get("start_date") != requirement.get("start_date")
+                    or scope.get("end_date") != requirement.get("end_date")):
+                return None
+            if kind == FUND_NAV_KIND:
+                if scope.get("nav_basis") != "unit_nav" or scope.get("as_of_date") != scope.get("end_date"):
+                    return None
+            elif {"nav_basis", "as_of_date"} & scope.keys():
+                return None
+            assessment = readiness_store.assess(requirement)
+            digest = assessment.get("ready_input_sha256")
+            return digest if (
+                assessment.get("state") == "ready" and isinstance(digest, str) and _SHA256.fullmatch(digest)
+            ) else None
         if index_history and len(requirements) != 1:
             return None
         if (not isinstance(scope.get("symbols"), list) or not scope["symbols"]
@@ -302,20 +423,24 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 conversation = fetch_one(connection, """SELECT conversation_id FROM product_conversations
                     WHERE owner_principal=:owner AND workspace_id=:workspace AND runtime_session_id=:session
                       AND trace_id=:trace AND status='active' FOR SHARE""", params)
-                if continuation is not None or ingress != {"origin": "root", "depth": 0} or conversation is None:
-                    raise DataDemandConflict("行业对照读取仅适用于当前已授权的研究会话。")
+                if ingress != {"origin": "root", "depth": 0} or conversation is None:
+                    raise DataDemandConflict("前台行情研究读取仅适用于当前已授权的研究会话。")
                 self._require_active_conversation(connection, conversation["conversation_id"], {
                     "owner_principal": scope["owner"], "workspace_id": scope["workspace"],
                     "session_id": scope["session"], "trace_id": scope["trace"],
                 }, lock=False)
             if continuation is None:
                 return read(False)
+            asset_type = continuation["scope_json"].get("asset_type")
             if (continuation["status"] != "bound" or ingress != {"origin": "root", "depth": 0}
-                    or continuation["scope_json"].get("asset_type") != "index"):
-                raise DataDemandConflict("该续研授权未绑定指数历史范围。")
+                    or not ((foreground_tool is None and asset_type == "index")
+                            or (foreground_tool == _FUND_NAV_TOOL and asset_type == "fund")
+                            or (foreground_tool == _INDUSTRY_RESEARCH_TOOL and asset_type == "industry")
+                            or (foreground_tool == MACRO_TOOL and asset_type == "macro"))):
+                raise DataDemandConflict("该续研授权未绑定此行情范围。")
             version = continuation["ready_input_sha256"]
             _require_research_continuation_arguments(
-                continuation["scope_json"], _INDEX_HISTORY_TOOL, arguments, data_version=version,
+                continuation["scope_json"], params["tool"], arguments, data_version=version,
             )
             return read(True)
 
@@ -367,7 +492,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     "byq_data_demand_create", arguments_sha256)
                 or ingress["status"] not in {"pending", "settled"}):
             raise DataDemandConflict("data preparation does not match its exact root ingress")
-        if not self._auto_continue_enabled(connection, owner):
+        if demand["status"] == "cancelled" or not self._auto_continue_enabled(connection, owner):
             return None
         message = fetch_one(connection, """SELECT m.message_id,m.sequence,m.content FROM product_conversation_messages m
             JOIN product_conversations c ON c.conversation_id=m.conversation_id
@@ -409,7 +534,8 @@ class ResearchDataContinuationStore(PgStoreMixin):
             JOIN workspace_memberships m ON m.workspace_id=w.workspace_id AND m.user_id=u.user_id
             WHERE r.conversation_id=:conversation AND r.owner_principal=:owner AND r.workspace_id=:workspace
               AND r.status='waiting' AND c.status='active' AND u.status='active' AND w.status='active'
-              AND m.status='active' AND m.role='owner' LIMIT 1""", {
+              AND m.status='active' AND m.role='owner'
+              AND (u.research_sync_groups IS NULL OR jsonb_exists(u.research_sync_groups,'research')) LIMIT 1""", {
             "conversation": conversation_id, "owner": owner, "workspace": workspace,
         })
         return row is not None
@@ -644,16 +770,23 @@ class ResearchDataContinuationStore(PgStoreMixin):
                                 "runtime_" + outcome)
         if outcome != "completed":
             return row
-        index_history = row["scope_json"].get("asset_type") == "index"
+        asset_type = row["scope_json"].get("asset_type")
         read = fetch_one(connection, """SELECT 1 AS present FROM agent_acp_tool_ingress_observations
             WHERE root_run_id=:root AND origin='root' AND status='settled'
               AND settlement_json->>'outcome'='settled'
-              AND ((:index_history AND tool_name=:index_tool
+              AND ((:asset_type='index' AND tool_name=:index_tool
                     AND settlement_json->>'index_data_version'=:version)
-                   OR (NOT :index_history AND tool_name IN
+                   OR (:asset_type='fund' AND tool_name=:fund_tool
+                    AND settlement_json->>'fund_data_version'=:version)
+                   OR (:asset_type='industry' AND tool_name=:industry_tool
+                    AND settlement_json->>'industry_data_version'=:version)
+                   OR (:asset_type='macro' AND tool_name=:macro_tool
+                    AND settlement_json->>'macro_data_version'=:version)
+                   OR (:asset_type NOT IN ('index','fund','industry','macro') AND tool_name IN
                        ('byq_market_daily','byq_market_valuation','byq_market_fundamentals'))) LIMIT 1""",
-            {"root": row["dispatch_root_id"], "index_history": index_history,
-             "index_tool": _INDEX_HISTORY_TOOL, "version": row.get("ready_input_sha256")})
+            {"root": row["dispatch_root_id"], "asset_type": asset_type or "stock",
+             "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL,
+             "industry_tool": _INDUSTRY_RESEARCH_TOOL, "macro_tool": MACRO_TOOL, "version": row.get("ready_input_sha256")})
         if read is None:
             return self._finish(connection, row, "failed", "no_verified_market_read")
         answer = fetch_one(connection, """SELECT 1 AS present FROM product_conversation_messages m

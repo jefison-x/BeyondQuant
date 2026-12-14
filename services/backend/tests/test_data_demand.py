@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.conversation_catalog import ConversationCatalogStore
 from app.data_demand import DataDemandConflict, DataDemandNotFound, DataDemandStore
+from app.market_automation import MarketAutomationStore
 from app.market_plan import partition_market_requirements
 from app.paper_trading import PaperTradingStore
 from app.research import InvalidTransition, ResearchStore
@@ -80,21 +81,118 @@ class FakeSecurityMaster:
         return {"snapshot_id": "security_snapshot_test"}
 
 
-def _context(role="admin") -> dict[str, str]:
+def _context(role="admin", username="alice") -> dict[str, str]:
     users = UserAuthStore()
     user = users.create_user({
-        "username": "alice", "password": "password-123", "display_name": "Alice", "role": role,
+        "username": username, "password": "password-123", "display_name": username.title(), "role": role,
     }, actor_role="admin")
     tenancy = WorkspaceTenancyStore()
     workspace = tenancy.public_workspace(str(user["user_id"]))
     context = {
-        "owner_principal": "alice", "actor_principal": "byq-agent-alice",
+        "owner_principal": username, "actor_principal": f"byq-agent-{username}",
         "workspace_id": workspace["workspace_id"], "trace_id": "trace-demand-1",
         "session_id": "session-demand-1", "dsh_run_id": "dsh-demand-1",
     }
     tenancy.close()
     users.close()
     return context
+
+
+@pytest.mark.parametrize("phase", ["queued", "running", "waiting_for_sessions"])
+def test_research_sync_views_keep_personal_requests_separate_from_shared_operations(monkeypatch, phase):
+    alice = _context("user")
+    bob = {**_context("user", "bob"), "session_id": "session-demand-bob"}
+    operator = _context("admin", "operator")
+    conversations = ConversationCatalogStore()
+    store = DataDemandStore()
+    automation = MarketAutomationStore()
+    requirement = {
+        "requirement_sha256": "a" * 64, "start_date": "20261201", "end_date": "20261203",
+    }
+    scope = {"symbols": ["000905.SH"], "start_date": "20261201", "end_date": "20261203", "asset_type": "index"}
+    expected = {}
+    try:
+        for context in (alice, bob):
+            conversation = conversations.create(context["owner_principal"], context["session_id"], context["trace_id"])
+            demand, created = store.submit_conversation_preparation(
+                context=context, scope=scope, requirement=requirement, automation_store=automation,
+            )
+            assert created
+            expected[context["owner_principal"]] = (demand["demand_id"], conversation["conversation_id"])
+        token = "research-sync-test-gateway-token-" + "1" * 32
+        monkeypatch.setattr(main, "GATEWAY_SERVICE_TOKEN", token)
+        client = TestClient(main.app)
+        path = "/v1/data-center/research-sync-requests"
+
+        def headers(context):
+            return {"authorization": f"Bearer {token}", **{
+                f"x-byq-{key.replace('_', '-')}": value for key, value in context.items()
+            }}
+
+        assert client.get(path).status_code == 401
+        assert client.get(path, params={"view": "operations"}, headers=headers(alice)).status_code == 403
+        for context in (alice, bob):
+            response = client.get(path, headers=headers(context))
+            assert response.status_code == 200
+            row, = response.json()["requests"]
+            assert (row["request_id"], row["conversation_id"]) == expected[context["owner_principal"]]
+            assert row["status"] == "queued"
+            assert "requested_by" not in row and "sync_id" not in row
+
+        response = client.get(path, params={"view": "operations"}, headers=headers(operator))
+        assert response.status_code == 200
+        rows = response.json()["requests"]
+        assert {row["requested_by"] for row in rows} == {"alice", "bob"}
+        assert len({row["sync_id"] for row in rows}) == 1
+        assert all(row["sync_id"] and row["sync_status"] == "queued" for row in rows)
+        assert all("conversation_id" not in row for row in rows)
+        sync_id = rows[0]["sync_id"]
+        stop = f"{path}/{sync_id}/stop"
+        payload = {"attempt": rows[0]["stop_attempt"], "reason": "容量不足"}
+        assert client.post(stop, headers=headers(alice), json=payload).status_code == 403
+        assert client.post(stop, headers=headers(operator), json={**payload, "attempt": 2}).status_code == 409
+        if phase != "queued":
+            assert automation.claim_data_repair()["request_id"] == sync_id
+        if phase == "waiting_for_sessions":
+            automation.defer_data_repair(sync_id)
+        for _ in range(2):
+            result = client.post(stop, headers=headers(operator), json=payload)
+            assert result.status_code == 200, result.json()
+            assert result.json()["status"] == ("stopping" if phase == "running" else "stopped")
+        if phase == "running":
+            assert automation.stop_at_checkpoint(sync_id, payload["attempt"])
+        automation.complete_data_repair(sync_id)
+        assert automation.get_data_repair(sync_id)["error_message"] == "research_sync_stopped"
+        assert automation.claim_data_repair() is None
+        audit, = automation._execute("SELECT * FROM market_research_sync_stops")
+        assert audit["affected"] == 2 and audit["actor"] == "operator" and audit["stopped_at"]
+        assert audit["previous_status"] == phase
+        for context in (alice, bob):
+            item, = client.get(path, headers=headers(context)).json()["requests"]
+            assert item["status"] == "cancelled" and "stop_audit" not in item
+            receipt = store.refresh(item["request_id"], trusted_owner=context["owner_principal"],
+                trusted_workspace=context["workspace_id"], trusted_session=context["session_id"],
+                readiness_store=None, automation_store=automation)
+            assert receipt["status"] == "cancelled"
+        original, created = store.submit_conversation_preparation(
+            context=alice, scope=scope, requirement=requirement, automation_store=automation,
+        )
+        assert not created and original["status"] == "cancelled"
+        new, created = store.submit_conversation_preparation(
+            context=alice, scope=scope, requirement=requirement, automation_store=automation,
+            idempotency_key="fresh-after-operator-stop",
+        )
+        assert created and new["demand_id"] != original["demand_id"]
+        restarted = automation.get_data_repair(sync_id)
+        assert restarted["attempt"] == 2 and restarted["status"] == "queued"
+        rows = client.get(path, params={"view": "operations"}, headers=headers(operator)).json()["requests"]
+        prior, = [item for item in rows if item["request_id"] == original["demand_id"]]
+        assert prior["sync_status"] == "stopped" and prior["stop_audit"]["reason"] == "容量不足"
+        assert client.post(stop, headers=headers(operator), json=payload).status_code == 409
+    finally:
+        conversations.close()
+        store.close()
+        automation.close()
 
 
 def _payload() -> dict[str, object]:
@@ -772,6 +870,43 @@ def test_generic_capability_demand_rejects_unregistered_or_extra_scope(monkeypat
     assert client.post("/v1/agent/data-demands", json={**base, "data_requirements": {"benchmark": "000300.SH"}}).status_code == 422
 
 
+@pytest.mark.parametrize(("kind", "symbol", "other_symbol", "nav_fields"), [
+    ("fund_nav_research", "015915.OF", "512480.SH", {"as_of_date": "20261113", "nav_basis": "unit_nav"}),
+    ("etf_price_share_research", "512480.SH", "015915.OF", {}),
+])
+def test_fund_admission_queues_only_the_exact_missing_scope(monkeypatch, kind, symbol, other_symbol, nav_fields):
+    context = {"owner_principal": "alice", "workspace_id": "workspace-demand"}
+    payload = {"symbols": [symbol], "start_date": "2026-11-05", "end_date": "2026-11-13"}
+    record = {}
+
+    def submit(**kwargs):
+        record.update(kwargs)
+        return {"demand_id": "data-fund"}, True
+
+    monkeypatch.setattr(main.data_demand_store, "submit_conversation_preparation", submit)
+    monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": "not_prepared"})
+    result, created = main._submit_conversation_fund_preparation(
+        payload, context, kind=kind, idempotency_key="fund-test", on_submit=None,
+    )
+    assert result == {"demand_id": "data-fund"} and created
+    assert record["scope"] == {
+        "asset_type": "fund", "symbols": [symbol], "use_case": "research",
+        "start_date": "20261105", "end_date": "20261113", **nav_fields,
+    }
+    assert record["requirement"]["kind"] == kind
+    record.clear()
+    for state in ("ready", "not_published", "insufficient_sessions"):
+        monkeypatch.setattr(main.market_readiness_store, "assess", lambda _requirement: {"state": state})
+        result, created = main._submit_conversation_fund_preparation(
+            payload, context, kind=kind, idempotency_key="fund-test", on_submit=None,
+        )
+        assert result["status"] == state and not created and not record
+    with pytest.raises(ValueError, match=symbol):
+        main._submit_conversation_fund_preparation(
+            {**payload, "symbols": [other_symbol]}, context, kind=kind, idempotency_key="fund-test", on_submit=None,
+        )
+
+
 def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
     context = {
         "owner_principal": "alice", "actor_principal": "byq-product-agent-session-demand",
@@ -794,7 +929,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
 
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
-    "resume_index_valuation",
+    "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
     import json
@@ -878,6 +1013,19 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     changed = client.post("/v1/agent/data-demands", headers=headers,
                           json={**arguments, "end_date": "2024-11-19"})
     assert changed.status_code in {403, 404, 409, 422}
+    if action == "resume_index_after_pause":
+        automation = main.market_automation_store
+        policy = {"max_active": 1, "reason": "隔离验收"}
+        automation.set_research_sync_control(
+            "index_daily", {**policy, "paused": True, "revision": 0}, actor="fixture-operator",
+        )
+        blocked = client.post("/v1/agent/data-demands", headers=headers, json=arguments)
+        assert blocked.status_code == 409, blocked.json()
+        assert blocked.json()["detail"]["code"] == "research_sync_paused"
+        assert automation.claim_data_repair() is None
+        automation.set_research_sync_control(
+            "index_daily", {**policy, "paused": False, "revision": 1}, actor="fixture-operator",
+        )
     prepared = client.post("/v1/agent/data-demands", headers=headers, json=arguments)
     assert prepared.status_code == 202, prepared.json()
     data = prepared.json()
@@ -885,6 +1033,42 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     demand = data["demand"]["demand_id"]
     path = f"/v1/data-center/conversations/{conversation['conversation_id']}/research-preparations/{demand}"
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
+    if action == "resume_index_after_pause":
+        peer_session = "session-peer-preparation"
+        peer = trusted_product_agent_context(
+            "research-peer", actor=f"byq-product-agent-{peer_session}", session_id=peer_session,
+            trace_id="trace-peer-preparation", dsh_run_id="generation-peer-preparation",
+        )
+        peer_chat = catalog.create("research-peer", peer_session, peer["x-byq-trace-id"])
+        catalog.append_user_message("research-peer", peer_chat["conversation_id"], "研究同一指数范围")
+        peer_root, peer_identity = _open_root(main.agent_store, peer, "peer-preparation-run", str(uuid4()))
+        _bind(main.agent_store, peer, peer_identity)
+        peer_tool = _observe_tool(main.agent_store, peer, peer_identity, "byq_data_demand_create", arguments)
+        peer_headers = {
+            **peer, "authorization": headers["authorization"], "x-byq-root-run-id": peer_root,
+            "x-byq-acp-origin": "root", "x-byq-acp-observation-id": peer_tool["mcp_request_id"],
+        }
+        shared = client.post("/v1/agent/data-demands", headers=peer_headers, json=arguments)
+        assert shared.status_code == 202, shared.json()
+        peer_demand = shared.json()["demand"]["demand_id"]
+        assert peer_demand != demand
+        _settle_tool(main.agent_store, peer, peer_identity, peer_tool)
+        peer_path = f"/v1/data-center/conversations/{peer_chat['conversation_id']}/research-preparations/{peer_demand}"
+        assert client.post(f"{path}/stop-continuation", headers=peer).status_code in {403, 404}
+        cancelled = client.post(f"{peer_path}/stop-continuation", headers=peer)
+        assert cancelled.json()["auto_continuation"]["status"] == "cancelled"
+        assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
+    if action == "resume_index_operator_stop":
+        auto = main.market_automation_store
+        repair = auto.claim_data_repair()
+        assert auto.stop_research_sync(repair["request_id"], {"attempt": repair["attempt"], "reason": "容量限制"},
+                                       actor="operator") == {"status": "stopping"}
+        auto.complete_data_repair(repair["request_id"])
+        readiness.state = "ready"
+        stopped = client.get(path, headers=context).json()
+        assert stopped["auto_continuation"]["status"] == "cancelled"
+        assert "运维已停止" in stopped["error"] and "retry_token" not in stopped
+        return
     if action == "stop":
         stopped = client.post(f"{path}/stop-continuation", headers=context)
         assert stopped.status_code == 200
@@ -987,7 +1171,7 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     else:
         read = _observe_tool(main.agent_store, context, new_identity, "byq_market_daily",
                              {"ts_code": "600036.SH", "trade_date": "20241118"})
-    version_read = "d" * 64 if action in ("resume_index", "resume_index_valuation") else None
+    version_read = "d" * 64 if index_history and action not in {"resume_index_stale", "resume_index_delivery_lost"} else None
     _settle_tool(main.agent_store, context, new_identity, read, index_data_version=version_read)
     main.agent_store._execute(
         """UPDATE agent_runtime_turns SET status='completed',authority_status='closed',terminal_sequence=14,
@@ -1002,3 +1186,6 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "bound"
     catalog.append_assistant_message("research-user", conversation["conversation_id"], "已复查行情。", 12)
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "succeeded"
+    if action == "resume_index_after_pause":
+        assert client.get(peer_path, headers=peer).json()["auto_continuation"]["status"] == "cancelled"
+        assert auto.claim_data_repair() is None

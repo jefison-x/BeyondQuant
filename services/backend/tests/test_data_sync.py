@@ -552,10 +552,39 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     assert payload["coverage_completeness_claimed"] is False
     datasets = {item["id"]: item for item in payload["datasets"]}
     assert set(datasets) == {
-        "stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation", "sw2021_comparison",
+        "stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation", "sw2021_comparison", "sw2021_breadth",
+        "fund_nav_research", "etf_price_share_research", "fund_holdings_research", "cn_macro_release_research",
+        "fund_dividend_research", "etf_split_research",
     }
+    for key, symbol in (
+        ("fund_nav_research", "015915.OF"), ("etf_price_share_research", "512480.SH"),
+        ("fund_holdings_research", "512480.SH"), ("fund_dividend_research", "510880.SH"),
+        ("etf_split_research", "512480.SH"),
+    ):
+        assert datasets[key]["symbols"] == [symbol]
+        assert datasets[key]["admin_preparation_scope"] == key
+        assert datasets[key]["availability"]["generic_preparation"]["status"] == "bounded_scope_registered"
+        assert datasets[key]["availability"]["backtest_eligibility"]["status"] == "not_eligible"
+    ordinary = {"x-byq-actor-principal": "research-reader", "x-byq-actor-role": "user"}
+    event_scopes = ("fund_holdings_research", "fund_dividend_research", "etf_split_research")
+    for key in event_scopes:
+        event_scope = {"scope_kind": key, **datasets[key]["qualification_window"]}
+        preparation_path = "/v1/data-center/research-preparations"
+        assert client.post(preparation_path, headers=ordinary, json=event_scope).status_code == 403
+        assert client.post("/v1/data/research/fund", headers=ordinary, json=event_scope).status_code == 401
+        assert client.post(preparation_path, headers=admin, json={
+            **event_scope, "end_date": "2026-12-11",
+        }).status_code == 422
+        queued = client.post(preparation_path, headers=admin, json=event_scope)
+        assert queued.status_code == 200
+        assert queued.json()["status"] == "queued"
+        replayed = client.post(preparation_path, headers=admin, json=event_scope)
+        assert replayed.json()["request_id"] == queued.json()["request_id"]
     assert datasets["sw2021_comparison"]["read_tool"] == "byq_market_industry_comparison"
-    assert "preparation_scope" not in datasets["sw2021_comparison"]
+    for capability in ("sw2021_comparison", "sw2021_breadth"):
+        assert datasets[capability]["preparation_scope"] == capability
+        assert datasets[capability]["preparation_symbols"] == ["SW2021"]
+        assert datasets[capability]["availability"]["generic_preparation"]["status"] == "bounded_scope_registered"
     assert datasets["sw2021_comparison"]["availability"]["backtest_eligibility"]["status"] == "not_eligible"
     assert datasets["index_valuation"]["symbols"] == ["000905.SH"]
     assert datasets["index_daily"]["preparation_scope"] == "conversation_index_history"

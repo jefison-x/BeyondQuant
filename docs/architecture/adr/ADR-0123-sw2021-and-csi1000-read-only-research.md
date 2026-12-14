@@ -5,6 +5,7 @@
 - Date: 2026-12-08
 - Scope: BYQ 0.9.6 第二批的首个切片。
 - Depends on: [ADR-0122](ADR-0122-data-capability-discovery-and-bounded-demand.md)
+- Amended by: [ADR-0127](ADR-0127-research-sync-and-operations-boundaries.md)，已核验的行业对照范围可由普通研究会话自动补数并绑定版本续研。
 
 ## 证据
 

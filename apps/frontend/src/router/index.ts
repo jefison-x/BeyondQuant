@@ -134,6 +134,10 @@ const router = createRouter({
             { path: "models", name: "user-models", component: () => import("@/views/ModelsView.vue"), meta: { title: "模型配置", kicker: "用户中心", subtitle: "写入保密凭据、模型档案和 Agent 绑定" } },
             { path: "agent-policy", name: "user-agent-policy", component: () => import("@/views/AgentPolicyView.vue"), meta: { title: "智能助手偏好", kicker: "用户中心", subtitle: "用户运行参数、审批偏好与操作边界" } },
             { path: "research", name: "user-research", component: () => import("@/views/ResearchCenterView.vue"), meta: { title: "审批历史", kicker: "用户中心", subtitle: "已决审批记录与只读领域详情" } },
+            { path: "research-sync", name: "user-research-sync", component: () => import("@/components/ResearchSyncRequests.vue"),
+              meta: { requiresResearchSync: true } },
+            { path: "sync-operations", name: "user-sync-operations", component: () => import("@/components/ResearchSyncRequests.vue"),
+              props: { view: "operations" }, meta: { requiresSyncOperations: true } },
             { path: "reset", name: "user-workspace-reset", component: () => import("@/views/WorkspaceResetView.vue"), meta: { title: "重置工作区", kicker: "用户中心", subtitle: "重置运行时或清理当前工作区数据" } },
           ],
         },
@@ -170,6 +174,10 @@ router.beforeEach((to) => {
   }
   if (to.matched.some((record) => Boolean(record.meta.requiresAdmin)) && !auth.isAdmin) {
     return { name: "agent" };
+  }
+  if ((to.meta.requiresResearchSync && !auth.canViewResearchSync)
+      || (to.meta.requiresSyncOperations && !auth.canOperateResearchSync)) {
+    return { name: "user-profile" };
   }
   if (to.name === "login" && auth.isAuthenticated) {
     return { name: "agent" };

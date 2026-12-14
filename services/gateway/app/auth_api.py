@@ -140,5 +140,7 @@ def me(request: Request) -> JSONResponse:
         "subject": str(user.get("username") or user.get("user_id")),
         "display_name": str(user.get("display_name") or ""),
         "role": str(user.get("role") or "user"),
+        **({"research_sync_groups": user["research_sync_groups"]}
+           if isinstance(user.get("research_sync_groups"), list) else {}),
         "workspace": workspace,
     })

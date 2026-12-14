@@ -145,6 +145,56 @@ const wrongIndexValuationScope = await fetchByqDataDemandCreate("http://backend"
   } } }));
 assert.equal(JSON.parse(wrongIndexValuationScope.content[0].text).status, "outcome_unknown");
 
+const etfScope = {
+  asset_type: "fund", use_case: "research", symbols: ["512480.SH"],
+  start_date: "20261127", end_date: "20261203",
+};
+const etfRequest = {
+  scope_kind: "capability", capability_id: "etf_price_share_research", purpose: "research",
+  symbols: etfScope.symbols, start_date: "2026-11-27", end_date: "2026-12-03", idempotency_key: "etf-ready-test",
+};
+const etfReady = await fetchByqDataDemandCreate("http://backend", etfRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "ready", scope: etfScope } }));
+assert.equal(JSON.parse(etfReady.content[0].text).preparation.status, "ready");
+const etfWrongReceipt = await fetchByqDataDemandCreate("http://backend", etfRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "ready", scope: {
+    ...etfScope, nav_basis: "unit_nav",
+  } } }));
+assert.equal(JSON.parse(etfWrongReceipt.content[0].text).status, "outcome_unknown");
+
+const swRequest = {
+  scope_kind: "capability", capability_id: "sw2021_breadth", purpose: "research",
+  symbols: ["SW2021"], start_date: "2026-11-27", end_date: "2026-12-03", industry_code: "801010.SI",
+  idempotency_key: "breadth-preopen-test",
+};
+const swScope = {
+  asset_type: "industry", capability_id: swRequest.capability_id, symbols: swRequest.symbols,
+  start_date: "20261127", end_date: "20261203", industry_code: swRequest.industry_code, use_case: "research",
+};
+const swNotPublished = await fetchByqDataDemandCreate("http://backend", swRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "not_published", scope: swScope } }));
+assert.equal(JSON.parse(swNotPublished.content[0].text).preparation.status, "not_published");
+const swWrongCode = await fetchByqDataDemandCreate("http://backend", swRequest,
+  async () => Response.json({ preparation: { request_id: null, status: "ready",
+    scope: { ...swScope, industry_code: "801020.SI" },
+  } }));
+assert.equal(JSON.parse(swWrongCode.content[0].text).status, "outcome_unknown");
+
+const eventDemand = {
+  scope_kind: "capability", purpose: "research", symbols: ["512480.SH"], capability_id: "fund_holdings_research",
+  start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-21", idempotency_key: "holdings-cutoff-test",
+};
+const eventScope = {
+  asset_type: "fund", use_case: "research", capability_id: eventDemand.capability_id, symbols: eventDemand.symbols,
+  start_date: "20241231", end_date: "20241231", as_of_date: "20250121",
+};
+const undisclosed = await fetchByqDataDemandCreate("http://backend", eventDemand, async () =>
+  Response.json({ preparation: { request_id: null, status: "not_disclosed", scope: eventScope } }));
+assert.equal(JSON.parse(undisclosed.content[0].text).preparation.status, "not_disclosed");
+const futureEvent = await fetchByqDataDemandCreate("http://backend", eventDemand, async () =>
+  Response.json({ preparation: { request_id: null, status: "ready", scope: { ...eventScope, as_of_date: "20250122" } } }));
+assert.equal(JSON.parse(futureEvent.content[0].text).status, "outcome_unknown");
+
 const mismatchedNoJobScope = await fetchByqDataDemandCreate("http://backend", conversationResearchRequest,
   async () => Response.json({ preparation: {
     request_id: null, status: "ready", scope: { ...readyScope, symbols: ["000002.SZ"] },
@@ -219,3 +269,12 @@ assert.equal(recovered.isError, false);
 const mismatched = await fetchByqDataDemandGet('http://backend', 'datademand_'+'a'.repeat(32), async () =>
   Response.json({demand:{schema_version:'data-demand.v1', demand_id:'datademand_'+'b'.repeat(32)}}));
 assert.equal(mismatched.isError, true);
+
+const pausedAdmission = await fetchByqDataDemandCreate("http://backend", {
+  scope_kind: "capability", capability_id: "etf_price_share_research", purpose: "research",
+  symbols: ["512480.SH"], start_date: "2026-11-30", end_date: "2026-12-03", idempotency_key: "paused-test",
+}, async () => Response.json({ detail: { code: "research_sync_paused" } }, { status: 409 }));
+assert.equal(pausedAdmission.isError, false);
+assert.deepEqual(JSON.parse(pausedAdmission.content[0].text).preparation, {
+  request_id: null, status: "research_sync_paused",
+});

@@ -234,7 +234,10 @@ const backend = createServer(async (req, res) => {
         settlement_sha256: sha256(settlementFields) });
     } else {
       send(200, { ...commonReceipt, settlement_sha256: "9".repeat(64),
-        ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}) });
+        ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}),
+        ...(body?.fund_data_version ? { fund_data_version: body.fund_data_version } : {}),
+        ...(body?.industry_data_version ? { industry_data_version: body.industry_data_version } : {}),
+        ...(body?.macro_data_version ? { macro_data_version: body.macro_data_version } : {}) });
     }
     return;
   }
@@ -411,13 +414,42 @@ const backend = createServer(async (req, res) => {
     send(200, { state: "ready", data_version: body?.data_version, rows: [{ symbol: "000300.SH" }] });
     return;
   }
+  if (req.url === "/v1/data/research/macro-releases" && req.method === "POST") {
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
+    assert.equal(observed?.receipt.tool_name, "byq_market_macro_releases");
+    assert.deepEqual(body, observed?.arguments);
+    send(200, { state: "ready", data_version: body?.data_version, rows: [{ series: "gdp_annual" }] });
+    return;
+  }
   if (req.url === "/v1/data/research/industry-comparison" && req.method === "POST") {
     assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
     const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
     assert.ok(observed);
     assert.equal(observed.receipt.tool_name, "byq_market_industry_comparison");
     assert.deepEqual(body, observed.arguments);
-    send(200, { state: "partial", missing_industry_dates: ["20261203"] });
+    if (body?.data_version === "c".repeat(64)) {
+      const projection = body.mode === "breadth"
+        ? { industries: [{ index_code: "801010.SI", participants: 25 }] }
+        : { industry_rows: [["20261202", "801010.SI", 100]] };
+      send(200, { state: "ready", data_version: body.data_version, ...projection });
+    } else {
+      send(200, { state: "partial", missing_industry_dates: ["20261203"] });
+    }
+    return;
+  }
+  if (req.url === "/v1/data/research/fund" && req.method === "POST") {
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
+    assert.ok(observed);
+    assert.equal(observed.receipt.tool_name, "byq_market_fund_research");
+    assert.deepEqual(body, observed.arguments);
+    const rows = body?.scope_kind === "etf_price_share_research"
+      ? [{ trade_date: "20261203", etf_close: 0.841, benchmark_close: 5035, share_ten_thousand: 2034600.72 }]
+      : [{ nav_date: "20261203", unit_nav: 1.58 }];
+    const projection = body?.scope_kind === "fund_holdings_research" ? { positions: [{ symbol: "688981.SH" }] }
+      : body?.scope_kind === "fund_dividend_research" ? { events: [{ div_cash: 0.143 }] } : { rows };
+    send(200, { state: "ready", data_version: "d".repeat(64), ...projection });
     return;
   }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
@@ -714,6 +746,18 @@ try {
   assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexRead].body?.mcp_request_id);
   assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
 
+  const macroCutoff = "2025-12-25";
+  const macroRead = await acp.value.callTool({ name: "byq_market_macro_releases", arguments: {
+    as_of_date: macroCutoff, data_version: "c".repeat(64),
+  } });
+  assert.equal(macroRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.macro_data_version, "c".repeat(64));
+  const macroDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    purpose: "research", scope_kind: "capability", capability_id: "cn_macro_release_research",
+    symbols: ["CN_MACRO"], as_of_date: macroCutoff, idempotency_key: "macro-test",
+  } });
+  assert.equal(macroDemand.isError, false);
+
   const beforeComparison = requests.length;
   const comparison = await acp.value.callTool({ name: "byq_market_industry_comparison", arguments: {
     start_date: "2026-12-03", end_date: "2026-12-03", fields: ["close", "pb"],
@@ -723,6 +767,104 @@ try {
     "/internal/acp/tool-ingress-observe", "/v1/data/research/industry-comparison", "/internal/acp/tool-ingress-settle",
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
+  const swWindow = { start_date: "2026-11-27", end_date: "2026-12-02" };
+  for (const selection of [{ fields: ["close"] }, { mode: "breadth", industry_code: "801010.SI" }]) {
+    const pinnedIndustry = await acp.value.callTool({ name: "byq_market_industry_comparison", arguments: {
+      ...swWindow, ...selection, data_version: "c".repeat(64),
+    } });
+    assert.equal(pinnedIndustry.isError, false);
+    assert.equal(requests.at(-1)?.body?.industry_data_version, "c".repeat(64));
+  }
+  const swRequest = {
+    purpose: "research", scope_kind: "capability", capability_id: "sw2021_breadth",
+    symbols: ["SW2021"], ...swWindow, industry_code: "801010.SI", idempotency_key: "industry-breadth-test",
+  };
+  const beforeWrongIndustryDemand = requests.length;
+  const wrongIndustryDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    ...swRequest, fields: ["close"],
+  } });
+  assert.equal(wrongIndustryDemand.isError, true);
+  assert.equal(requests.length, beforeWrongIndustryDemand);
+  const { industry_code, ...noSelection } = swRequest;
+  const unselected = await acp.value.callTool({ name: "byq_data_demand_create", arguments: noSelection });
+  assert.equal(unselected.isError, true);
+  assert.equal(requests.length, beforeWrongIndustryDemand);
+  const industryDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: swRequest });
+  assert.equal(industryDemand.isError, false);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
+  const beforeFundRead = requests.length;
+  const fundRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    scope_kind: "fund_nav_research", start_date: "2026-11-02", end_date: "2026-12-03",
+    as_of_date: "2026-12-03", nav_basis: "unit_nav",
+  } });
+  assert.equal(fundRead.isError, false);
+  assert.deepEqual(requests.slice(beforeFundRead).map(request => request.path), [
+    "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
+  ]);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+
+  const pinnedFundRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    scope_kind: "fund_nav_research", start_date: "2026-11-02", end_date: "2026-12-03",
+    as_of_date: "2026-12-03", nav_basis: "unit_nav", data_version: "d".repeat(64),
+  } });
+  assert.equal(pinnedFundRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
+
+  const etfWindow = { start_date: "2026-11-27", end_date: "2026-12-03" };
+  const etfPreparation = {
+    purpose: "research", scope_kind: "capability", capability_id: "etf_price_share_research",
+    symbols: ["512480.SH"], ...etfWindow, idempotency_key: "etf-research-test",
+  };
+  const beforeEtf = requests.length;
+  const wrongEtf = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    ...etfPreparation, symbols: ["510880.SH"],
+  } });
+  assert.equal(wrongEtf.isError, true);
+  assert.equal(requests.length, beforeEtf);
+  const etfCreated = await acp.value.callTool({ name: "byq_data_demand_create", arguments: etfPreparation });
+  assert.equal(etfCreated.isError, false);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+  const etfRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    scope_kind: "etf_price_share_research", ...etfWindow, data_version: "d".repeat(64),
+  } });
+  assert.equal(etfRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
+
+  const fundEventScopes = [
+    { scope_kind: "fund_holdings_research", start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-22" },
+    { scope_kind: "fund_dividend_research", start_date: "2026-01-16", end_date: "2026-01-16", as_of_date: "2026-01-16" },
+    { scope_kind: "etf_split_research", start_date: "2026-06-29", end_date: "2026-07-08" },
+  ];
+  for (const scope of fundEventScopes) {
+    const before = requests.length;
+    const result = await acp.value.callTool({ name: "byq_market_fund_research", arguments: scope });
+    assert.equal(result.isError, false);
+    assert.deepEqual(requests.slice(before).map(request => request.path), [
+      "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
+    ]);
+    assert.deepEqual(requests[before + 1]?.body, scope);
+    assert.equal(requests.at(-1)?.body?.fund_data_version, undefined);
+    const verified = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+      ...scope, data_version: "d".repeat(64),
+    } });
+    assert.equal(verified.isError, false);
+    assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
+    const { scope_kind: capability_id, ...dates } = scope;
+    const queued = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+      ...dates, capability_id, scope_kind: "capability", purpose: "research",
+      symbols: [capability_id === "fund_dividend_research" ? "510880.SH" : "512480.SH"],
+      idempotency_key: capability_id + "-event-test",
+    } });
+    assert.equal(queued.isError, false);
+  }
+  const beforeInvalid = requests.length;
+  const invalidFundEvent = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
+    ...fundEventScopes[0], nav_basis: "unit_nav",
+  } });
+  assert.equal(invalidFundEvent.isError, true);
+  assert.equal(requests.length, beforeInvalid);
 
   const beforeIndexValuationRead = requests.length;
   const indexValuationRead = await acp.value.callTool({ name: "byq_market_index_daily", arguments: {

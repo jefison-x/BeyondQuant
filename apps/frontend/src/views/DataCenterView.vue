@@ -30,6 +30,7 @@ import { boundedReadinessSymbols, stockPoolSymbols } from "@/readinessInputs";
 import { mergeDataCenterProgress } from "@/dataCenterProgress";
 import ListFilterPagination from "@/components/ui/ListFilterPagination.vue";
 import ResearchPreparationApproval from "@/views/ResearchPreparationApproval.vue";
+import ResearchSyncRequests from "@/components/ResearchSyncRequests.vue";
 import { useFilteredPagination } from "@/composables/useFilteredPagination";
 
 const auth = useAuthStore();
@@ -237,6 +238,7 @@ async function loadCapabilities() {
 }
 
 const capabilityModes = {
+  breadth: "历史成分与广度",
   trade_date: "按交易日查",
   series: "按日期区间查",
   as_of: "按历史时点查",
@@ -598,6 +600,7 @@ function securityStatusLabel(value: string) {
         </el-tab-pane>
 
         <el-tab-pane label="行情同步" name="sync" lazy>
+          <ResearchSyncRequests view="operations" />
           <el-card v-if="status.source.can_manage" shadow="never">
             <template #header><div class="card-header"><div><strong>每日自动同步</strong><p>按 Asia/Shanghai 交易日历，在盘后一次获取全市场日线并追赶遗漏交易日。</p></div><el-button type="primary" plain :loading="busy" :disabled="!status.source.configured" @click="triggerAutomation">立即检查并同步</el-button></div></template>
             <el-alert

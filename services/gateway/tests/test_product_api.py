@@ -2488,3 +2488,40 @@ def test_ml_options_only_forwards_optional_pool_reference_with_trusted_identity(
         "&validation_mode=rolling&train_sessions=100&validation_sessions=20&step_sessions=25"
         "&folds=3&purge_sessions=10&embargo_sessions=2"
     )
+
+
+def test_research_sync_group_and_policy_routes_project_exact_browser_request(monkeypatch):
+    identity = {"user_id": "user_operator", "username": "operator", "role": "user",
+                "research_sync_groups": ["operations"]}
+    monkeypatch.setattr(product_api, "resolve_user", lambda request: identity)
+    monkeypatch.setattr(product_api, "_trusted_agent_headers", lambda request: {})
+    monkeypatch.setattr(product_api, "GATEWAY_SERVICE_TOKEN", "gateway-proof-" * 3)
+    calls = []
+
+    def backend(method, path, *, payload=None, headers=None, **options):
+        calls.append((method, path, payload, headers, options))
+        return {"accepted": True}
+
+    monkeypatch.setattr(product_api, "_backend_request", backend)
+    client = TestClient(main.app)
+    client.cookies.set(product_api.SESSION_COOKIE, "isolated-browser-session")
+    assert client.get("/api/product/data-center/research-sync-requests").status_code == 403
+    assert client.get("/api/product/data-center/research-sync-requests?view=operations").status_code == 200
+    change = {"revision": 0, "paused": True, "max_active": 1, "reason": "isolated fixture"}
+    route = "/api/product/data-center/research-sync-controls/index_daily"
+    assert client.put(route, json=change).status_code == 200
+    assert calls[-1][1:3] == ("/v1/data-center/research-sync-controls/index_daily", change)
+    assert calls[-1][3]["x-byq-owner-user-id"] == "user_operator"
+
+    stop = "/api/product/data-center/research-sync-requests/datarepair_1/stop"
+    payload = {"attempt": 1, "reason": "capacity"}
+    assert client.post(stop, json=payload).status_code == 200
+    assert calls[-1][:3] == ("POST", "/v1/data-center/research-sync-requests/datarepair_1/stop", payload)
+
+    # The membership mutation reaches a distinct Backend admin gate with the human identity.
+    assignment = {"groups": ["research"], "expected_groups": ["operations"], "reason": "isolated fixture"}
+    assert client.put("/api/product/admin/users/user_target/research-sync-groups", json=assignment).status_code == 200
+    assert calls[-1][1:3] == ("/v1/users/user_target/research-sync-groups", assignment)
+    identity["research_sync_groups"] = ["research"]
+    assert client.put(route, json=change).status_code == 403
+    assert client.post(stop, json=payload).status_code == 403

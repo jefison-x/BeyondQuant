@@ -111,8 +111,91 @@ through `byq_data_demand_create` with `scope_kind: capability`, the exact
 `capability_id`, `purpose: research`, symbols, inclusive dates and an
 idempotency key. `index_daily` maps to the existing conversation index history
 contract; `index_valuation` maps to the existing CSI 500 valuation contract and
-requires the same selected `fields`. Backend rejects other capability IDs,
-extra fields and any scope outside the original permissions. Existing specific
+requires the same selected `fields`. Under ADR-0127, `fund_nav_research`
+accepts exactly `["015915.OF"]` and a closed historical window with its end
+date as the end-of-day announcement cutoff. That preparation uses unit NAV.
+A sealed NAV continuation may read only the same dates, cutoff, basis and
+pinned fund data version. `etf_price_share_research` accepts exactly
+`["512480.SH"]` for its registered historical window. It prepares unadjusted
+ETF closes, corresponding CSI 300 closes and ETF share counts in ten
+thousand shares. All three series must cover every verified session before
+the continuation can run. Both fund capabilities accept up to 60 inclusive
+calendar days and 40 verified sessions, with at least two verified sessions.
+A sealed ETF read uses the original dates and pinned fund data version.
+The three named ADR-0126 fund-event samples accept their fixed symbol and
+window. `fund_holdings_research` and `fund_dividend_research` require the
+original completed Shanghai `as_of_date`. A cutoff before announcement
+returns `not_disclosed` without enqueuing. `etf_split_research` uses its
+fixed trading window. A continuation preserves the requested capability,
+dates, applicable cutoff and data version. The physical repair remains
+shared by event kind and window.
+`cn_macro_release_research` accepts `["CN_MACRO"]` and one completed
+Shanghai `as_of_date`. Its Worker materializes only the named dated
+official release evidence. The historical projection contains releases
+published on or before the cutoff, with the latest evidenced revision
+selected per series and previous visible stages retained. The receipt
+binds the exact cutoff, and a sealed read requires its projection version.
+For SW2021, `sw2021_comparison` and `sw2021_breadth` accept exactly
+`["SW2021"]`. Comparison requires its selected `fields`. Breadth uses
+an explicit single `industry_code` for member details or `null` for the
+aggregate projection, and requires at least
+two verified sessions. Both enforce a maximum of 60 calendar days and 20
+verified sessions. A window ending on a date whose close is still pending
+returns `not_published` without a repair. A sealed read preserves dates, selected
+fields or breadth scope, and the verified industry data version. Member
+pagination can change within that scope. The Worker shares physical repairs
+by capability and dates across eligible requests.
+Backend rejects extra fields, unregistered capability IDs and scopes outside
+the original permissions. Existing specific
 scope kinds, in-flight demands, historical receipts and data versions remain
 readable. The capability alias uses the original Agent ingress proof and
 continuation binding; it does not create another worker or synchronization path.
+
+## Research sync request views
+
+`GET /api/product/data-center/research-sync-requests` requires a durable
+browser session. The default `view=personal` lists the current personal
+Workspace's recent conversation requests. Each item has a data preparation
+status, an independently reconciled continuation status, and the active
+conversation identifier when the user can open it.
+
+`view=operations` requires the durable research-sync operations group. It projects
+the requester, scope and shared synchronization ID and state. It does not
+include conversation links or content. Both views are bounded to 50 recent
+requests and use the existing durable demand and repair records.
+
+The research group can submit scoped preparation and read personal receipts.
+Existing user accounts default to research, and existing administrator accounts
+default to both groups. An administrator can replace membership using the
+original group set and a reason. The Backend persists the actor, prior and new
+groups, timestamp and reason together with the change.
+
+The operations group can view and update per-capability admission controls.
+Paused capabilities reject new research preparations with
+`research_sync_paused`. At the configured limit, a new physical repair returns
+`research_sync_capacity_reached`. Reusing an existing active repair consumes
+its existing slot. Capacity counts queued, running and waiting shared repairs,
+and the default continues to use the existing service-level limits. Already
+accepted work can finish while new admissions are paused. Writes use the exact
+policy revision and leave an audit record.
+
+### Stopping a shared research synchronization
+
+An operations user can submit `POST /api/product/data-center/research-sync-requests/{sync_id}/stop`
+with the displayed `stop_attempt` as `attempt` and a nonblank `reason` of up to 240
+characters. The same attempt is idempotent. A stale attempt or a finished
+job returns 409. The stop transaction records the actor, reason, prior state,
+time and affected count. It cancels queued or syncing private research receipts
+and their pending, unbound continuations. The personal view shows cancellation
+and retains the link to the conversation. The operations view also shows
+`stop_audit` for the affected attempt.
+
+Queued and waiting repairs return `stopped`. Running repairs return `stopping`
+and keep their capacity slot until the Worker checks the stop at a batch
+boundary or settles the current step. An in-flight provider call may finish
+and persist verified data. Already scheduled shared trading-day jobs can
+continue. A new submission during shutdown returns `research_sync_stopping`.
+After the stop, a new submission key can request the same scope subject to
+admission controls. Replaying the original key returns its cancelled receipt.
+Stopping one user's automatic continuation leaves the shared repair and
+other users' continuations active.

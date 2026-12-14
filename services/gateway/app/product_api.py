@@ -517,6 +517,8 @@ def product_me(request: Request) -> dict[str, object]:
         "subject": str(user.get("username") or user.get("user_id")),
         "display_name": str(user.get("display_name") or ""),
         "role": str(user.get("role") or "user"),
+        **({"research_sync_groups": user["research_sync_groups"]}
+           if isinstance(user.get("research_sync_groups"), list) else {}),
         "workspace": _public_workspace(user.get("_workspace")),
     }
 
@@ -639,7 +641,7 @@ def product_research_submission_watches(conversation_id: str, request: Request):
 
 
 def _agent_execution_options_user_headers(
-    request: Request, *, write: bool = False,
+    request: Request, *, write: bool = False, required_sync_group: str | None = None,
 ) -> tuple[dict[str, str], str]:
     if SESSION_COOKIE not in request.cookies:
         raise ProductError(401, "product_human_identity_required", "durable user login required")
@@ -649,6 +651,12 @@ def _agent_execution_options_user_headers(
         user = resolve_user(request)
     except ProductAuthError as exc:
         raise ProductError(exc.status_code, exc.code, exc.message) from exc
+    if required_sync_group:
+        groups = user.get("research_sync_groups")
+        if groups is None:
+            groups = ["research", "operations"] if user.get("role") == "admin" else ["research"]
+        if not isinstance(groups, list) or required_sync_group not in groups:
+            raise ProductError(403, "product_forbidden", "research sync group required")
     user_id = user.get("user_id")
     owner_principal = user.get("username")
     if not isinstance(user_id, str) or not isinstance(owner_principal, str):
@@ -1655,6 +1663,40 @@ def product_data_center_capabilities(request: Request) -> dict[str, object]:
     return _backend_request("GET", "/v1/data-center/capabilities", headers=_data_actor_headers(request))
 
 
+@router.get("/data-center/research-sync-controls")
+def product_research_sync_controls(request: Request):
+    headers, _ = _agent_execution_options_user_headers(request, required_sync_group="operations")
+    return _backend_request("GET", "/v1/data-center/research-sync-controls",
+                            headers={**_trusted_agent_headers(request), **headers})
+
+
+@router.put("/data-center/research-sync-controls/{capability}")
+def product_set_research_sync_controls(capability: str, payload: dict[str, object], request: Request):
+    headers, _ = _agent_execution_options_user_headers(request, write=True, required_sync_group="operations")
+    return _backend_request("PUT", f"/v1/data-center/research-sync-controls/{quote(capability, safe='')}",
+                            payload=payload, headers={**_trusted_agent_headers(request), **headers})
+
+
+@router.post("/data-center/research-sync-requests/{sync_id}/stop")
+def product_stop_research_sync(sync_id: str, payload: dict[str, object], request: Request):
+    headers, _ = _agent_execution_options_user_headers(request, write=True, required_sync_group="operations")
+    return _backend_request("POST", f"/v1/data-center/research-sync-requests/{quote(sync_id, safe='')}/stop",
+                            payload=payload, headers={**_trusted_agent_headers(request), **headers})
+
+
+@router.get("/data-center/research-sync-requests")
+def product_research_sync_requests(request: Request, view: str = "personal") -> dict[str, object]:
+    if view not in {"personal", "operations"}:
+        raise ProductError(422, "product_request_invalid", "invalid research sync request view")
+    headers, _ = _agent_execution_options_user_headers(
+        request, required_sync_group="operations" if view == "operations" else "research",
+    )
+    return _backend_request(
+        "GET", "/v1/data-center/research-sync-requests", params={"view": view},
+        headers={**_trusted_agent_headers(request), **headers},
+    )
+
+
 @router.get("/data-center/status")
 def product_data_center_status(request: Request, view: str = "full") -> dict[str, object]:
     if view not in {"summary", "full"}:
@@ -1914,6 +1956,13 @@ def product_admin_users(request: Request) -> dict[str, object]:
     if user.get("role") != "admin":
         raise ProductError(403, "product_forbidden", "admin role required")
     return _backend_request("GET", "/v1/users", headers={"x-byq-actor-role": "admin"})
+
+
+@router.put("/admin/users/{user_id}/research-sync-groups")
+def product_admin_research_sync_groups(user_id: str, payload: dict[str, object], request: Request):
+    headers, _ = _agent_execution_options_user_headers(request, write=True)
+    return _backend_request("PUT", f"/v1/users/{quote(user_id, safe='')}/research-sync-groups",
+                            payload=payload, headers=headers)
 
 
 @router.post("/admin/users/{user_id}/disable")

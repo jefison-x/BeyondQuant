@@ -14,10 +14,17 @@ from .market_readiness import (
     _hash, _source_provenance, _source_timestamp, _verified_calendar_document, _verified_index_daily_document,
 )
 
+from .industry_preparation import (
+    BREADTH_REPAIR_KIND, COMPARISON_FIELDS as _FIELDS, COMPARISON_INDEXES,
+    INDUSTRY_CODE as _CODE, MAX_COMPARISON_SESSIONS, industry_conversation_scope, industry_preparation_requirement,
+)
 
-_CODE = re.compile(r"[0-9]{6}\.SI")
+
 _VERSION = re.compile(r"[0-9a-f]{64}")
-_FIELDS = ("close", "amount_ten_thousand_cny", "pe", "pb")
+
+
+class UnknownIndustryCode(ValueError):
+    pass
 
 
 class IndustryMarketDataStore(PgStoreMixin):
@@ -161,8 +168,6 @@ class IndustryMarketDataStore(PgStoreMixin):
         return self._project(snapshot, data_version)
 
     def read_comparison(self, start: str, end: str, fields: list[str], *, data_version=None) -> dict[str, object]:
-        from .industry_preparation import COMPARISON_INDEXES, MAX_COMPARISON_SESSIONS, industry_preparation_requirement
-
         scope = industry_preparation_requirement({"scope_kind": "sw2021_comparison", "start_date": start, "end_date": end})
         start, end = scope["start_date"], scope["end_date"]
         if (not isinstance(fields, list) or not 1 <= len(fields) <= len(_FIELDS)
@@ -229,6 +234,41 @@ class IndustryMarketDataStore(PgStoreMixin):
             "missing_benchmarks": missing_benchmarks,
         }
 
+    def assess_conversation(self, requirement: dict, scope: dict) -> dict:
+        frozen_scope, frozen = industry_conversation_scope(requirement["kind"], scope)
+        if frozen != requirement or frozen_scope != {key: value for key, value in scope.items() if key != "kind"}:
+            raise ValueError("industry projection does not match its frozen request")
+        start, end = frozen["start_date"], frozen["end_date"]
+        if requirement["kind"] == BREADTH_REPAIR_KIND:
+            sessions = self.open_sessions(start, end)
+            if sessions is None:
+                return {"state": "calendar_incomplete"}
+            if len(sessions) < 2:
+                return {"state": "insufficient_sessions" if sessions else "no_sessions"}
+            if len(sessions) > MAX_COMPARISON_SESSIONS:
+                raise ValueError("SW2021 breadth allows at most 20 verified sessions")
+            try:
+                result = self.read_breadth(start, end, industry_code=scope.get("industry_code"))
+            except UnknownIndustryCode:
+                return {"state": "unsupported_scope"}
+            # A breadth snapshot verifies the cohort and exclusions as one projection.
+            required = 1
+            missing = int(result["state"] != "ready")
+        else:
+            result = self.read_comparison(start, end, scope["fields"])
+            sessions = result.get("session_dates", [])
+            required = len(sessions) * (SW2021_LEVEL1_COUNT * len(scope["fields"]) + len(COMPARISON_INDEXES))
+            missing = (
+                len(result.get("missing_industry_dates", [])) * SW2021_LEVEL1_COUNT * len(scope["fields"])
+                + sum(len(gap["fields"]) for gap in result.get("missing_industry_fields", []))
+                + len(result.get("missing_benchmarks", []))
+            )
+        return {
+            "state": result["state"], "required_session_count": len(sessions),
+            "required_cell_count": required, "missing_count": missing,
+            "ready_input_sha256": result.get("data_version"),
+        }
+
     def prepare_breadth(self, start, end, calendar, provider):
         from .industry_breadth import prepare_breadth_snapshot
 
@@ -291,7 +331,7 @@ class IndustryMarketDataStore(PgStoreMixin):
             raise ValueError("SW2021 breadth snapshot cannot be verified")
         statistics = snapshot["statistics"]
         if industry_code is not None and industry_code not in statistics:
-            raise ValueError("industry_code is not in the verified SW2021 catalogue")
+            raise UnknownIndustryCode("industry_code is not in the verified SW2021 catalogue")
         version = version_for(selected)
         groups = []
         historical_gaps = []

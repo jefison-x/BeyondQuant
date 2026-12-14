@@ -1,3 +1,4 @@
+import type { FundEventCapability } from "@/researchPreparation";
 import type { DataCenterStatus, DataReadinessResult, DataSyncJob, MarketDataCapabilities, MarketSyncAutomationConfig, SecurityCataloguePage, SecurityMasterSyncJob } from "./types";
 import type { ResearchPreparationScope } from "@/researchPreparation";
 
@@ -32,6 +33,36 @@ export function getDataCenterStatus(view: "summary" | "full" = "summary"): Promi
 
 export function getMarketDataCapabilities(): Promise<MarketDataCapabilities> {
   return request("/capabilities");
+}
+
+export interface ResearchSyncRequest {
+  request_id: string;
+  status: string;
+  symbols: string[];
+  capability_id?: "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | FundEventCapability;
+  as_of_date?: string;
+  fields?: string[];
+  industry_code?: string;
+  start_date: string | null;
+  end_date: string | null;
+  updated_at: string;
+  conversation_id?: string | null;
+  continuation_status?: string | null;
+  requested_by?: string;
+  sync_id?: string | null;
+  sync_status?: string | null;
+  stop_attempt?: number;
+  stop_audit?: { actor: string; reason: string; requested_at: string };
+}
+
+export function stopResearchSync(syncId: string, attempt: number, reason: string) {
+  return request<{ status: "stopping" | "stopped" }>(`/research-sync-requests/${encodeURIComponent(syncId)}/stop`, {
+    method: "POST", body: JSON.stringify({ attempt, reason }),
+  });
+}
+
+export function listResearchSyncRequests(view: "personal" | "operations") {
+  return request<{ requests: ResearchSyncRequest[] }>(`/research-sync-requests?view=${view}`);
 }
 
 export function queryDataReadiness(payload: {
@@ -185,4 +216,26 @@ export function listSecurities(params: {
   query.set("limit", String(params.limit ?? 50));
   query.set("offset", String(params.offset ?? 0));
   return request(`/securities?${query.toString()}`);
+}
+
+export interface ResearchSyncControl {
+  capability_id: string;
+  label: string;
+  paused: boolean;
+  max_active: number | null;
+  active: number;
+  revision: number;
+  last_change?: { actor: string; reason: string; changed_at: string } | null;
+}
+
+export function listResearchSyncControls() {
+  return request<{ controls: ResearchSyncControl[] }>("/research-sync-controls");
+}
+
+export function updateResearchSyncControl(capabilityId: string, payload: {
+  paused: boolean; max_active: number | null; revision: number; reason: string;
+}) {
+  return request(`/research-sync-controls/${encodeURIComponent(capabilityId)}`, {
+    method: "PUT", body: JSON.stringify(payload),
+  });
 }

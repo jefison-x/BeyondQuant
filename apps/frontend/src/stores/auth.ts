@@ -5,6 +5,7 @@ interface CurrentUser {
   subject: string;
   display_name?: string;
   role?: string;
+  research_sync_groups?: Array<"research" | "operations">;
   workspace: PersonalWorkspace;
 }
 
@@ -16,6 +17,10 @@ export const useAuthStore = defineStore("auth", {
   getters: {
     isAuthenticated: (state) => state.user !== null,
     isAdmin: (state) => state.user?.role === "admin",
+    canViewResearchSync: (state) => Boolean(state.user &&
+      (state.user.research_sync_groups?.includes("research") ?? true)),
+    canOperateResearchSync: (state) => Boolean(state.user &&
+      (state.user.research_sync_groups?.includes("operations") ?? state.user.role === "admin")),
   },
   actions: {
     setUser(user: CurrentUser) {

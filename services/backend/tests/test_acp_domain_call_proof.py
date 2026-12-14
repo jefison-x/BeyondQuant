@@ -2035,6 +2035,82 @@ def test_research_data_continuation_limits_tools_to_the_verified_scope():
             check(scope, tool, args)
 
 
+def test_fund_continuation_pins_unit_nav_dates_and_data_version():
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments as check
+
+    scope = {
+        "asset_type": "fund", "symbols": ["015915.OF"], "start_date": "20261102",
+        "end_date": "20261203", "as_of_date": "20261203", "nav_basis": "unit_nav",
+    }
+    version = "a" * 64
+    arguments = {
+        "scope_kind": "fund_nav_research", "start_date": "2026-11-02", "end_date": "2026-12-03",
+        "as_of_date": "2026-12-03", "nav_basis": "unit_nav", "data_version": version,
+    }
+    tool = "byq_market_fund_research"
+    check(scope, tool, arguments, data_version=version)
+    authorization = {"run_id": "agent_run_" + "1" * 32, "action": tool,
+                     "resource_type": "fund_nav_research", "resource_id": "015915.OF"}
+    check(scope, "byq_agent_authorize", authorization, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_agent_authorize", {**authorization, "resource_id": "512480.SH"}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_agent_authorize", {**authorization, "resource_type": "etf_price_share_research"}, data_version=version)
+    for extra in (
+        {"as_of_date": "2026-12-02"}, {"start_date": "2026-11-01"}, {"nav_basis": "adj_nav"},
+        {"scope_kind": "etf_price_share_research"}, {"data_version": "b" * 64}, {"symbols": ["015915.OF"]},
+    ):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, {**arguments, **extra}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_data_demand_create", {}, data_version=version)
+
+
+def test_etf_continuation_pins_three_series_in_the_original_window():
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments as check
+    from app.research_data_continuation import ResearchDataContinuationStore
+
+    kind, tool, symbol = "etf_price_share_research", "byq_market_fund_research", "512480.SH"
+    scope = {
+        "kind": "conversation_research", "asset_type": "fund", "symbols": [symbol],
+        "start_date": "20261127", "end_date": "20261203",
+    }
+    version = "a" * 64
+    arguments = {
+        "scope_kind": kind, "start_date": "2026-11-27", "end_date": "2026-12-03", "data_version": version,
+    }
+    check(scope, tool, arguments, data_version=version)
+    auth = {"run_id": "agent_run_" + "1" * 32, "action": tool, "resource_type": kind, "resource_id": symbol}
+    check(scope, "byq_agent_authorize", auth, data_version=version)
+    for extra in ({"resource_type": "fund_nav_research"}, {"resource_id": "015915.OF"}):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, "byq_agent_authorize", {**auth, **extra}, data_version=version)
+    for extra in (
+        {"start_date": "2026-11-26"}, {"data_version": "b" * 64},
+        {"as_of_date": "2026-12-03"}, {"nav_basis": "unit_nav"}, {"scope_kind": "etf_split_research"},
+    ):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, {**arguments, **extra}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_data_demand_create", {}, data_version=version)
+    instruction = ResearchDataContinuationStore._instruction(scope, version, continuation_id="rdcontinuation_" + "1" * 32)
+    assert json.dumps(arguments, sort_keys=True, separators=(",", ":")) in instruction
+    assert symbol in instruction and "沪深300" in instruction and "万份" in instruction
+
+    class Ready:
+        def assess(self, _requirement):
+            return {"state": "ready", "ready_input_sha256": version}
+
+    requirement = {"kind": kind, "start_date": scope["start_date"], "end_date": scope["end_date"]}
+    row = {"scope_json": scope, "requirements_json": [requirement]}
+    ready = ResearchDataContinuationStore._assess_ready
+    assert ready(row, Ready()) == version
+    assert ready({**row, "scope_json": {**scope, "nav_basis": "unit_nav"}}, Ready()) is None
+    assert ready({**row, "requirements_json": [{**requirement, "kind": "etf_split_research"}]}, Ready()) is None
+
+
 def test_index_continuation_allows_only_its_verified_scope_version_and_pages():
     from app.agent_research import AgentUnauthorized
     from app.domain_call_admission import _require_research_continuation_arguments as check
@@ -2104,3 +2180,33 @@ def test_index_valuation_continuation_binds_the_exact_fields_as_well_as_the_vers
             check(scope, tool, {**arguments, **changes}, data_version=version)
     with pytest.raises(AgentUnauthorized):
         check({**scope, "data_requirements": {}}, tool, arguments, data_version=version)
+
+
+@pytest.mark.parametrize(("kind", "selection", "args", "changes"), [
+    ("sw2021_comparison", {"fields": ["close", "pb"]}, {"fields": ["pb", "close"]},
+     [{"fields": ["close"]}, {"fields": ["close", "pe"]}, {"industry_code": "801010.SI"}]),
+    ("sw2021_breadth", {"industry_code": "801010.SI"},
+     {"mode": "breadth", "industry_code": "801010.SI", "offset": 10, "limit": 20},
+     [{"mode": "comparison"}, {"industry_code": "801020.SI"}, {"fields": ["close"]}]),
+    ("sw2021_breadth", {}, {"mode": "breadth"}, [{"industry_code": "801010.SI"}, {"offset": 10}]),
+])
+def test_industry_continuation_pins_mode_fields_code_window_and_version(kind, selection, args, changes):
+    from app.agent_research import AgentUnauthorized
+    from app.domain_call_admission import _require_research_continuation_arguments as check
+
+    tool = "byq_market_industry_comparison"
+    version = "e" * 64
+    scope = {"asset_type": "industry", "capability_id": kind, "symbols": ["SW2021"],
+             "start_date": "20261127", "end_date": "20261202", **selection}
+    arguments = {"start_date": "2026-11-27", "end_date": "2026-12-02", "data_version": version, **args}
+    check(scope, tool, arguments, data_version=version)
+    auth = {"run_id": "agent_run_" + "1" * 32, "action": tool, "resource_type": kind, "resource_id": "SW2021"}
+    check(scope, "byq_agent_authorize", auth, data_version=version)
+    for delta in ({"start_date": "2026-11-26"}, {"data_version": "b" * 64}, *changes):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, {**arguments, **delta}, data_version=version)
+    for other in ("byq_market_index_daily", "byq_data_demand_create"):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, other, {}, data_version=version)
+    with pytest.raises(AgentUnauthorized):
+        check(scope, "byq_agent_authorize", {**auth, "resource_id": "801020.SI"}, data_version=version)

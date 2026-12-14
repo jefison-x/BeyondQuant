@@ -250,21 +250,68 @@
       Before planning a local market-data scope, authorize and read
       byq_market_data_capabilities. Match the requested symbols, fields, dates
       and purpose to an actual registered capability. Its observed date bounds
-      do not prove complete coverage or provider permission. Only index_daily
-      and index_valuation currently allow capability-based conversation
-      preparation; other listed datasets do not grant self-service access.
-      For an approved foreground SW2021 and broad-index comparison, read
-      byq_market_industry_comparison with the exact dates and needed fields.
-      Require ready coverage for a common-base comparison. If partial, explain
-      the returned gaps without submitting a data demand. Industry amount is
-      in ten thousand CNY. Its data_version binds the exact dates and field set.
-      To add turnover or another field, read the revised projection without the
-      old data_version and cite the new returned version. For historical members
-      or breadth, call the same tool with mode=breadth and no fields. Use the
-      fixed base-date cohort and report participants, exclusions, up/down/flat,
-      participant-denominator up ratio and median adjusted return separately
-      from industry index performance. Use industry_code for member details.
-      If breadth is not prepared, report the missing scope for an administrator.
+      do not prove complete coverage or provider permission. index_daily,
+      index_valuation, fund_nav_research, etf_price_share_research,
+      sw2021_comparison and sw2021_breadth allow their registered conversation
+      preparation scopes.
+      For SW2021 use byq_market_industry_comparison with the exact dates and
+      fields. Require ready coverage for a common-base comparison with CSI
+      300, 500 and 1000. Industry amount is in ten thousand CNY. Adding fields
+      needs a fresh unpinned read and the new returned data_version. For historical
+      members or breadth use mode=breadth with no fields, and industry_code only
+      for member details. Use the fixed base-date cohort, and report participants,
+      exclusions, up/down/flat, participant-denominator up ratio and median
+      adjusted return separately from industry index performance. Explicitly
+      disclose historical membership coverage gaps. On partial, calendar_incomplete
+      or catalogue_changed comparison coverage, or not_prepared breadth, authorize
+      one byq_data_demand_create with scope_kind capability, symbols ["SW2021"],
+      the same dates, purpose research and a stable idempotency key. Use capability_id
+      sw2021_comparison with the same fields, or sw2021_breadth with the same
+      industry_code if requested. Wait for original-conversation continuation
+      if queued. For pre-open use the market session context and latest verified
+      completed close. When an explicit end date is not_published, report that
+      date without submitting a demand or implying a completed session.
+      For 015915 fund NAV or 512480 ETF research, discover the exact capability
+      and read byq_market_fund_research with bounded dates. For NAV use an explicit
+      end-of-day as_of_date and state the NAV basis. If the requested 015915.OF
+      unit NAV window has a completed end date equal to as_of_date and the read
+      is not_prepared, partial, calendar_changed or missing usable observations,
+      authorize and submit one byq_data_demand_create with scope_kind capability,
+      capability_id fund_nav_research, symbols ["015915.OF"], the same dates,
+      purpose research and a stable idempotency key. If queued, report the
+      request and wait for original-conversation continuation. If a known
+      observation is not published by the requested cutoff, report that limit.
+      For 512480.SH, compare unadjusted closing prices and CSI 300 closes on
+      common trading sessions and report changes in ten thousand shares separately.
+      Do not infer cash flows from share changes. For a completed ETF window,
+      if the read reports not_prepared, partial, calendar_changed or
+      insufficient_observations, authorize and submit one byq_data_demand_create
+      with scope_kind capability, capability_id etf_price_share_research,
+      symbols ["512480.SH"], the same dates, purpose research and a stable
+      idempotency key. Do not supply NAV cutoff or basis. If queued, report
+      the request and wait for original-conversation continuation.
+      For the three registered fund event samples, first read
+      byq_market_fund_research for the exact qualified window. A holdings or
+      dividend read requires an explicit historical end-of-day as_of_date.
+      If the response is not_disclosed, report that state for the original
+      cutoff without requesting preparation or revealing later details.
+      For not_prepared, partial or calendar_changed, request one
+      byq_data_demand_create using scope_kind capability, purpose research,
+      the same exact capability_id, symbol, dates and historical as_of_date
+      where applicable, and a stable idempotency key. fund_holdings_research
+      uses 512480.SH on 2024-12-31 for both range dates; fund_dividend_research
+      uses 510880.SH on 2026-01-16 for both range dates; etf_split_research uses
+      512480.SH from 2026-06-29 to 2026-07-08 and has no as_of_date.
+      If queued, wait for continuation in the original conversation.
+      For the qualified national macro evidence, discover cn_macro_release_research
+      and use byq_market_macro_releases with the original historical Shanghai
+      end-of-day as_of_date. The fixed evidence set covers annual 2024 GDP,
+      2026Q1 GDP and March 2026 national CPI, PPI and official manufacturing PMI.
+      If not_prepared, submit one byq_data_demand_create with scope_kind capability,
+      capability_id cn_macro_release_research, symbols ["CN_MACRO"], purpose research,
+      the same as_of_date and a stable idempotency key. If queued, wait for the
+      original-conversation continuation. Report publication gaps and revision stages
+      from the returned evidence. Do not infer publication from the period end.
       For a verified gap in supported local research data, the coordinator may
       prepare the exact scope from the current research conversation after
       authorizing and auditing byq_data_demand_create. This is available to a

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 from .domain_call_admission import DomainValidationRejected, _canonical_acp_arguments
 from .research_data_continuation import ResearchDataContinuationStore
@@ -20,7 +20,19 @@ from .index_history import INDEX_PAGE_DEFAULT, INDEX_PUBLICATION_EARLIEST_TIME, 
 from .index_indicators import IndexIndicatorPersistenceError
 from .index_valuation import build_index_valuation_requirement
 from .industry_market_data import IndustryMarketDataStore
-from .industry_preparation import INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, industry_preparation_requirement
+from .macro_releases import MACRO_KIND, MACRO_TOOL, MacroReleaseStore, macro_scope
+from .fund_event_research import (
+    FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, FundEventResearchStore,
+    fund_event_conversation_scope, fund_event_preparation_requirement,
+)
+from .fund_research import (
+    FUND_NAV_KIND, FUND_RESEARCH_KINDS, FUND_RESEARCH_SYMBOLS,
+    FundResearchStore, fund_preparation_requirement,
+)
+from .industry_preparation import (
+    BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KIND, INDUSTRY_REPAIR_KINDS,
+    industry_conversation_scope, industry_preparation_requirement,
+)
 from .business_job import project_business_job
 from .artifact_contract import project_artifact
 
@@ -43,6 +55,7 @@ from .data_sync import (
 from .data_capabilities import capability_preparation_scope, market_data_capabilities
 from .data_demand import (
     DataDemandConflict,
+    DataDemandForbidden,
     DataDemandNotFound,
     DataDemandPersistenceError,
     DataDemandStore,
@@ -52,6 +65,7 @@ from .market_automation import (
     conversation_repair_bulk_dates,
     conversation_repair_retry_revision,
     MarketAutomationConflict,
+    ResearchSyncAdmissionBlocked,
     MarketAutomationNotFound,
     MarketAutomationPersistenceError,
     MarketAutomationStore,
@@ -193,6 +207,7 @@ from .user_auth import (
     UserAuthStore,
     UserConflict,
     UserForbidden,
+    research_sync_groups,
     UserNotFound,
     UserRateLimited,
 )
@@ -426,7 +441,6 @@ research_store.task_ready_model_route_resolver = lambda owner: credential_store.
 operations_store = OperationsStore.from_env()
 plugin_center_store = PluginCenterStore.from_env()
 market_data_store = MarketDataStore.from_env()
-market_readiness_store = MarketReadinessStore.from_env()
 signal_job_store = SignalJobStore.from_env()
 ml_training_store = MLTrainingRunStore.from_env()
 ml_prediction_store = MLPredictionRunStore.from_env()
@@ -434,6 +448,19 @@ data_sync_store = DataSyncStore.from_env()
 data_demand_store = DataDemandStore.from_env()
 market_automation_store = MarketAutomationStore.from_env()
 industry_market_data_store = IndustryMarketDataStore.from_env()
+fund_research_store = FundResearchStore.from_env()
+fund_event_research_store = FundEventResearchStore.from_env()
+macro_release_store = MacroReleaseStore.from_env()
+market_readiness_store = MarketReadinessStore(
+    macro_release_assessor=macro_release_store.assess,
+    fund_research_assessor=lambda requirement: fund_research_store.assess_conversation(
+        requirement, calendar=industry_market_data_store,
+    ),
+    industry_research_assessor=industry_market_data_store.assess_conversation,
+    fund_event_assessor=lambda requirement, scope: fund_event_research_store.assess_conversation(
+        requirement, scope, calendar=industry_market_data_store,
+    ),
+)
 security_master_store = SecurityMasterStore.from_env()
 conversation_store = ConversationCatalogStore.from_env()
 research_data_continuation_store = ResearchDataContinuationStore.from_env()
@@ -1684,12 +1711,12 @@ def research_industry_comparison(payload: dict[str, Any], request: Request) -> d
     else:
         raise HTTPException(status_code=422, detail="invalid SW2021 comparison mode")
 
-    def read(_sealed):
+    def read(sealed):
         requirement = industry_preparation_requirement({
-            "scope_kind": INDUSTRY_REPAIR_KIND,
+            "scope_kind": BREADTH_REPAIR_KIND if mode == "breadth" else INDUSTRY_REPAIR_KIND,
             "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
         })
-        if _index_publication_pending(requirement["end_date"], datetime.now(ZoneInfo("Asia/Shanghai"))):
+        if not sealed and _index_publication_pending(requirement["end_date"], datetime.now(ZoneInfo("Asia/Shanghai"))):
             return _unpublished_index_read(requirement)
         if mode == "breadth":
             return _market_research_read(lambda: industry_market_data_store.read_breadth(
@@ -1703,6 +1730,61 @@ def research_industry_comparison(payload: dict[str, Any], request: Request) -> d
 
     return _data_demand_call(lambda: research_data_continuation_store.read_index_history(
         scope, observation, payload, read, foreground_tool="byq_market_industry_comparison",
+    ))
+
+
+@app.post("/v1/data/research/macro-releases")
+def research_macro_releases(payload: dict[str, Any], request: Request) -> dict[str, object]:
+    scope = _acp_private_scope(request)
+    observation = request.headers.get("x-byq-acp-observation-id", "")
+    if re.fullmatch(r"[0-9a-f]{32}", observation) is None:
+        raise HTTPException(status_code=403, detail="exact macro release observation required")
+    _closed_market_research_payload(payload, {"as_of_date", "data_version"})
+    version = payload.get("data_version")
+    if version is not None and (not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{64}", version)):
+        raise HTTPException(status_code=422, detail="data_version must be a SHA-256 digest")
+    return _data_demand_call(lambda: research_data_continuation_store.read_index_history(
+        scope, observation, payload,
+        lambda _sealed: _market_research_read(lambda: macro_release_store.read(
+            payload.get("as_of_date"), data_version=version,
+        )), foreground_tool=MACRO_TOOL,
+    ))
+
+
+@app.post("/v1/data/research/fund")
+def research_fund(payload: dict[str, Any], request: Request) -> dict[str, object]:
+    scope = _acp_private_scope(request)
+    observation = request.headers.get("x-byq-acp-observation-id", "")
+    if re.fullmatch(r"[0-9a-f]{32}", observation) is None:
+        raise HTTPException(status_code=403, detail="exact fund research observation required")
+    _closed_market_research_payload(payload, {
+        "scope_kind", "start_date", "end_date", "as_of_date", "nav_basis", "data_version",
+    })
+
+    def read(sealed):
+        request_scope = {
+            key: payload.get(key) for key in ("scope_kind", "start_date", "end_date")
+        }
+        if request_scope["scope_kind"] in FUND_EVENT_KINDS:
+            if "nav_basis" in payload:
+                raise ValueError("fund event research does not accept a NAV basis")
+            return fund_event_research_store.read(
+                fund_event_preparation_requirement(request_scope), calendar=industry_market_data_store,
+                as_of_date=payload.get("as_of_date"), data_version=payload.get("data_version"),
+            )
+        result = fund_research_store.read(
+            fund_preparation_requirement(request_scope), calendar=industry_market_data_store,
+            as_of_date=payload.get("as_of_date"),
+            nav_basis=payload.get("nav_basis"), data_version=payload.get("data_version"),
+        )
+        if sealed and request_scope["scope_kind"] == FUND_NAV_KIND and isinstance(result.get("rows"), list):
+            result["rows"] = [{key: row[key] for key in ("nav_date", "ann_date", "unit_nav", "value")}
+                              for row in result["rows"]]
+        return result
+
+    return _data_demand_call(lambda: research_data_continuation_store.read_index_history(
+        scope, observation, payload, lambda sealed: _market_research_read(lambda: read(sealed)),
+        foreground_tool="byq_market_fund_research",
     ))
 
 
@@ -1746,9 +1828,13 @@ def _data_demand_call(operation: Callable[[], dict[str, object]]) -> dict[str, o
         return operation()
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except DataDemandForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except DataDemandNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    except DataDemandConflict as error:
+    except ResearchSyncAdmissionBlocked as error:
+        raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error
+    except (DataDemandConflict, MarketAutomationConflict) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (DataDemandPersistenceError, SQLAlchemyError) as error:
         raise HTTPException(status_code=503, detail="data demand is unavailable") from error
@@ -1966,6 +2052,47 @@ def data_center_status(request: Request, view: str = "full") -> dict[str, object
         "migration": "ready" if coverage["row_count"] else "not_started",
         "quality": coverage["quality"],
     }
+
+
+def _require_research_sync_group(request: Request, group: str) -> dict[str, str]:
+    _require_gateway_service_bearer(request)
+    context = _required_agent_context(request, include_workspace=True)
+    tenancy = workspace_tenancy_store.resolve_context(context["owner_principal"], context["workspace_id"])
+    user = _user_call(lambda: user_store.get_user(tenancy["owner_user_id"]))
+    if user.get("status") != "active" or group not in research_sync_groups(user):
+        raise HTTPException(status_code=403, detail="research sync group is required")
+    return context
+
+
+@app.get("/v1/data-center/research-sync-controls")
+def read_research_sync_controls(request: Request):
+    _require_research_sync_group(request, "operations")
+    return _market_automation_call(market_automation_store.research_sync_controls)
+
+
+@app.put("/v1/data-center/research-sync-controls/{capability}")
+def write_research_sync_controls(capability: str, payload: dict[str, Any], request: Request):
+    context = _require_research_sync_group(request, "operations")
+    return _market_automation_call(lambda: {"control": market_automation_store.set_research_sync_control(
+        capability, payload, actor=context["owner_principal"],
+    )})
+
+
+@app.post("/v1/data-center/research-sync-requests/{sync_id}/stop")
+def stop_research_sync(sync_id: str, payload: dict[str, Any], request: Request):
+    context = _require_research_sync_group(request, "operations")
+    return _market_automation_call(lambda: market_automation_store.stop_research_sync(
+        sync_id, payload, actor=context["owner_principal"],
+    ))
+
+
+@app.get("/v1/data-center/research-sync-requests")
+def list_research_sync_requests(request: Request, view: Literal["personal", "operations"] = "personal"):
+    context = _require_research_sync_group(request, "operations" if view == "operations" else "research")
+    return _data_demand_call(lambda: {"requests": data_demand_store.list_research_sync_requests(
+        personal_context=context if view == "personal" else None,
+        continuation_status=research_data_continuation_store.status_for_demand,
+    )})
 
 
 @app.get("/v1/data-sync/automation")
@@ -2213,12 +2340,22 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                              if generic_capability else scope_kind)
         if preparation_scope is None:
             raise HTTPException(status_code=422, detail="data capability is not registered for conversation preparation")
-        index_scope = preparation_scope != "conversation_research"
+        macro = preparation_scope == MACRO_KIND
+        fund_event_scope = preparation_scope in FUND_EVENT_KINDS
+        fund_scope = fund_event_scope or preparation_scope in FUND_RESEARCH_KINDS
+        industry_scope = preparation_scope in INDUSTRY_REPAIR_KINDS
+        index_scope = preparation_scope in {"conversation_index_history", "conversation_index_valuation"}
         index_valuation = preparation_scope == "conversation_index_valuation"
         scope_fields = {"symbols", "start_date", "end_date"}
-        if index_valuation:
+        if macro:
+            scope_fields = {"symbols", "as_of_date"}
+        elif index_valuation or preparation_scope == INDUSTRY_REPAIR_KIND:
             scope_fields.add("fields")
-        elif not index_scope:
+        elif preparation_scope == BREADTH_REPAIR_KIND:
+            scope_fields.add("industry_code")
+        elif preparation_scope in FUND_EVENT_DISCLOSURES:
+            scope_fields.add("as_of_date")
+        elif not index_scope and not fund_scope:
             scope_fields.add("data_requirements")
         allowed_fields = {"scope_kind", "purpose", "idempotency_key", *scope_fields}
         if generic_capability:
@@ -2232,7 +2369,7 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
             scoped = data_demand_store.conversation_context(context)
             continuation = None
             on_submit = None
-            if index_scope or request.headers.get("x-byq-root-run-id"):
+            if macro or index_scope or fund_scope or industry_scope or request.headers.get("x-byq-root-run-id"):
                 source = _acp_private_scope(request)
                 observation_id = request.headers.get("x-byq-acp-observation-id")
                 if (request.headers.get("x-byq-acp-origin") != "root"
@@ -2247,7 +2384,33 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                         connection, demand_id, source, observation_id, arguments_sha256,
                     )
 
-            if index_scope:
+            if macro:
+                macro_projection, requirement = macro_scope(scope_payload)
+                state = market_readiness_store.assess(requirement, projection_scope=macro_projection)["state"]
+                if state in {"ready", "not_published"}:
+                    result, created = {"request_id": None, "status": state, "scope": macro_projection}, False
+                else:
+                    result, created = data_demand_store.submit_conversation_preparation(
+                        context=scoped, scope=macro_projection, requirement=requirement,
+                        automation_store=market_automation_store, idempotency_key=payload["idempotency_key"],
+                        on_submit=on_submit,
+                    )
+            elif fund_event_scope:
+                result, created = _submit_conversation_fund_event_preparation(
+                    scope_payload, scoped, kind=preparation_scope,
+                    idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                )
+            elif fund_scope:
+                result, created = _submit_conversation_fund_preparation(
+                    scope_payload, scoped, kind=preparation_scope,
+                    idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                )
+            elif industry_scope:
+                result, created = _submit_conversation_industry_preparation(
+                    scope_payload, scoped, kind=preparation_scope,
+                    idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                )
+            elif index_scope:
                 result, created = _submit_conversation_index_preparation(
                     scope_payload, scoped, idempotency_key=payload["idempotency_key"], on_submit=on_submit,
                     valuation=index_valuation,
@@ -2557,6 +2720,9 @@ def _conversation_research_preparation_receipt(
     continuation = research_data_continuation_store.status_for_demand(demand_id, context)
     if continuation is not None:
         receipt["auto_continuation"] = {"status": continuation["status"]}
+    if demand["status"] == "cancelled":
+        receipt["error"] = demand["notification"]
+        return receipt
     if status == "failed":
         failure = str(record.get("error_message") or "")
         messages = {
@@ -2575,9 +2741,16 @@ def _conversation_research_preparation_receipt(
             "index_valuation_not_published": "所选范围仍有指数估值尚未发布。",
             "index_valuation_not_ready": "所选日期的估值记录仍有缺口。",
             "index_valuation_missing_fields": "估值记录已返回，所需字段仍有空值。",
+            "sw2021_not_published": "所选范围仍有行业行情尚未发布。",
+            "sw2021_calendar_incomplete": "交易日历覆盖不足，无法验证行业数据。",
+            "sw2021_coverage_incomplete": "行业数据仍有缺行、缺字段或分类不一致。",
+            "sw2021_benchmark_incomplete": "宽基指数数据仍有缺行。",
+            "fund_nav_not_published": "指定截止日仍有单位净值尚未公告。",
+            "fund_coverage_incomplete": "基金数据仍有缺项，未启动续研。",
+            "fund_event_coverage_incomplete": "基金事件缺少来源证据或与已核验公告不一致，未启动续研。",
         }
         receipt["error"] = messages.get(failure, "这次准备后仍有缺项，请复查原范围。")
-        revision = None if scope.get("asset_type") == "index" else conversation_repair_retry_revision(record)
+        revision = None if scope.get("asset_type") in {"index", "fund", "industry", "macro"} else conversation_repair_retry_revision(record)
         if revision is not None:
             receipt["retry_token"] = revision
     return receipt
@@ -2644,6 +2817,66 @@ def _submit_conversation_index_preparation(
         "request_id": None, "status": "not_published", "scope": scope,
         "error": "指定范围仍含未到发布窗口的日期。可先研究已发布的指数数据。",
     }, False
+
+
+def _submit_conversation_industry_preparation(
+    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit,
+) -> tuple[dict[str, object], bool]:
+    if kind == BREADTH_REPAIR_KIND and "industry_code" not in payload:
+        raise ValueError("SW2021 breadth requires an explicit industry_code or null for aggregate")
+    scope, requirement = industry_conversation_scope(kind, payload)
+    local = datetime.now(ZoneInfo("Asia/Shanghai"))
+    if _index_publication_pending(requirement["end_date"], local):
+        return {"request_id": None, "status": "not_published", "scope": scope}, False
+    assessment = _market_research_read(lambda: market_readiness_store.assess(requirement, projection_scope=scope))
+    state = assessment["state"]
+    if state in {"ready", "no_sessions", "insufficient_sessions", "unsupported_scope"}:
+        return {"request_id": None, "status": state, "scope": scope}, False
+    return data_demand_store.submit_conversation_preparation(
+        context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,
+        idempotency_key=idempotency_key, on_submit=on_submit,
+    )
+
+
+def _submit_conversation_fund_event_preparation(
+    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit,
+) -> tuple[dict[str, object], bool]:
+    scope, requirement = fund_event_conversation_scope(kind, payload)
+    assessment = _market_research_read(lambda: market_readiness_store.assess(requirement, projection_scope=scope))
+    state = assessment["state"]
+    if state in {"ready", "not_disclosed"}:
+        return {"request_id": None, "status": state, "scope": scope}, False
+    return data_demand_store.submit_conversation_preparation(
+        context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,
+        idempotency_key=idempotency_key, on_submit=on_submit,
+    )
+
+
+def _submit_conversation_fund_preparation(
+    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit,
+) -> tuple[dict[str, object], bool]:
+    requirement = fund_preparation_requirement({
+        "scope_kind": kind, "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
+    })
+    symbol = FUND_RESEARCH_SYMBOLS[kind]
+    if payload.get("symbols") != [symbol]:
+        raise ValueError(f"fund preparation requires only {symbol}")
+    scope = {
+        "asset_type": "fund", "symbols": [symbol], "use_case": "research",
+        "start_date": requirement["start_date"], "end_date": requirement["end_date"],
+    }
+    if kind == FUND_NAV_KIND:
+        scope.update(as_of_date=requirement["end_date"], nav_basis="unit_nav")
+    if requirement["end_date"] >= datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"):
+        return {"request_id": None, "status": "not_published", "scope": scope}, False
+    assessment = market_readiness_store.assess(requirement)
+    if assessment.get("state") in {"ready", "no_sessions", "insufficient_sessions", "not_published"}:
+        status = assessment["state"]
+        return {"request_id": None, "status": status, "scope": scope}, False
+    return data_demand_store.submit_conversation_preparation(
+        context=context, scope=scope, requirement=requirement, automation_store=market_automation_store,
+        idempotency_key=idempotency_key, on_submit=on_submit,
+    )
 
 
 def _submit_conversation_research_preparation(
@@ -2786,8 +3019,8 @@ def retry_conversation_research_preparation(
         receipt = _conversation_research_preparation_receipt(request_id, scoped)
         if receipt["status"] == "completed":
             return receipt
-        if receipt["scope"].get("asset_type") == "index":
-            raise DataDemandConflict("该指数范围的补数由后台任务管理。")
+        if receipt["scope"].get("asset_type") in {"index", "fund", "industry", "macro"}:
+            raise DataDemandConflict("该研究范围的补数由后台任务管理。")
         _market_automation_call(lambda: data_demand_store.retry_conversation_preparation(
             request_id, context=scoped, terminal_revision=token, automation_store=market_automation_store,
         ))
@@ -2801,8 +3034,15 @@ def create_research_preparation(payload: dict[str, Any], request: Request) -> di
     """Queue one admin-confirmed, bounded research data requirement idempotently."""
 
     actor, _role = _require_data_admin(request)
-    if payload.get("scope_kind") in INDUSTRY_REPAIR_KINDS:
-        requirement = _market_research_read(lambda: industry_preparation_requirement(payload))
+    scope_kind = payload.get("scope_kind")
+    if scope_kind in (*INDUSTRY_REPAIR_KINDS, *FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
+        if scope_kind in FUND_EVENT_KINDS:
+            builder = fund_event_preparation_requirement
+        elif scope_kind in FUND_RESEARCH_KINDS:
+            builder = fund_preparation_requirement
+        else:
+            builder = industry_preparation_requirement
+        requirement = _market_research_read(lambda: builder(payload))
         record = _market_automation_call(lambda: market_automation_store.request_data_repair(
             requirement=requirement, requested_by=f"research-preparation:{actor}", retry_terminal=False,
         ))
@@ -2872,6 +3112,16 @@ def _research_preparation_receipt(record: dict[str, object]) -> dict[str, object
             "sw2021_too_many_sessions": "行业对照窗口最多包含 20 个交易日。",
             "sw2021_coverage_incomplete": "行业数据仍有缺行、缺字段或分类不一致。",
             "sw2021_benchmark_incomplete": "宽基指数数据仍有缺行。",
+            "fund_not_historical": "基金研究仅准备已完成的历史日期。",
+            "fund_calendar_incomplete": "交易日历覆盖不足，无法验证基金行情。",
+            "fund_no_sessions": "指定区间没有经核验的开市日。",
+            "fund_requires_two_sessions": "基金比较至少需要两个已核验的开市日。",
+            "fund_too_many_sessions": "基金研究窗口最多包含 40 个交易日。",
+            "fund_coverage_incomplete": "基金观测仍有缺行或日期无法核验。",
+            "fund_event_not_historical": "基金事件准备仅接受已完成的历史日期。",
+            "fund_event_calendar_incomplete": "基金事件交易日历覆盖不足。",
+            "fund_event_no_sessions": "基金事件窗口没有已核验交易日。",
+            "fund_event_coverage_incomplete": "基金事件缺少来源证据或与已核验公告不一致。",
             "session_repair_failed": "目标交易日数据同步失败；检查数据中心同步任务后，可确认范围并重试。",
             "readiness_not_satisfied": "任务结束后该范围仍有缺项；请复查缺项，再确认是否重新准备。",
             "readiness_assessment_failed": "数据就绪检查暂时失败；请检查数据服务状态后再重试。",
@@ -2913,7 +3163,7 @@ def retry_research_preparation(
     requirement = record.get("requirement_json")
     if not isinstance(requirement, dict):
         raise HTTPException(status_code=503, detail="market data requirement is unavailable")
-    if requirement.get("kind") not in INDUSTRY_REPAIR_KINDS:
+    if requirement.get("kind") not in (*INDUSTRY_REPAIR_KINDS, *FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
         try:
             assessment = market_readiness_store.assess(requirement)
         except ValueError as error:
@@ -7580,6 +7830,15 @@ def create_user(payload: dict[str, Any], request: Request) -> dict[str, object]:
 def list_users(request: Request) -> dict[str, object]:
     actor_role = request.headers.get("x-byq-actor-role")
     return _user_call(lambda: user_store.list_users(actor_role=actor_role))
+
+
+@app.put("/v1/users/{user_id}/research-sync-groups")
+def set_research_sync_user_groups(user_id: str, payload: dict[str, Any], request: Request):
+    _require_gateway_service_bearer(request)
+    actor_id = request.headers.get("x-byq-owner-user-id")
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="authenticated administrator required")
+    return _user_call(lambda: {"user": user_store.set_research_sync_groups(user_id, payload, actor_user_id=actor_id)})
 
 
 @app.post("/v1/users/{user_id}/disable")

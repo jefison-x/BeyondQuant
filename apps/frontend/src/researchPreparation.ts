@@ -34,8 +34,28 @@ export const INDEX_VALUATION_FIELD_LABELS: Record<typeof INDEX_VALUATION_FIELDS[
   pb: "市净率",
 };
 
+const SW2021_FIELDS = ["close", "amount_ten_thousand_cny", "pe", "pb"] as const;
+
+const FUND_EVENT_SCOPES = {
+  fund_holdings_research: { symbol: "512480.SH", start: "20241231", end: "20241231", label: "基金持仓披露" },
+  fund_dividend_research: { symbol: "510880.SH", start: "20260116", end: "20260116", label: "基金现金分红" },
+  etf_split_research: { symbol: "512480.SH", start: "20260629", end: "20260708", label: "ETF 份额拆分" },
+} as const;
+
+export type FundEventCapability = keyof typeof FUND_EVENT_SCOPES;
+
+export function fundEventLabel(capability: string | undefined) {
+  return capability && Object.hasOwn(FUND_EVENT_SCOPES, capability)
+    ? FUND_EVENT_SCOPES[capability as FundEventCapability].label : undefined;
+}
+
 export interface ResearchPreparationScope {
-  asset_type?: "index";
+  asset_type?: "index" | "fund" | "industry" | "macro";
+  capability_id?: "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | FundEventCapability;
+  fields?: string[];
+  industry_code?: string;
+  as_of_date?: string;
+  nav_basis?: "unit_nav";
   symbols: string[];
   start_date: string;
   end_date: string;
@@ -43,17 +63,31 @@ export interface ResearchPreparationScope {
   data_requirements: ResearchDataRequirements;
 }
 
-export function normalizeResearchPreparationScope(value: unknown, { allowIndexHistory = false } = {}): ResearchPreparationScope | null {
+export function normalizeResearchPreparationScope(
+  value: unknown, { allowIndexHistory = false, allowFundResearch = false, allowIndustryResearch = false, allowMacroResearch = false } = {},
+): ResearchPreparationScope | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
+  if (allowMacroResearch && item.asset_type === "macro") {
+    const as_of_date = normalizeDate(item.as_of_date);
+    return as_of_date && item.capability_id === "cn_macro_release_research"
+      && Array.isArray(item.symbols) && item.symbols.length === 1 && item.symbols[0] === "CN_MACRO"
+      && normalizeDate(item.start_date) === "20241231" && normalizeDate(item.end_date) === "20260331"
+      && item.use_case === "research"
+      ? { asset_type: "macro", capability_id: item.capability_id, symbols: ["CN_MACRO"], as_of_date,
+        start_date: "20241231", end_date: "20260331", use_case: "research", data_requirements: {} }
+      : null;
+  }
   const indexHistory = allowIndexHistory && item.asset_type === "index";
-  if (item.asset_type !== undefined && !indexHistory) return null;
+  const fundResearch = allowFundResearch && item.asset_type === "fund";
+  const industryResearch = allowIndustryResearch && item.asset_type === "industry";
+  if (item.asset_type !== undefined && !indexHistory && !fundResearch && !industryResearch) return null;
   if (!Array.isArray(item.symbols) || item.symbols.length < 1
       || item.symbols.length > MAX_RESEARCH_PREPARATION_SYMBOLS
       || item.use_case !== "research") return null;
   const symbols = [...new Set(item.symbols.map((symbol) =>
     typeof symbol === "string" ? symbol.trim().toUpperCase() : ""))];
-  const symbolPattern = indexHistory ? /^(000300|000905)\.SH$/ : /^\d{6}\.(SH|SZ|BJ)$/;
+  const symbolPattern = industryResearch ? /^SW2021$/ : fundResearch ? /^(015915\.OF|512480\.SH|510880\.SH)$/ : indexHistory ? /^(000300|000905)\.SH$/ : /^\d{6}\.(SH|SZ|BJ)$/;
   if (symbols.length !== item.symbols.length || symbols.some((symbol) => !symbolPattern.test(symbol))) return null;
   const startDate = normalizeDate(item.start_date);
   const endDate = normalizeDate(item.end_date);
@@ -63,6 +97,48 @@ export function normalizeResearchPreparationScope(value: unknown, { allowIndexHi
   const rawRequirements = item.data_requirements ?? {};
   if (typeof rawRequirements !== "object" || rawRequirements === null || Array.isArray(rawRequirements)) return null;
   const requirements = rawRequirements as Record<string, unknown>;
+  if (industryResearch) {
+    if (symbols.length !== 1 || Object.keys(requirements).length || dayDifference(startDate, endDate) >= 60) return null;
+    const scope = {
+      asset_type: "industry", symbols, start_date: startDate, end_date: endDate,
+      use_case: "research", data_requirements: {},
+    } as const;
+    if (item.capability_id === "sw2021_comparison") {
+      const fields = normalizeFieldList(item.fields, SW2021_FIELDS);
+      return item.industry_code === undefined && Array.isArray(item.fields) && fields?.length
+        && fields.length === item.fields.length ? { ...scope, capability_id: item.capability_id, fields } : null;
+    }
+    if (item.capability_id !== "sw2021_breadth" || item.fields !== undefined) return null;
+    if (item.industry_code === undefined) return { ...scope, capability_id: item.capability_id };
+    return typeof item.industry_code === "string" && /^\d{6}\.SI$/.test(item.industry_code)
+      ? { ...scope, capability_id: item.capability_id, industry_code: item.industry_code } : null;
+  }
+  if (fundResearch) {
+    if (symbols.length !== 1 || Object.keys(requirements).length || dayDifference(startDate, endDate) >= 60) return null;
+    const scope = {
+      asset_type: "fund", symbols, start_date: startDate, end_date: endDate,
+      use_case: "research", data_requirements: {},
+    } as const;
+    if (item.capability_id !== undefined) {
+      if (typeof item.capability_id !== "string" || !Object.hasOwn(FUND_EVENT_SCOPES, item.capability_id)) return null;
+      const capability_id = item.capability_id as FundEventCapability;
+      const event = FUND_EVENT_SCOPES[capability_id];
+      if (symbols[0] !== event.symbol || startDate !== event.start || endDate !== event.end
+          || item.nav_basis !== undefined) return null;
+      if (capability_id === "etf_split_research") {
+        return item.as_of_date === undefined ? { ...scope, capability_id } : null;
+      }
+      const cutoff = normalizeDate(item.as_of_date);
+      return cutoff ? { ...scope, capability_id, as_of_date: cutoff } : null;
+    }
+    if (symbols[0] === "510880.SH") return null;
+    if (symbols[0] === "512480.SH") {
+      return item.as_of_date === undefined && item.nav_basis === undefined ? scope : null;
+    }
+    return normalizeDate(item.as_of_date) === endDate && item.nav_basis === "unit_nav"
+      ? { ...scope, as_of_date: endDate, nav_basis: "unit_nav" }
+      : null;
+  }
   const indexValuation = indexHistory && Object.hasOwn(requirements, "index_valuation");
   if (indexValuation && (symbols.length !== 1 || symbols[0] !== "000905.SH")) return null;
   if (indexHistory && (indexValuation

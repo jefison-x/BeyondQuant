@@ -30,6 +30,20 @@ export type MarketIndustryComparisonRequest = {
   data_version?: string;
 };
 
+export const MARKET_FUND_RESEARCH_KINDS = [
+  "fund_nav_research", "etf_price_share_research", "fund_holdings_research",
+  "fund_dividend_research", "etf_split_research",
+] as const;
+
+export type MarketFundResearchRequest = {
+  scope_kind: typeof MARKET_FUND_RESEARCH_KINDS[number];
+  start_date: string;
+  end_date: string;
+  as_of_date?: string;
+  nav_basis?: "unit_nav" | "adj_nav";
+  data_version?: string;
+};
+
 export type MarketValuationRequest = {
   symbols: string[];
   trade_date: string;
@@ -181,10 +195,12 @@ export async function fetchByqMarketDataCapabilities(
   }
 }
 
+export type MarketMacroRequest = { as_of_date: string; data_version?: string };
+
 async function fetchPersistedResearch(
   backendUrl: string,
   path: string,
-  request: MarketValuationRequest | MarketFundamentalsRequest | MarketIndexDailyRequest | MarketIndustryComparisonRequest,
+  request: MarketValuationRequest | MarketFundamentalsRequest | MarketIndexDailyRequest | MarketIndustryComparisonRequest | MarketMacroRequest,
   fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   try {
@@ -229,10 +245,20 @@ export function fetchByqMarketIndexDaily(
   return fetchPersistedResearch(backendUrl, "/v1/data/research/index-daily", request, fetcher);
 }
 
+export function fetchByqMarketMacroReleases(backendUrl: string, request: MarketMacroRequest, fetcher: Fetcher) {
+  return fetchPersistedResearch(backendUrl, "/v1/data/research/macro-releases", request, fetcher);
+}
+
 export function fetchByqMarketIndustryComparison(
   backendUrl: string, request: MarketIndustryComparisonRequest, fetcher: Fetcher = fetch,
 ): Promise<ByqMarketDailyResult> {
   return fetchPersistedResearch(backendUrl, "/v1/data/research/industry-comparison", request, fetcher);
+}
+
+export function fetchByqMarketFundResearch(
+  backendUrl: string, request: MarketFundResearchRequest, fetcher: Fetcher = fetch,
+): Promise<ByqMarketDailyResult> {
+  return fetchPersistedResearch(backendUrl, "/v1/data/research/fund", request, fetcher);
 }
 
 export async function fetchByqMarketFundamentals(

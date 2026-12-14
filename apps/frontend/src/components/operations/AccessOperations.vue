@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import type { OperationsStatus } from "@/api/types";
 import ListFilterPagination from "@/components/ui/ListFilterPagination.vue";
+import AdminView from "@/views/AdminView.vue";
 import { useFilteredPagination } from "@/composables/useFilteredPagination";
 
 const props = withDefaults(defineProps<{ data: OperationsStatus; mode?: "all" | "access" | "audit" }>(), {
@@ -20,6 +21,7 @@ const agentPages = useFilteredPagination(agentAudit, (entry) => `${entry.actor_p
         <span>{{ group.role }} · {{ group.status }}</span><strong>{{ group.count }}</strong><small>durable BYQ identity</small>
       </el-card>
     </div>
+    <AdminView v-if="mode !== 'audit'" />
     <template v-if="mode !== 'access'">
       <el-card shadow="never">
         <template #header><strong>运维写操作审计</strong></template>

@@ -69,6 +69,41 @@ paths:
     get: {summary: 返回 Tushare source metadata, sync history, and observed PostgreSQL coverage without secrets., responses: *okResponses}
   /api/product/data-center/capabilities:
     get: {summary: 返回已接入的数据类型、查询模式和已存日期范围。, responses: *okResponses}
+  /api/product/data-center/research-sync-controls:
+    get: {summary: 查看运维组负责的各项研究补数接单状态与容量。, responses: *okResponses}
+  /api/product/data-center/research-sync-controls/{capability}:
+    parameters: [{name: capability, in: path, required: true, schema: {type: string}}]
+    put: {summary: 按已读取的修订号与原因更新运维控制。, responses: *okResponses}
+  /api/product/data-center/research-sync-requests/{sync_id}/stop:
+    parameters: [{name: sync_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: 运维组按执行批次停止共享研究同步，取消受影响请求的待执行续研。
+      security: [{sessionCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt, reason]
+              properties:
+                attempt: {type: integer, minimum: 1}
+                reason: {type: string, minLength: 1, maxLength: 240}
+      responses: *okResponses
+  /api/product/data-center/research-sync-requests:
+    get:
+      summary: 查询研究补数请求与进度。
+      description: 个人视图返回当前工作区的请求、续研状态和可打开的会话。运维视图返回发起人及共享同步状态。
+      security: [{sessionCookie: []}]
+      parameters:
+        - name: view
+          in: query
+          schema: {type: string, enum: [personal, operations], default: personal}
+      responses:
+        "200": {description: 返回最近的研究补数请求。}
+        "403": {description: 当前账号缺少所选视图所需的业务组或运维组。}
+        "422": {description: 视图参数无效。}
   /api/product/data-center/automation:
     get: {summary: 返回 administrator-visible daily market synchronization configuration, worker health, completeness, and job state., responses: *okResponses}
   /api/product/data-center/automation/config:
@@ -601,6 +636,12 @@ paths:
 
   /api/product/admin/users:
     get: {summary: 列出 users as an authenticated administrator., responses: *okResponses}
+  /api/product/admin/users/{user_id}/research-sync-groups:
+    parameters: [{$ref: "#/components/parameters/UserId"}]
+    put:
+      summary: 管理员按原权限组版本及原因更新用户的研究补数和同步运维组。
+      security: [{sessionCookie: []}]
+      responses: *okResponses
   /api/product/admin/users/{user_id}/disable:
     parameters: [{$ref: "#/components/parameters/UserId"}]
     post: {summary: 禁用 one user as an authenticated administrator., responses: *okResponses}

@@ -12,6 +12,9 @@ from app.credentials import CredentialStore
 from app.data_demand import DataDemandStore
 from app.data_sync import DataSyncLeaseLost, DataSyncStore
 from app.industry_market_data import IndustryMarketDataStore
+from app.macro_releases import MACRO_KIND, MacroReleaseStore
+from app.fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore
+from app.fund_research import FUND_NAV_KIND, FUND_RESEARCH_KINDS, FundResearchStore
 from app.industry_preparation import INDUSTRY_REPAIR_KINDS, prepare_industry_comparison
 from app.market_automation import (
     CONVERSATION_REPAIR_ACTOR,
@@ -50,8 +53,16 @@ def main() -> int:
     research = ResearchStore.from_env()
     automation = MarketAutomationStore.from_env()
     market = MarketDataStore.from_env()
-    readiness = MarketReadinessStore.from_env()
     industry = IndustryMarketDataStore.from_env()
+    funds = FundResearchStore.from_env()
+    fund_events = FundEventResearchStore.from_env()
+    macro = MacroReleaseStore.from_env()
+    readiness = MarketReadinessStore(
+        macro_release_assessor=macro.assess,
+        fund_research_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
+        industry_research_assessor=industry.assess_conversation,
+        fund_event_assessor=lambda requirement, scope: fund_events.assess_conversation(requirement, scope, calendar=industry),
+    )
     securities = SecurityMasterStore.from_env()
     pool_producers = StockPoolProducerStore.from_env()
     running = True
@@ -114,10 +125,45 @@ def main() -> int:
             repair = automation.claim_data_repair()
             if repair is not None:
                 try:
+                    def stop_requested():
+                        return (repair["requested_by"] == CONVERSATION_REPAIR_ACTOR
+                                and automation.stop_at_checkpoint(repair["request_id"], repair["attempt"]))
+
+                    if stop_requested():
+                        continue
                     requirement = dict(repair["requirement_json"])
-                    if requirement.get("kind") in INDUSTRY_REPAIR_KINDS:
-                        if not str(repair["requested_by"]).startswith("research-preparation:"):
-                            raise ValueError("SW2021 preparation requires a Data Center administrator")
+                    kind = requirement.get("kind")
+                    if kind == MACRO_KIND:
+                        if repair["requested_by"] != CONVERSATION_REPAIR_ACTOR:
+                            raise ValueError("macro preparation requires a verified research request")
+                        macro.prepare(requirement)
+                        automation.complete_data_repair(str(repair["request_id"]), error=None)
+                        continue
+                    if kind in (*FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
+                        requested_by = str(repair["requested_by"])
+                        conversation_fund = requested_by == CONVERSATION_REPAIR_ACTOR
+                        if not conversation_fund and not requested_by.startswith("research-preparation:"):
+                            raise ValueError("fund research preparation requires a verified research request")
+                        if conversation_fund and kind in FUND_RESEARCH_KINDS:
+                            state = readiness.assess(requirement)["state"]
+                            if state in {"ready", "not_published"}:
+                                error = None
+                                if state == "not_published":
+                                    error = "fund_nav_not_published" if kind == FUND_NAV_KIND else "fund_not_historical"
+                                automation.complete_data_repair(str(repair["request_id"]), error=error)
+                                continue
+                        store = fund_events if kind in FUND_EVENT_KINDS else funds
+                        error = store.prepare(requirement, automation=automation, calendar=industry,
+                                              provider_factory=provider_factory)
+                        if (conversation_fund and kind == FUND_NAV_KIND and error in {None, "fund_coverage_incomplete"}
+                                and readiness.assess(requirement)["state"] == "not_published"):
+                            error = "fund_nav_not_published"
+                        automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        continue
+                    if kind in INDUSTRY_REPAIR_KINDS:
+                        requested_by = str(repair["requested_by"])
+                        if requested_by != CONVERSATION_REPAIR_ACTOR and not requested_by.startswith("research-preparation:"):
+                            raise ValueError("SW2021 preparation requires a verified research request")
                         error = prepare_industry_comparison(
                             requirement, automation=automation, readiness=readiness,
                             industry=industry, provider_factory=provider_factory,
@@ -188,6 +234,8 @@ def main() -> int:
                                 str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
                             )
                             continue
+                    if stop_requested():
+                        continue
                     sync_declared_inputs(requirement, provider=provider, readiness_store=readiness)
                     assessment = readiness.assess(requirement)
                     if is_index_history:
@@ -236,6 +284,8 @@ def main() -> int:
                                 str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
                             )
                             continue
+                    if stop_requested():
+                        continue
                     if supplement_dates:
                         sync_session_supplements(
                             supplement_dates, provider=provider, readiness_store=readiness,
@@ -247,6 +297,8 @@ def main() -> int:
                         automation.complete_data_repair(
                             str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
                         )
+                        continue
+                    if stop_requested():
                         continue
                     if full_session_dates:
                         automation.enqueue_dates(
@@ -346,6 +398,9 @@ def main() -> int:
         data_demands.close()
         research.close()
         readiness.close()
+        funds.close()
+        fund_events.close()
+        macro.close()
         securities.close()
         market.close()
         automation.close()
