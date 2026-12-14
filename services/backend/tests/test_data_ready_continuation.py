@@ -28,7 +28,7 @@ from packages.contracts.continuation_request import (
     unknown_actual_usage_v2,
     unknown_admission_usage_v2,
 )
-from tests.test_backtest_api import _strategy
+from tests.strategy_fixtures import momentum_strategy as _strategy
 from tests.workspace_helpers import trusted_agent_context
 from tests.test_backtest_task_reconciliation import setup_creation
 from tests.continuation_request_fixtures import confirmed_request_usage
