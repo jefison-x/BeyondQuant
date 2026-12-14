@@ -134,7 +134,7 @@ _CONVERSATION_REPAIR_RETRY_COOLDOWN = timedelta(minutes=5)
 
 def conversation_repair_retry_revision(record: dict[str, object]) -> str | None:
     if (record.get("status") not in {"completed", "failed"} or record.get("self_service_retry_evidence")
-            or record.get("error_message") == "self_service_scope_exceeds_bulk_dates"):
+            or record.get("error_message") in {"self_service_scope_exceeds_bulk_dates", "research_sync_stopped"}):
         return None
     completed_at = record.get("completed_at")
     if not completed_at:
@@ -305,6 +305,13 @@ class MarketAutomationStore(PgStoreMixin):
         """
         ALTER TABLE market_data_repair_requests ADD COLUMN IF NOT EXISTS self_service_retry_evidence JSONB
         """,
+        """ALTER TABLE market_data_repair_requests ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS stop_requested BOOLEAN NOT NULL DEFAULT FALSE""",
+        """CREATE TABLE IF NOT EXISTS market_research_sync_stops (
+            request_id TEXT NOT NULL, attempt INTEGER NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL,
+            previous_status TEXT NOT NULL, requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            stopped_at TIMESTAMPTZ, affected INTEGER NOT NULL, PRIMARY KEY(request_id,attempt)
+        )""",
         """CREATE TABLE IF NOT EXISTS market_research_sync_controls (
             capability_id TEXT PRIMARY KEY, paused BOOLEAN NOT NULL, max_active INTEGER,
             revision INTEGER NOT NULL CHECK (revision > 0),
@@ -1059,9 +1066,13 @@ class MarketAutomationStore(PgStoreMixin):
             start_date, end_date = str(requirement["start_date"]), str(requirement["end_date"])
             capability = _research_repair_capability(requirement) if requested_by == CONVERSATION_REPAIR_ACTOR else None
             policy = self._research_sync_policy(connection, capability, lock=True) if capability else None
-            existing = fetch_one(connection, "SELECT * FROM market_data_repair_requests WHERE requirement_sha256=:sha",
+            existing = fetch_one(connection, "SELECT * FROM market_data_repair_requests WHERE requirement_sha256=:sha FOR UPDATE",
                                        {"sha": requirement_sha256})
-            requeue = existing is not None and retry_terminal and existing["status"] in {"completed", "failed"}
+            if existing and existing["stop_requested"] and existing["status"] == "running":
+                raise ResearchSyncAdmissionBlocked("research_sync_stopping", "共享同步正在停止，请稍后再申请。")
+            requeue = existing is not None and existing["status"] in {"completed", "failed"} and (
+                retry_terminal or (capability is not None and existing["stop_requested"])
+            )
             if policy is not None:
                 self._require_research_sync_admission(connection, capability, policy, new_repair=existing is None or requeue)
             if existing is not None:
@@ -1071,7 +1082,7 @@ class MarketAutomationStore(PgStoreMixin):
                         {"id": existing["request_id"], "capability": capability})
                 if requeue:
                     execute(connection, """UPDATE market_data_repair_requests
-                        SET status='queued',claimed_at=NULL,completed_at=NULL,error_message=NULL,
+                        SET status='queued',attempt=attempt+1,stop_requested=FALSE,claimed_at=NULL,completed_at=NULL,error_message=NULL,
                             requested_by=:by WHERE request_id=:id""",
                         {"id": existing["request_id"], "by": requested_by})
                     existing = fetch_one(connection,
@@ -1115,22 +1126,98 @@ class MarketAutomationStore(PgStoreMixin):
                 WHERE request_id=:id""", {"id": row["request_id"], "now": _now()})
         return dict(row)
 
-    def complete_data_repair(self, request_id: str, *, error: str | None = None) -> None:
-        self._execute("""UPDATE market_data_repair_requests SET status=:status,completed_at=:now,error_message=:error
-            WHERE request_id=:id""", {"id": request_id, "status": "failed" if error else "completed",
-                                      "now": _now(), "error": error})
+    def stop_research_sync(self, request_id: str, payload: dict, *, actor: str) -> dict:
+        reason = payload.get("reason")
+        attempt = payload.get("attempt")
+        if (set(payload) != {"attempt", "reason"} or type(attempt) is not int or not 1 <= attempt <= 2147483647
+                or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 240
+                or any(ord(char) < 32 for char in reason)):
+            raise ValueError("需要任务批次和有效的停止原因。")
+        params = {"id": request_id, "attempt": attempt, "actor": actor, "reason": reason.strip()}
+        with self._transaction() as connection:
+            execute(connection, "SET LOCAL lock_timeout = '2s'")
+            row = fetch_one(connection, """SELECT * FROM market_data_repair_requests
+                WHERE request_id=:id AND requested_by=:source AND research_capability IS NOT NULL FOR UPDATE""",
+                {**params, "source": CONVERSATION_REPAIR_ACTOR})
+            if not row:
+                raise MarketAutomationNotFound("未找到研究同步任务。")
+            if row["attempt"] != attempt:
+                raise MarketAutomationConflict("任务批次已变化，请刷新。")
+            if row["stop_requested"]:
+                return {"status": "stopping" if row["status"] == "running" else "stopped"}
+            if row["status"] not in {"queued", "running", "waiting_for_sessions"}:
+                raise MarketAutomationConflict("任务已结束。")
+            affected = execute(connection, """UPDATE data_demands SET status='cancelled',
+                error_code='research_sync_stopped',stopped_attempt=:attempt,updated_at=now(),completed_at=now(),
+                progress_json=progress_json || '{"stage":"cancelled"}'::jsonb
+                WHERE scope_json->>'kind'='conversation_research' AND repair_request_ids_json->>0=:id
+                AND status IN ('queued','syncing') RETURNING demand_id""", params)
+            if not affected:
+                raise MarketAutomationConflict("没有可停止的研究请求。")
+            execute(connection, """UPDATE research_data_continuations c SET status='cancelled',
+                reason='research_sync_stopped',updated_at=now() FROM data_demands d
+                WHERE c.demand_id=d.demand_id AND d.repair_request_ids_json->>0=:id
+                  AND d.error_code='research_sync_stopped' AND c.status IN ('waiting','dispatching')
+                  AND c.dispatch_root_id IS NULL""", params)
+            execute(connection, """INSERT INTO market_research_sync_stops
+                (request_id,attempt,actor,reason,previous_status,affected)
+                VALUES (:id,:attempt,:actor,:reason,:previous,:affected)""",
+                {**params, "previous": row["status"], "affected": len(affected)})
+            execute(connection, "UPDATE market_data_repair_requests SET stop_requested=TRUE WHERE request_id=:id", params)
+            if row["status"] == "running":
+                return {"status": "stopping"}
+            self._finish_stop(connection, params)
+            return {"status": "stopped"}
+
+    @staticmethod
+    def _finish_stop(connection, params):
+        execute(connection, """UPDATE market_data_repair_requests SET status='failed',
+            completed_at=now(),error_message='research_sync_stopped' WHERE request_id=:id AND attempt=:attempt""", params)
+        execute(connection, """UPDATE market_research_sync_stops SET stopped_at=now()
+            WHERE request_id=:id AND attempt=:attempt AND stopped_at IS NULL""", params)
+
+    def stop_at_checkpoint(self, request_id: str, attempt: int) -> bool:
+        with self._transaction() as connection:
+            params = {"id": request_id, "attempt": attempt}
+            row = fetch_one(connection, """SELECT stop_requested FROM market_data_repair_requests
+                WHERE request_id=:id AND attempt=:attempt AND status='running' FOR UPDATE""", params)
+            if row is None:
+                return True
+            if row["stop_requested"]:
+                self._finish_stop(connection, params)
+                return True
+            return False
+
+    def _advance_repair(self, request_id: str, status: str, error: str | None, *, expected_attempt=None):
+        with self._transaction() as connection:
+            row = fetch_one(connection, """SELECT * FROM market_data_repair_requests
+                WHERE request_id=:id FOR UPDATE""", {"id": request_id})
+            if not row or (expected_attempt is not None and row["attempt"] != expected_attempt):
+                return None
+            params = {"id": request_id, "attempt": row["attempt"]}
+            if row["stop_requested"]:
+                if row["status"] == "running":
+                    self._finish_stop(connection, params)
+                return fetch_one(connection, "SELECT * FROM market_data_repair_requests WHERE request_id=:id", params)
+            if status == "waiting_for_sessions" and row["status"] != "running":
+                raise MarketAutomationConflict("data repair is not running")
+            return fetch_one(connection, """UPDATE market_data_repair_requests
+                SET status=:status,completed_at=:completed,error_message=:error WHERE request_id=:id RETURNING *""",
+                {**params, "status": status, "completed": None if status == "waiting_for_sessions" else _now(),
+                 "error": error})
+
+    def complete_data_repair(self, request_id: str, *, error: str | None = None, expected_attempt=None) -> None:
+        self._advance_repair(request_id, "failed" if error else "completed", error, expected_attempt=expected_attempt)
 
     def defer_data_repair(self, request_id: object) -> dict[str, object]:
-        rows = self._execute("""UPDATE market_data_repair_requests
-            SET status='waiting_for_sessions',completed_at=NULL,error_message=NULL
-            WHERE request_id=:id AND status='running' RETURNING *""", {"id": str(request_id)})
-        if not rows:
+        row = self._advance_repair(str(request_id), "waiting_for_sessions", None)
+        if not row:
             raise MarketAutomationConflict("data repair is not running")
-        return dict(rows[0])
+        return dict(row)
 
     def retry_data_repair(self, request_id: object) -> dict[str, object]:
         rows = self._execute("""UPDATE market_data_repair_requests
-            SET status='queued',claimed_at=NULL,completed_at=NULL,error_message=NULL
+            SET status='queued',attempt=attempt+1,stop_requested=FALSE,claimed_at=NULL,completed_at=NULL,error_message=NULL
             WHERE request_id=:id AND status IN ('completed','failed') RETURNING *""",
             {"id": str(request_id)})
         if not rows:
@@ -1167,7 +1254,7 @@ class MarketAutomationStore(PgStoreMixin):
                     "error": record.get("error_message"), "retried_at": _now(),
                 }
             updated = fetch_one(connection, """UPDATE market_data_repair_requests
-                SET status='queued',claimed_at=NULL,completed_at=NULL,error_message=NULL,
+                SET status='queued',attempt=attempt+1,stop_requested=FALSE,claimed_at=NULL,completed_at=NULL,error_message=NULL,
                     requested_by=:actor,self_service_retry_evidence=:retry_evidence
                 WHERE request_id=:id AND requirement_sha256=:sha AND status=:status
                   AND completed_at=:completed_at AND error_message IS NOT DISTINCT FROM :error
@@ -1189,18 +1276,18 @@ class MarketAutomationStore(PgStoreMixin):
             try:
                 assessment = readiness_store.assess(dict(row["requirement_json"]))
                 if assessment.get("state") == "ready":
-                    self.complete_data_repair(str(row["request_id"]))
+                    self.complete_data_repair(str(row["request_id"]), expected_attempt=row["attempt"])
                     outcomes["completed"] += 1
                     continue
                 counts = self.session_job_counts(list(assessment.get("missing_trade_dates", [])))
                 if counts["queued"] + counts["running"]:
                     continue
                 error = "session_repair_failed" if counts["failed"] else "readiness_not_satisfied"
-                self.complete_data_repair(str(row["request_id"]), error=error)
+                self.complete_data_repair(str(row["request_id"]), expected_attempt=row["attempt"], error=error)
                 outcomes["failed"] += 1
             except Exception:
                 self.complete_data_repair(
-                    str(row["request_id"]), error="readiness_assessment_failed",
+                    str(row["request_id"]), expected_attempt=row["attempt"], error="readiness_assessment_failed",
                 )
                 outcomes["failed"] += 1
         return outcomes

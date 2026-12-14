@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { listResearchSyncRequests, listResearchSyncControls, updateResearchSyncControl,
+import { stopResearchSync, listResearchSyncRequests, listResearchSyncControls, updateResearchSyncControl,
   type ResearchSyncControl, type ResearchSyncRequest } from "@/api/dataCenter";
 import { fundEventLabel } from "@/researchPreparation";
 
@@ -12,15 +12,19 @@ const reason = ref("");
 const paused = ref(false);
 const maximum = ref<number | undefined>();
 const editing = ref(false);
+const stopTarget = ref<ResearchSyncRequest | null>(null);
+const stopReason = ref("");
+const stopError = ref("");
+const confirmingStop = ref(false);
 const saving = ref(false);
 const busy = ref(false);
 const error = ref("");
 const states: Record<string, string> = {
-  queued: "已排队", running: "同步中", syncing: "准备中", waiting_for_sessions: "等待交易日数据",
+  stopping: "正在停止", stopped: "已停止", queued: "已排队", running: "同步中", syncing: "准备中", waiting_for_sessions: "等待交易日数据",
   ready: "数据已就绪", completed: "同步已完成", partial: "部分就绪", failed: "失败", cancelled: "已停止",
   waiting: "等待数据", dispatching: "正在启动续研", bound: "正在续研", succeeded: "续研已完成",
 };
-const activeStates = new Set(["queued", "running", "syncing", "waiting_for_sessions", "waiting", "dispatching", "bound"]);
+const activeStates = new Set(["stopping", "queued", "running", "syncing", "waiting_for_sessions", "waiting", "dispatching", "bound"]);
 let timer: number | undefined;
 
 function label(status?: string | null) {
@@ -57,6 +61,28 @@ async function saveControl() {
     await refresh();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : "接单设置更新失败";
+  } finally {
+    saving.value = false;
+  }
+}
+
+function confirmStop(row: ResearchSyncRequest) {
+  stopTarget.value = row;
+  stopReason.value = "";
+  stopError.value = "";
+  confirmingStop.value = true;
+}
+
+async function submitStop() {
+  const target = stopTarget.value;
+  if (!target?.sync_id || !target.stop_attempt || !stopReason.value.trim() || saving.value) return;
+  saving.value = true;
+  try {
+    await stopResearchSync(target.sync_id, target.stop_attempt, stopReason.value.trim());
+    confirmingStop.value = false;
+    await refresh();
+  } catch (cause) {
+    stopError.value = cause instanceof Error ? cause.message : "停止请求提交失败";
   } finally {
     saving.value = false;
   }
@@ -142,6 +168,16 @@ onBeforeUnmount(() => window.clearInterval(timer));
         <el-button type="primary" :loading="saving" :disabled="!reason.trim()" @click="saveControl">保存</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="confirmingStop" title="停止共享同步" width="min(460px, 94vw)" :close-on-click-modal="false">
+      <p v-if="stopTarget">{{ scopeLabel(stopTarget) }} · {{ stopTarget.start_date }} 至 {{ stopTarget.end_date }}</p>
+      <p>所有等待此任务的用户都将停止自动续研。正在执行的读写步骤会先完成。</p>
+      <el-input v-model="stopReason" type="textarea" maxlength="240" aria-label="停止原因" placeholder="填写停止原因" />
+      <el-alert v-if="stopError" type="error" :title="stopError" />
+      <template #footer>
+        <el-button :disabled="saving" @click="confirmingStop = false">取消</el-button>
+        <el-button type="danger" :loading="saving" :disabled="!stopReason.trim()" @click="submitStop">确认停止</el-button>
+      </template>
+    </el-dialog>
     <el-table v-loading="busy && !requests.length" :data="requests" row-key="request_id" empty-text="暂无会话补数请求">
       <el-table-column label="范围" min-width="220">
         <template #default="{ row }">
@@ -151,7 +187,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
         </template>
       </el-table-column>
       <el-table-column label="数据准备" min-width="110">
-        <template #default="{ row }">{{ label(row.status) }}</template>
+        <template #default="{ row }">{{ row.status === "cancelled" ? "运维已停止" : label(row.status) }}</template>
       </el-table-column>
       <template v-if="view === 'personal'">
         <el-table-column label="自动续研" min-width="110">
@@ -168,7 +204,13 @@ onBeforeUnmount(() => window.clearInterval(timer));
         <el-table-column prop="requested_by" label="发起用户" min-width="110" />
         <el-table-column prop="sync_id" label="共享同步任务" min-width="170" show-overflow-tooltip />
         <el-table-column label="同步状态" min-width="110">
-          <template #default="{ row }">{{ label(row.sync_status) }}</template>
+          <template #default="{ row }">
+            {{ label(row.sync_status) }}
+            <el-button v-if="row.stop_attempt" link type="danger" @click="confirmStop(row)">停止共享同步</el-button>
+            <div v-if="row.stop_audit">
+              <small>{{ row.stop_audit.actor }} · {{ row.stop_audit.reason }} · {{ new Date(row.stop_audit.requested_at).toLocaleString() }}</small>
+            </div>
+          </template>
         </el-table-column>
       </template>
     </el-table>

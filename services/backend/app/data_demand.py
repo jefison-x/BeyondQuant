@@ -114,6 +114,7 @@ class DataDemandStore(PgStoreMixin):
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS task_id TEXT",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS result_artifact_id TEXT",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS error_code TEXT",
+        "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS stopped_attempt INTEGER",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS error_message TEXT",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS conversation_submission_keys JSONB NOT NULL DEFAULT '[]'::jsonb",
@@ -270,7 +271,7 @@ class DataDemandStore(PgStoreMixin):
             JOIN market_data_repair_requests r ON r.request_id=d.repair_request_ids_json->>0
             WHERE d.workspace_id=:workspace AND d.owner_principal=:owner
               AND d.scope_json->>'kind'='conversation_research'
-              AND r.status IN ('queued','running','waiting_for_sessions') LIMIT 1""", {
+              AND d.status<>'cancelled' AND r.status IN ('queued','running','waiting_for_sessions') LIMIT 1""", {
                 "workspace": context["workspace_id"], "owner": context["owner_principal"],
             })
         if found is not None:
@@ -308,7 +309,7 @@ class DataDemandStore(PgStoreMixin):
             repeat = fetch_one(connection, """SELECT * FROM data_demands
                 WHERE workspace_id=:workspace AND owner_principal=:owner AND session_id=:session
                   AND scope_json=:scope ORDER BY created_at DESC LIMIT 1""", rows)
-            if repeat is not None:
+            if repeat is not None and repeat.get("error_code") != "research_sync_stopped":
                 keys = list(repeat["conversation_submission_keys"])
                 if idempotency_key is not None:
                     if len(keys) >= 8:
@@ -464,14 +465,14 @@ class DataDemandStore(PgStoreMixin):
             raise DataDemandNotFound("data demand not found")
         # Task-bound DataImportJobs are advanced by the trusted Data Worker.
         # Agent reads only observe this persisted projection.
-        if row.get("task_id") is not None:
+        if row.get("task_id") is not None or row["status"] == "cancelled":
             return self._public(row)
         status, progress, _ = self._evaluate(row, readiness_store=readiness_store,
             automation_store=automation_store)
         terminal = status in {"ready", "partial", "failed"}
         self._execute("""UPDATE data_demands SET status=:status,progress_json=:progress,
             completed_at=CASE WHEN :terminal THEN COALESCE(completed_at,now()) ELSE NULL END,
-            updated_at=now() WHERE demand_id=:id""",
+            updated_at=now() WHERE demand_id=:id AND status<>'cancelled'""",
             {"status": status, "progress": progress, "terminal": terminal, "id": str(demand_id)})
         updated = self._fetch_one("SELECT * FROM data_demands WHERE demand_id=:id", {"id": str(demand_id)})
         assert updated is not None
@@ -684,11 +685,14 @@ class DataDemandStore(PgStoreMixin):
             owner_filter = "AND d.owner_principal=:owner AND d.workspace_id=:workspace"
         rows = self._execute(f"""SELECT d.demand_id, d.scope_json, d.status, d.owner_principal,
                 d.updated_at, c.conversation_id, c.runtime_session_id, c.trace_id, r.request_id, r.status AS sync_status,
+                d.error_code, r.attempt, audit.stopped_at, r.requested_by AS repair_source,
+                audit.actor AS stop_actor, audit.reason AS stop_reason, audit.requested_at AS stop_time,
                 continuation.status AS continuation_status
             FROM data_demands d
             LEFT JOIN product_conversations c ON c.runtime_session_id=d.session_id
                 AND c.owner_principal=d.owner_principal AND c.workspace_id=d.workspace_id AND c.status='active'
             LEFT JOIN market_data_repair_requests r ON r.request_id=d.repair_request_ids_json->>0
+            LEFT JOIN market_research_sync_stops audit ON audit.request_id=r.request_id AND audit.attempt=d.stopped_attempt
             LEFT JOIN LATERAL (
                 SELECT status FROM research_data_continuations
                 WHERE demand_id=d.demand_id AND conversation_id=c.conversation_id
@@ -710,7 +714,15 @@ class DataDemandStore(PgStoreMixin):
                 item.update({key: scope[key] for key in ("capability_id", "fields", "industry_code", "as_of_date")
                              if key in scope})
             if personal_context is None:
-                item.update(requested_by=row["owner_principal"], sync_id=row["request_id"], sync_status=row["sync_status"])
+                status = row["sync_status"]
+                if row["error_code"] == "research_sync_stopped":
+                    status = "stopping" if row["stopped_at"] is None else "stopped"
+                    item["stop_audit"] = {"actor": row["stop_actor"], "reason": row["stop_reason"],
+                                          "requested_at": row["stop_time"]}
+                item.update(requested_by=row["owner_principal"], sync_id=row["request_id"], sync_status=status)
+                if (row["repair_source"] == CONVERSATION_REPAIR_ACTOR and row["status"] in {"queued", "syncing"}
+                        and status in {"queued", "running", "waiting_for_sessions"}):
+                    item["stop_attempt"] = row["attempt"]
             else:
                 state = row["continuation_status"]
                 if continuation_status is not None and state in {"waiting", "dispatching", "bound"}:
@@ -771,6 +783,7 @@ class DataDemandStore(PgStoreMixin):
                 else "数据已准备妥当，可以继续研究" if row["status"] == "ready"
                 else "数据仅部分准备完成，请检查缺失项" if row["status"] == "partial"
                 else "数据准备失败，请检查数据中心" if row["status"] == "failed"
+                else "运维已停止共享同步，本次自动续研已取消。" if row.get("error_code") == "research_sync_stopped"
                 else "数据准备请求已取消" if row["status"] == "cancelled"
                 else "数据中心正在按需准备数据"
             ),

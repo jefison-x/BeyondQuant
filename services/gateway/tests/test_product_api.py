@@ -2513,9 +2513,15 @@ def test_research_sync_group_and_policy_routes_project_exact_browser_request(mon
     assert calls[-1][1:3] == ("/v1/data-center/research-sync-controls/index_daily", change)
     assert calls[-1][3]["x-byq-owner-user-id"] == "user_operator"
 
+    stop = "/api/product/data-center/research-sync-requests/datarepair_1/stop"
+    payload = {"attempt": 1, "reason": "capacity"}
+    assert client.post(stop, json=payload).status_code == 200
+    assert calls[-1][:3] == ("POST", "/v1/data-center/research-sync-requests/datarepair_1/stop", payload)
+
     # The membership mutation reaches a distinct Backend admin gate with the human identity.
     assignment = {"groups": ["research"], "expected_groups": ["operations"], "reason": "isolated fixture"}
     assert client.put("/api/product/admin/users/user_target/research-sync-groups", json=assignment).status_code == 200
     assert calls[-1][1:3] == ("/v1/users/user_target/research-sync-groups", assignment)
     identity["research_sync_groups"] = ["research"]
     assert client.put(route, json=change).status_code == 403
+    assert client.post(stop, json=payload).status_code == 403

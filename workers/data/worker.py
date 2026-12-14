@@ -125,6 +125,12 @@ def main() -> int:
             repair = automation.claim_data_repair()
             if repair is not None:
                 try:
+                    def stop_requested():
+                        return (repair["requested_by"] == CONVERSATION_REPAIR_ACTOR
+                                and automation.stop_at_checkpoint(repair["request_id"], repair["attempt"]))
+
+                    if stop_requested():
+                        continue
                     requirement = dict(repair["requirement_json"])
                     kind = requirement.get("kind")
                     if kind == MACRO_KIND:
@@ -228,6 +234,8 @@ def main() -> int:
                                 str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
                             )
                             continue
+                    if stop_requested():
+                        continue
                     sync_declared_inputs(requirement, provider=provider, readiness_store=readiness)
                     assessment = readiness.assess(requirement)
                     if is_index_history:
@@ -276,6 +284,8 @@ def main() -> int:
                                 str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
                             )
                             continue
+                    if stop_requested():
+                        continue
                     if supplement_dates:
                         sync_session_supplements(
                             supplement_dates, provider=provider, readiness_store=readiness,
@@ -287,6 +297,8 @@ def main() -> int:
                         automation.complete_data_repair(
                             str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
                         )
+                        continue
+                    if stop_requested():
                         continue
                     if full_session_dates:
                         automation.enqueue_dates(

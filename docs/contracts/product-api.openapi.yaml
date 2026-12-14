@@ -74,6 +74,23 @@ paths:
   /api/product/data-center/research-sync-controls/{capability}:
     parameters: [{name: capability, in: path, required: true, schema: {type: string}}]
     put: {summary: 按已读取的修订号与原因更新运维控制。, responses: *okResponses}
+  /api/product/data-center/research-sync-requests/{sync_id}/stop:
+    parameters: [{name: sync_id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: 运维组按执行批次停止共享研究同步，取消受影响请求的待执行续研。
+      security: [{sessionCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attempt, reason]
+              properties:
+                attempt: {type: integer, minimum: 1}
+                reason: {type: string, minLength: 1, maxLength: 240}
+      responses: *okResponses
   /api/product/data-center/research-sync-requests:
     get:
       summary: 查询研究补数请求与进度。

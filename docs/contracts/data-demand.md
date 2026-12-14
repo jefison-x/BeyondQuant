@@ -178,3 +178,24 @@ its existing slot. Capacity counts queued, running and waiting shared repairs,
 and the default continues to use the existing service-level limits. Already
 accepted work can finish while new admissions are paused. Writes use the exact
 policy revision and leave an audit record.
+
+### Stopping a shared research synchronization
+
+An operations user can submit `POST /api/product/data-center/research-sync-requests/{sync_id}/stop`
+with the displayed `stop_attempt` as `attempt` and a nonblank `reason` of up to 240
+characters. The same attempt is idempotent. A stale attempt or a finished
+job returns 409. The stop transaction records the actor, reason, prior state,
+time and affected count. It cancels queued or syncing private research receipts
+and their pending, unbound continuations. The personal view shows cancellation
+and retains the link to the conversation. The operations view also shows
+`stop_audit` for the affected attempt.
+
+Queued and waiting repairs return `stopped`. Running repairs return `stopping`
+and keep their capacity slot until the Worker checks the stop at a batch
+boundary or settles the current step. An in-flight provider call may finish
+and persist verified data. Already scheduled shared trading-day jobs can
+continue. A new submission during shutdown returns `research_sync_stopping`.
+After the stop, a new submission key can request the same scope subject to
+admission controls. Replaying the original key returns its cancelled receipt.
+Stopping one user's automatic continuation leaves the shared repair and
+other users' continuations active.

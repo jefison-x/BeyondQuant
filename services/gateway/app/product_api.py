@@ -1677,6 +1677,13 @@ def product_set_research_sync_controls(capability: str, payload: dict[str, objec
                             payload=payload, headers={**_trusted_agent_headers(request), **headers})
 
 
+@router.post("/data-center/research-sync-requests/{sync_id}/stop")
+def product_stop_research_sync(sync_id: str, payload: dict[str, object], request: Request):
+    headers, _ = _agent_execution_options_user_headers(request, write=True, required_sync_group="operations")
+    return _backend_request("POST", f"/v1/data-center/research-sync-requests/{quote(sync_id, safe='')}/stop",
+                            payload=payload, headers={**_trusted_agent_headers(request), **headers})
+
+
 @router.get("/data-center/research-sync-requests")
 def product_research_sync_requests(request: Request, view: str = "personal") -> dict[str, object]:
     if view not in {"personal", "operations"}:

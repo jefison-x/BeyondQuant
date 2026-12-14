@@ -98,7 +98,8 @@ def _context(role="admin", username="alice") -> dict[str, str]:
     return context
 
 
-def test_research_sync_views_keep_personal_requests_separate_from_shared_operations(monkeypatch):
+@pytest.mark.parametrize("phase", ["queued", "running", "waiting_for_sessions"])
+def test_research_sync_views_keep_personal_requests_separate_from_shared_operations(monkeypatch, phase):
     alice = _context("user")
     bob = {**_context("user", "bob"), "session_id": "session-demand-bob"}
     operator = _context("admin", "operator")
@@ -145,6 +146,49 @@ def test_research_sync_views_keep_personal_requests_separate_from_shared_operati
         assert len({row["sync_id"] for row in rows}) == 1
         assert all(row["sync_id"] and row["sync_status"] == "queued" for row in rows)
         assert all("conversation_id" not in row for row in rows)
+        sync_id = rows[0]["sync_id"]
+        stop = f"{path}/{sync_id}/stop"
+        payload = {"attempt": rows[0]["stop_attempt"], "reason": "容量不足"}
+        assert client.post(stop, headers=headers(alice), json=payload).status_code == 403
+        assert client.post(stop, headers=headers(operator), json={**payload, "attempt": 2}).status_code == 409
+        if phase != "queued":
+            assert automation.claim_data_repair()["request_id"] == sync_id
+        if phase == "waiting_for_sessions":
+            automation.defer_data_repair(sync_id)
+        for _ in range(2):
+            result = client.post(stop, headers=headers(operator), json=payload)
+            assert result.status_code == 200, result.json()
+            assert result.json()["status"] == ("stopping" if phase == "running" else "stopped")
+        if phase == "running":
+            assert automation.stop_at_checkpoint(sync_id, payload["attempt"])
+        automation.complete_data_repair(sync_id)
+        assert automation.get_data_repair(sync_id)["error_message"] == "research_sync_stopped"
+        assert automation.claim_data_repair() is None
+        audit, = automation._execute("SELECT * FROM market_research_sync_stops")
+        assert audit["affected"] == 2 and audit["actor"] == "operator" and audit["stopped_at"]
+        assert audit["previous_status"] == phase
+        for context in (alice, bob):
+            item, = client.get(path, headers=headers(context)).json()["requests"]
+            assert item["status"] == "cancelled" and "stop_audit" not in item
+            receipt = store.refresh(item["request_id"], trusted_owner=context["owner_principal"],
+                trusted_workspace=context["workspace_id"], trusted_session=context["session_id"],
+                readiness_store=None, automation_store=automation)
+            assert receipt["status"] == "cancelled"
+        original, created = store.submit_conversation_preparation(
+            context=alice, scope=scope, requirement=requirement, automation_store=automation,
+        )
+        assert not created and original["status"] == "cancelled"
+        new, created = store.submit_conversation_preparation(
+            context=alice, scope=scope, requirement=requirement, automation_store=automation,
+            idempotency_key="fresh-after-operator-stop",
+        )
+        assert created and new["demand_id"] != original["demand_id"]
+        restarted = automation.get_data_repair(sync_id)
+        assert restarted["attempt"] == 2 and restarted["status"] == "queued"
+        rows = client.get(path, params={"view": "operations"}, headers=headers(operator)).json()["requests"]
+        prior, = [item for item in rows if item["request_id"] == original["demand_id"]]
+        assert prior["sync_status"] == "stopped" and prior["stop_audit"]["reason"] == "容量不足"
+        assert client.post(stop, headers=headers(operator), json=payload).status_code == 409
     finally:
         conversations.close()
         store.close()
@@ -885,7 +929,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
 
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
-    "resume_index_valuation", "resume_index_after_pause",
+    "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
     import json
@@ -1014,6 +1058,17 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         cancelled = client.post(f"{peer_path}/stop-continuation", headers=peer)
         assert cancelled.json()["auto_continuation"]["status"] == "cancelled"
         assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
+    if action == "resume_index_operator_stop":
+        auto = main.market_automation_store
+        repair = auto.claim_data_repair()
+        assert auto.stop_research_sync(repair["request_id"], {"attempt": repair["attempt"], "reason": "容量限制"},
+                                       actor="operator") == {"status": "stopping"}
+        auto.complete_data_repair(repair["request_id"])
+        readiness.state = "ready"
+        stopped = client.get(path, headers=context).json()
+        assert stopped["auto_continuation"]["status"] == "cancelled"
+        assert "运维已停止" in stopped["error"] and "retry_token" not in stopped
+        return
     if action == "stop":
         stopped = client.post(f"{path}/stop-continuation", headers=context)
         assert stopped.status_code == 200

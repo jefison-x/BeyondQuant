@@ -492,7 +492,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     "byq_data_demand_create", arguments_sha256)
                 or ingress["status"] not in {"pending", "settled"}):
             raise DataDemandConflict("data preparation does not match its exact root ingress")
-        if not self._auto_continue_enabled(connection, owner):
+        if demand["status"] == "cancelled" or not self._auto_continue_enabled(connection, owner):
             return None
         message = fetch_one(connection, """SELECT m.message_id,m.sequence,m.content FROM product_conversation_messages m
             JOIN product_conversations c ON c.conversation_id=m.conversation_id

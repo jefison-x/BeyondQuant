@@ -237,7 +237,8 @@ async function requestDataDemand(
       const detail = (payload as { detail?: { code?: unknown } }).detail;
       const admission = detail?.code;
       if (response.status === 409 && path === "/v1/agent/data-demands" && conversationResearchRequest(init)
-          && (admission === "research_sync_paused" || admission === "research_sync_capacity_reached")) {
+          && (admission === "research_sync_paused" || admission === "research_sync_capacity_reached"
+              || admission === "research_sync_stopping")) {
         // The Backend fenced admission before persisting any demand or repair.
         return result({ service: "beyondquant-mcp", status: "ok",
           preparation: { request_id: null, status: admission } }, false);

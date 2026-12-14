@@ -2078,6 +2078,14 @@ def write_research_sync_controls(capability: str, payload: dict[str, Any], reque
     )})
 
 
+@app.post("/v1/data-center/research-sync-requests/{sync_id}/stop")
+def stop_research_sync(sync_id: str, payload: dict[str, Any], request: Request):
+    context = _require_research_sync_group(request, "operations")
+    return _market_automation_call(lambda: market_automation_store.stop_research_sync(
+        sync_id, payload, actor=context["owner_principal"],
+    ))
+
+
 @app.get("/v1/data-center/research-sync-requests")
 def list_research_sync_requests(request: Request, view: Literal["personal", "operations"] = "personal"):
     context = _require_research_sync_group(request, "operations" if view == "operations" else "research")
@@ -2712,6 +2720,9 @@ def _conversation_research_preparation_receipt(
     continuation = research_data_continuation_store.status_for_demand(demand_id, context)
     if continuation is not None:
         receipt["auto_continuation"] = {"status": continuation["status"]}
+    if demand["status"] == "cancelled":
+        receipt["error"] = demand["notification"]
+        return receipt
     if status == "failed":
         failure = str(record.get("error_message") or "")
         messages = {

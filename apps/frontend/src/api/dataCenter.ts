@@ -51,6 +51,14 @@ export interface ResearchSyncRequest {
   requested_by?: string;
   sync_id?: string | null;
   sync_status?: string | null;
+  stop_attempt?: number;
+  stop_audit?: { actor: string; reason: string; requested_at: string };
+}
+
+export function stopResearchSync(syncId: string, attempt: number, reason: string) {
+  return request<{ status: "stopping" | "stopped" }>(`/research-sync-requests/${encodeURIComponent(syncId)}/stop`, {
+    method: "POST", body: JSON.stringify({ attempt, reason }),
+  });
 }
 
 export function listResearchSyncRequests(view: "personal" | "operations") {
