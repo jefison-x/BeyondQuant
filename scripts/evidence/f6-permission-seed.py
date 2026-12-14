@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 from app.conversation_catalog import ConversationCatalogStore
 from app.research import ResearchStore
 from tests.workspace_helpers import trusted_agent_context
-from tests.test_backtest_api import _strategy
+from tests.strategy_fixtures import momentum_strategy
 
 if os.environ.get('BYQ_F6_FIXTURE') != '1':
     raise SystemExit('explicit isolated F6 fixture invocation required')
@@ -30,7 +30,7 @@ for viewport in ('desktop', 'mobile'):
             headers={**headers, 'content-type': 'application/json'}, method='POST')
         with urlopen(request, timeout=15) as response:
             return json.load(response)
-    draft = command('/v1/research/strategies/validate', {'task_id': task['task_id'], 'strategy': _strategy(),
+    draft = command('/v1/research/strategies/validate', {'task_id': task['task_id'], 'strategy': momentum_strategy(),
         'trace_id': trace, 'idempotency_key': 'f6-browser-draft'})
     version = command('/v1/research/strategies/versions', {'task_id': task['task_id'],
         'draft_artifact_id': draft['artifact']['artifact_id'], 'trace_id': trace, 'idempotency_key': 'f6-browser-version'})

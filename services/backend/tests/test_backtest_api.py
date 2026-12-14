@@ -24,6 +24,7 @@ from app.backtest import (
     membership_fingerprint,
 )
 from app.research import ResearchStore
+from tests.strategy_fixtures import momentum_strategy as _strategy
 from tests.workspace_helpers import trusted_agent_context
 
 
@@ -34,19 +35,6 @@ pytestmark = pytest.mark.skipif(
 
 
 SYMBOL = "000001.SZ"
-
-
-def _strategy() -> dict[str, object]:
-    return {
-        "strategy_id": "MomentumStrategy",
-        "name": "Momentum",
-        "category": "momentum",
-        "description": "A bounded strategy fixture.",
-        "parameters": {"lookback": 20},
-        "parameter_schema": {"lookback": {"type": "integer", "minimum": 1}},
-        "source_type": "python_script",
-        "script": "class CustomStrategy:\n    def generate_signals(self, data, parameters=None):\n        return {}",
-    }
 
 
 def test_backtest_submit_worker_and_get_flow(monkeypatch, tmp_path) -> None:
