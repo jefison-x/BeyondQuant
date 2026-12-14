@@ -159,7 +159,22 @@ Workspace's recent conversation requests. Each item has a data preparation
 status, an independently reconciled continuation status, and the active
 conversation identifier when the user can open it.
 
-`view=operations` requires the existing administrator role. It projects
+`view=operations` requires the durable research-sync operations group. It projects
 the requester, scope and shared synchronization ID and state. It does not
 include conversation links or content. Both views are bounded to 50 recent
 requests and use the existing durable demand and repair records.
+
+The research group can submit scoped preparation and read personal receipts.
+Existing user accounts default to research, and existing administrator accounts
+default to both groups. An administrator can replace membership using the
+original group set and a reason. The Backend persists the actor, prior and new
+groups, timestamp and reason together with the change.
+
+The operations group can view and update per-capability admission controls.
+Paused capabilities reject new research preparations with
+`research_sync_paused`. At the configured limit, a new physical repair returns
+`research_sync_capacity_reached`. Reusing an existing active repair consumes
+its existing slot. Capacity counts queued, running and waiting shared repairs,
+and the default continues to use the existing service-level limits. Already
+accepted work can finish while new admissions are paused. Writes use the exact
+policy revision and leave an audit record.

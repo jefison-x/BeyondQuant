@@ -209,3 +209,25 @@ export function listSecurities(params: {
   query.set("offset", String(params.offset ?? 0));
   return request(`/securities?${query.toString()}`);
 }
+
+export interface ResearchSyncControl {
+  capability_id: string;
+  label: string;
+  paused: boolean;
+  max_active: number | null;
+  active: number;
+  revision: number;
+  last_change?: { actor: string; reason: string; changed_at: string } | null;
+}
+
+export function listResearchSyncControls() {
+  return request<{ controls: ResearchSyncControl[] }>("/research-sync-controls");
+}
+
+export function updateResearchSyncControl(capabilityId: string, payload: {
+  paused: boolean; max_active: number | null; revision: number; reason: string;
+}) {
+  return request(`/research-sync-controls/${encodeURIComponent(capabilityId)}`, {
+    method: "PUT", body: JSON.stringify(payload),
+  });
+}

@@ -17,9 +17,14 @@ from .db import PgStoreMixin, execute, fetch_one
 from .market_automation import CONVERSATION_REPAIR_ACTOR
 from .research import InvalidTransition, ResearchNotFound
 from .task_progress import progress_percent
+from .user_auth import research_sync_groups
 
 
 class DataDemandError(RuntimeError):
+    pass
+
+
+class DataDemandForbidden(DataDemandError):
     pass
 
 
@@ -234,16 +239,19 @@ class DataDemandStore(PgStoreMixin):
 
     @staticmethod
     def _require_conversation(connection, context, conversation_id=None):
-        statement = """SELECT conversation_id,runtime_session_id,trace_id
-            FROM product_conversations WHERE owner_principal=:owner AND workspace_id=:workspace
-              AND status='active' AND """
-        selector = "runtime_session_id=:session" if conversation_id is None else "conversation_id=:conversation"
-        row = fetch_one(connection, statement + selector + " FOR SHARE", {
+        statement = """SELECT c.conversation_id,c.runtime_session_id,c.trace_id,u.role,u.research_sync_groups
+            FROM product_conversations c JOIN users u ON u.username=c.owner_principal
+            WHERE c.owner_principal=:owner AND c.workspace_id=:workspace
+              AND c.status='active' AND u.status='active' AND """
+        selector = "c.runtime_session_id=:session" if conversation_id is None else "c.conversation_id=:conversation"
+        row = fetch_one(connection, statement + selector + " FOR SHARE OF c,u", {
             "owner": context["owner_principal"], "workspace": context["workspace_id"],
             "session": context["session_id"], "conversation": conversation_id,
         })
         if row is None:
             raise DataDemandNotFound("研究会话不存在或已归档。")
+        if "research" not in research_sync_groups(row):
+            raise DataDemandForbidden("当前账号没有研究补数权限。")
         return {**context, "session_id": row["runtime_session_id"], "trace_id": row["trace_id"]}
 
     def conversation_context(self, context, conversation_id=None):

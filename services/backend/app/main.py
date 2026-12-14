@@ -55,6 +55,7 @@ from .data_sync import (
 from .data_capabilities import capability_preparation_scope, market_data_capabilities
 from .data_demand import (
     DataDemandConflict,
+    DataDemandForbidden,
     DataDemandNotFound,
     DataDemandPersistenceError,
     DataDemandStore,
@@ -64,6 +65,7 @@ from .market_automation import (
     conversation_repair_bulk_dates,
     conversation_repair_retry_revision,
     MarketAutomationConflict,
+    ResearchSyncAdmissionBlocked,
     MarketAutomationNotFound,
     MarketAutomationPersistenceError,
     MarketAutomationStore,
@@ -205,6 +207,7 @@ from .user_auth import (
     UserAuthStore,
     UserConflict,
     UserForbidden,
+    research_sync_groups,
     UserNotFound,
     UserRateLimited,
 )
@@ -1825,9 +1828,13 @@ def _data_demand_call(operation: Callable[[], dict[str, object]]) -> dict[str, o
         return operation()
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except DataDemandForbidden as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except DataDemandNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    except DataDemandConflict as error:
+    except ResearchSyncAdmissionBlocked as error:
+        raise HTTPException(status_code=409, detail={"code": error.code, "message": str(error)}) from error
+    except (DataDemandConflict, MarketAutomationConflict) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (DataDemandPersistenceError, SQLAlchemyError) as error:
         raise HTTPException(status_code=503, detail="data demand is unavailable") from error
@@ -2047,12 +2054,33 @@ def data_center_status(request: Request, view: str = "full") -> dict[str, object
     }
 
 
-@app.get("/v1/data-center/research-sync-requests")
-def list_research_sync_requests(request: Request, view: Literal["personal", "operations"] = "personal"):
+def _require_research_sync_group(request: Request, group: str) -> dict[str, str]:
     _require_gateway_service_bearer(request)
     context = _required_agent_context(request, include_workspace=True)
-    if view == "operations":
-        _require_data_demand_admin(context)
+    tenancy = workspace_tenancy_store.resolve_context(context["owner_principal"], context["workspace_id"])
+    user = _user_call(lambda: user_store.get_user(tenancy["owner_user_id"]))
+    if user.get("status") != "active" or group not in research_sync_groups(user):
+        raise HTTPException(status_code=403, detail="research sync group is required")
+    return context
+
+
+@app.get("/v1/data-center/research-sync-controls")
+def read_research_sync_controls(request: Request):
+    _require_research_sync_group(request, "operations")
+    return _market_automation_call(market_automation_store.research_sync_controls)
+
+
+@app.put("/v1/data-center/research-sync-controls/{capability}")
+def write_research_sync_controls(capability: str, payload: dict[str, Any], request: Request):
+    context = _require_research_sync_group(request, "operations")
+    return _market_automation_call(lambda: {"control": market_automation_store.set_research_sync_control(
+        capability, payload, actor=context["owner_principal"],
+    )})
+
+
+@app.get("/v1/data-center/research-sync-requests")
+def list_research_sync_requests(request: Request, view: Literal["personal", "operations"] = "personal"):
+    context = _require_research_sync_group(request, "operations" if view == "operations" else "research")
     return _data_demand_call(lambda: {"requests": data_demand_store.list_research_sync_requests(
         personal_context=context if view == "personal" else None,
         continuation_status=research_data_continuation_store.status_for_demand,
@@ -7791,6 +7819,15 @@ def create_user(payload: dict[str, Any], request: Request) -> dict[str, object]:
 def list_users(request: Request) -> dict[str, object]:
     actor_role = request.headers.get("x-byq-actor-role")
     return _user_call(lambda: user_store.list_users(actor_role=actor_role))
+
+
+@app.put("/v1/users/{user_id}/research-sync-groups")
+def set_research_sync_user_groups(user_id: str, payload: dict[str, Any], request: Request):
+    _require_gateway_service_bearer(request)
+    actor_id = request.headers.get("x-byq-owner-user-id")
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="authenticated administrator required")
+    return _user_call(lambda: {"user": user_store.set_research_sync_groups(user_id, payload, actor_user_id=actor_id)})
 
 
 @app.post("/v1/users/{user_id}/disable")

@@ -48,12 +48,35 @@ _IDEMPOTENCY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
+RESEARCH_SYNC_CAPABILITIES = {
+    "conversation_research": "个股日线、估值与财务",
+    "index_daily": "宽基指数日线", "index_valuation": "中证 500 估值",
+    "sw2021_comparison": "申万一级与宽基对照", "sw2021_breadth": "申万历史成分与广度",
+    "fund_nav_research": "场外基金净值", "etf_price_share_research": "ETF 场内价格与份额",
+    "fund_holdings_research": "基金持仓披露", "fund_dividend_research": "基金现金分红",
+    "etf_split_research": "ETF 份额拆分", "cn_macro_release_research": "中国宏观官方发布",
+}
+
+
+def _research_repair_capability(requirement: dict) -> str:
+    kind = requirement.get("kind")
+    if kind == "index_history":
+        return "index_daily"
+    return kind if kind in RESEARCH_SYNC_CAPABILITIES else "conversation_research"
+
+
 class MarketAutomationError(RuntimeError):
     pass
 
 
 class MarketAutomationConflict(MarketAutomationError):
     pass
+
+
+class ResearchSyncAdmissionBlocked(MarketAutomationConflict):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class MarketAutomationNotFound(MarketAutomationError):
@@ -282,6 +305,33 @@ class MarketAutomationStore(PgStoreMixin):
         """
         ALTER TABLE market_data_repair_requests ADD COLUMN IF NOT EXISTS self_service_retry_evidence JSONB
         """,
+        """CREATE TABLE IF NOT EXISTS market_research_sync_controls (
+            capability_id TEXT PRIMARY KEY, paused BOOLEAN NOT NULL, max_active INTEGER,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            CHECK (max_active BETWEEN 1 AND 1000)
+        )""",
+        """CREATE TABLE IF NOT EXISTS market_research_sync_control_audit (
+            audit_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, capability_id TEXT NOT NULL,
+            actor TEXT NOT NULL, reason TEXT NOT NULL, previous_json JSONB NOT NULL, current_json JSONB NOT NULL,
+            changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )""",
+        """ALTER TABLE market_data_repair_requests ADD COLUMN IF NOT EXISTS research_capability TEXT""",
+        """UPDATE market_data_repair_requests SET research_capability=CASE requirement_json->>'kind'
+            WHEN 'index_history' THEN 'index_daily'
+            WHEN 'index_valuation' THEN 'index_valuation'
+            WHEN 'sw2021_comparison' THEN 'sw2021_comparison' WHEN 'sw2021_breadth' THEN 'sw2021_breadth'
+            WHEN 'fund_nav_research' THEN 'fund_nav_research'
+            WHEN 'etf_price_share_research' THEN 'etf_price_share_research'
+            WHEN 'fund_holdings_research' THEN 'fund_holdings_research'
+            WHEN 'fund_dividend_research' THEN 'fund_dividend_research'
+            WHEN 'etf_split_research' THEN 'etf_split_research'
+            WHEN 'cn_macro_release_research' THEN 'cn_macro_release_research'
+            ELSE 'conversation_research' END
+            WHERE research_capability IS NULL AND requested_by='conversation-research'""",
+        """CREATE INDEX IF NOT EXISTS market_data_repair_research_capacity
+            ON market_data_repair_requests(research_capability,status)
+            WHERE research_capability IS NOT NULL""",
+
         """
         CREATE TABLE IF NOT EXISTS market_index_catalog_sync_runs (
             run_id TEXT PRIMARY KEY,
@@ -935,16 +985,91 @@ class MarketAutomationStore(PgStoreMixin):
             created.append(self.get_job(job_id))
         return created
 
+    @staticmethod
+    def _research_sync_policy(connection, capability: str, *, lock: bool = False) -> dict:
+        if lock:
+            execute(connection, "SELECT pg_advisory_xact_lock(hashtext(:key))",
+                    {"key": "research-sync-policy|" + capability})
+        row = fetch_one(connection, """SELECT paused,max_active,revision FROM market_research_sync_controls
+                                      WHERE capability_id=:capability""", {"capability": capability})
+        return dict(row) if row else {"paused": False, "max_active": None, "revision": 0}
+
+    def research_sync_controls(self) -> dict:
+        with self._transaction() as connection:
+            rows = execute(connection, """SELECT capability_id,paused,max_active,revision
+                                        FROM market_research_sync_controls""")
+            stored = {row["capability_id"]: {key: row[key] for key in ("paused", "max_active", "revision")}
+                      for row in rows}
+            last = {row["capability_id"]: row for row in execute(connection, """SELECT DISTINCT ON (capability_id)
+                capability_id,actor,reason,changed_at FROM market_research_sync_control_audit
+                ORDER BY capability_id,audit_id DESC""")}
+            counts = {row["research_capability"]: row["active"] for row in execute(connection, """
+                SELECT research_capability,count(*) AS active FROM market_data_repair_requests
+                WHERE research_capability IS NOT NULL AND status IN ('queued','running','waiting_for_sessions')
+                GROUP BY research_capability""")}
+        return {"controls": [
+            {"capability_id": capability, "label": label, "active": counts.get(capability, 0),
+             "last_change": last.get(capability),
+             **stored.get(capability, {"paused": False, "max_active": None, "revision": 0})}
+            for capability, label in RESEARCH_SYNC_CAPABILITIES.items()
+        ]}
+
+    def set_research_sync_control(self, capability: str, payload: dict, *, actor: str) -> dict:
+        if capability not in RESEARCH_SYNC_CAPABILITIES or set(payload) != {"paused", "max_active", "revision", "reason"}:
+            raise ValueError("exact research sync capability control required")
+        maximum, revision, reason = (payload[key] for key in ("max_active", "revision", "reason"))
+        if (type(payload["paused"]) is not bool or type(revision) is not int or revision < 0
+                or (maximum is not None and (type(maximum) is not int or not 1 <= maximum <= 1000))
+                or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 240
+                or any(ord(character) < 32 for character in reason)):
+            raise ValueError("invalid research sync policy or audit reason")
+        with self._transaction() as connection:
+            previous = self._research_sync_policy(connection, capability, lock=True)
+            if previous["revision"] != revision:
+                raise MarketAutomationConflict("同步接单设置已变化，请刷新后再提交。")
+            if previous["paused"] == payload["paused"] and previous["max_active"] == maximum:
+                return previous
+            current = {"revision": revision + 1, "paused": payload["paused"], "max_active": maximum}
+            execute(connection, """INSERT INTO market_research_sync_controls(capability_id,paused,max_active,revision)
+                VALUES (:id,:paused,:max_active,:revision) ON CONFLICT(capability_id) DO UPDATE
+                SET paused=excluded.paused,max_active=excluded.max_active,revision=excluded.revision""",
+                {"id": capability, **current})
+            execute(connection, """INSERT INTO market_research_sync_control_audit
+                (capability_id,actor,reason,previous_json,current_json) VALUES (:id,:actor,:reason,:before,:after)""",
+                {"id": capability, "actor": actor, "reason": reason.strip(), "before": previous, "after": current})
+            return current
+
+    @staticmethod
+    def _require_research_sync_admission(connection, capability: str, policy: dict, *, new_repair: bool):
+        if policy["paused"]:
+            raise ResearchSyncAdmissionBlocked("research_sync_paused", "该数据能力暂时暂停接单。")
+        maximum = policy["max_active"]
+        if new_repair and maximum is not None:
+            active = fetch_one(connection, """SELECT count(*) AS total FROM market_data_repair_requests
+                WHERE research_capability=:id AND status IN ('queued','running','waiting_for_sessions')""",
+                {"id": capability})["total"]
+            if active >= maximum:
+                raise ResearchSyncAdmissionBlocked("research_sync_capacity_reached", "该数据能力的共享同步队列已满。")
+
     def request_data_repair(
         self, *, requirement: dict[str, object], requested_by: str, retry_terminal: bool = True, _connection=None,
     ) -> dict[str, object]:
         with (self._transaction() if _connection is None else nullcontext(_connection)) as connection:
             requirement_sha256 = str(requirement["requirement_sha256"])
             start_date, end_date = str(requirement["start_date"]), str(requirement["end_date"])
+            capability = _research_repair_capability(requirement) if requested_by == CONVERSATION_REPAIR_ACTOR else None
+            policy = self._research_sync_policy(connection, capability, lock=True) if capability else None
             existing = fetch_one(connection, "SELECT * FROM market_data_repair_requests WHERE requirement_sha256=:sha",
                                        {"sha": requirement_sha256})
+            requeue = existing is not None and retry_terminal and existing["status"] in {"completed", "failed"}
+            if policy is not None:
+                self._require_research_sync_admission(connection, capability, policy, new_repair=existing is None or requeue)
             if existing is not None:
-                if retry_terminal and existing["status"] in {"completed", "failed"}:
+                if capability and not existing.get("research_capability"):
+                    execute(connection, """UPDATE market_data_repair_requests SET research_capability=:capability
+                        WHERE request_id=:id AND research_capability IS NULL""",
+                        {"id": existing["request_id"], "capability": capability})
+                if requeue:
                     execute(connection, """UPDATE market_data_repair_requests
                         SET status='queued',claimed_at=NULL,completed_at=NULL,error_message=NULL,
                             requested_by=:by WHERE request_id=:id""",
@@ -956,11 +1081,11 @@ class MarketAutomationStore(PgStoreMixin):
                 return dict(existing)
             request_id, now = f"datarepair_{uuid.uuid4().hex}", _now()
             execute(connection, """INSERT INTO market_data_repair_requests
-                (request_id,requirement_sha256,start_date,end_date,requirement_json,status,requested_by,created_at)
-                VALUES (:id,:sha,:start,:end,:requirement,'queued',:by,:now)
+                (request_id,requirement_sha256,start_date,end_date,requirement_json,status,requested_by,created_at,research_capability)
+                VALUES (:id,:sha,:start,:end,:requirement,'queued',:by,:now,:capability)
                 ON CONFLICT (requirement_sha256) DO NOTHING""",
                 {"id": request_id, "sha": requirement_sha256, "start": start_date,
-                 "end": end_date, "requirement": requirement, "by": requested_by, "now": now})
+                 "end": end_date, "requirement": requirement, "by": requested_by, "now": now, "capability": capability})
             return dict(fetch_one(connection, "SELECT * FROM market_data_repair_requests WHERE requirement_sha256=:sha",
                                         {"sha": requirement_sha256}) or {})
 
@@ -1018,6 +1143,14 @@ class MarketAutomationStore(PgStoreMixin):
         """Requeue one exact terminal receipt revision, rejecting stale/double retries."""
 
         with (self._transaction() if _connection is None else nullcontext(_connection)) as connection:
+            if conversation_retry:
+                original = fetch_one(connection, """SELECT requirement_json FROM market_data_repair_requests
+                    WHERE request_id=:id""", {"id": str(request_id)})
+                if original is None:
+                    raise MarketAutomationNotFound("data repair request not found")
+                capability = _research_repair_capability(original["requirement_json"])
+                policy = self._research_sync_policy(connection, capability, lock=True)
+                self._require_research_sync_admission(connection, capability, policy, new_repair=True)
             record = fetch_one(connection, """SELECT * FROM market_data_repair_requests
                 WHERE request_id=:id FOR UPDATE""", {"id": str(request_id)})
             if record is None:

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { useAuthStore } from "@/stores/auth";
 
 const route = useRoute();
 const router = useRouter();
+const auth = useAuthStore();
 const sections = [
   { path: "/user/profile", label: "个人资料", description: "昵称与投研偏好" },
   { path: "/user/appearance", label: "外观与主题", description: "显示模式与主题颜色" },
@@ -12,8 +14,12 @@ const sections = [
   { path: "/user/agent-policy", label: "智能助手偏好", description: "用户运行参数与审批偏好" },
   { path: "/user/research", label: "审批历史", description: "已决审批记录与只读领域详情" },
   { path: "/user/research-sync", label: "我的同步任务", description: "查看数据准备和会话续研" },
+  { path: "/user/sync-operations", label: "同步运维", description: "查看共享同步与发起人" },
   { path: "/user/reset", label: "重置工作区", description: "清理运行时或工作区数据" },
 ];
+const visibleSections = computed(() => sections.filter((section) =>
+  (section.path !== "/user/research-sync" || auth.canViewResearchSync)
+  && (section.path !== "/user/sync-operations" || auth.canOperateResearchSync)));
 const activePath = computed(() => route.path);
 </script>
 
@@ -29,13 +35,13 @@ const activePath = computed(() => route.path);
     <div class="user-center-mobile-nav">
       <label for="user-center-section">设置分区</label>
       <el-select id="user-center-section" aria-label="用户中心页面" :model-value="activePath" @change="router.push(String($event))">
-        <el-option v-for="section in sections" :key="section.path" :label="section.label" :value="section.path" />
+        <el-option v-for="section in visibleSections" :key="section.path" :label="section.label" :value="section.path" />
       </el-select>
     </div>
     <div class="user-center-grid">
       <nav class="user-center-nav" aria-label="用户中心导航">
         <RouterLink
-          v-for="section in sections"
+          v-for="section in visibleSections"
           :key="section.path"
           :to="section.path"
           :class="{ active: activePath === section.path }"

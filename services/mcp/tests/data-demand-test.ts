@@ -269,3 +269,12 @@ assert.equal(recovered.isError, false);
 const mismatched = await fetchByqDataDemandGet('http://backend', 'datademand_'+'a'.repeat(32), async () =>
   Response.json({demand:{schema_version:'data-demand.v1', demand_id:'datademand_'+'b'.repeat(32)}}));
 assert.equal(mismatched.isError, true);
+
+const pausedAdmission = await fetchByqDataDemandCreate("http://backend", {
+  scope_kind: "capability", capability_id: "etf_price_share_research", purpose: "research",
+  symbols: ["512480.SH"], start_date: "2026-11-30", end_date: "2026-12-03", idempotency_key: "paused-test",
+}, async () => Response.json({ detail: { code: "research_sync_paused" } }, { status: 409 }));
+assert.equal(pausedAdmission.isError, false);
+assert.deepEqual(JSON.parse(pausedAdmission.content[0].text).preparation, {
+  request_id: null, status: "research_sync_paused",
+});

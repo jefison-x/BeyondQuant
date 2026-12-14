@@ -1,10 +1,18 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { listResearchSyncRequests, type ResearchSyncRequest } from "@/api/dataCenter";
+import { listResearchSyncRequests, listResearchSyncControls, updateResearchSyncControl,
+  type ResearchSyncControl, type ResearchSyncRequest } from "@/api/dataCenter";
 import { fundEventLabel } from "@/researchPreparation";
 
 const props = withDefaults(defineProps<{ view?: "personal" | "operations" }>(), { view: "personal" });
 const requests = ref<ResearchSyncRequest[]>([]);
+const controls = ref<ResearchSyncControl[]>([]);
+const selected = ref<ResearchSyncControl | null>(null);
+const reason = ref("");
+const paused = ref(false);
+const maximum = ref<number | undefined>();
+const editing = ref(false);
+const saving = ref(false);
 const busy = ref(false);
 const error = ref("");
 const states: Record<string, string> = {
@@ -29,12 +37,42 @@ function scopeLabel(row: ResearchSyncRequest) {
   return [event, row.symbols.join("、")].filter(Boolean).join(" · ") || "—";
 }
 
+function editControl(row: ResearchSyncControl) {
+  selected.value = row;
+  reason.value = "";
+  paused.value = row.paused;
+  maximum.value = row.max_active ?? undefined;
+  editing.value = true;
+}
+
+async function saveControl() {
+  const original = selected.value;
+  if (!original || !reason.value.trim() || saving.value) return;
+  saving.value = true;
+  try {
+    await updateResearchSyncControl(original.capability_id, {
+      paused: paused.value, max_active: maximum.value ?? null, revision: original.revision, reason: reason.value.trim(),
+    });
+    editing.value = false;
+    await refresh();
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : "接单设置更新失败";
+  } finally {
+    saving.value = false;
+  }
+}
+
 async function refresh() {
   if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    requests.value = (await listResearchSyncRequests(props.view)).requests;
+    const [tasks, policy] = await Promise.all([
+      listResearchSyncRequests(props.view),
+      props.view === "operations" ? listResearchSyncControls() : Promise.resolve(null),
+    ]);
+    requests.value = tasks.requests;
+    if (policy) controls.value = policy.controls;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : "同步任务暂不可用";
   } finally {
@@ -63,6 +101,47 @@ onBeforeUnmount(() => window.clearInterval(timer));
       </div>
     </template>
     <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon />
+    <el-collapse v-if="view === 'operations'">
+      <el-collapse-item title="能力接单与容量" name="controls">
+        <el-table :data="controls" row-key="capability_id">
+          <el-table-column prop="label" label="能力" min-width="180" />
+          <el-table-column label="接单" width="90">
+            <template #default="{ row }">{{ row.paused ? "暂停" : "开放" }}</template>
+          </el-table-column>
+          <el-table-column label="活动任务 / 上限" min-width="140">
+            <template #default="{ row }">{{ row.active }} / {{ row.max_active ?? "默认" }}</template>
+          </el-table-column>
+          <el-table-column label="最近变更" min-width="230">
+            <template #default="{ row }">
+              <template v-if="row.last_change">
+                {{ row.last_change.actor }} · {{ row.last_change.reason }}
+                <small>{{ row.last_change.changed_at }}</small>
+              </template>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="95">
+            <template #default="{ row }"><el-button link type="primary" @click="editControl(row)">编辑</el-button></template>
+          </el-table-column>
+        </el-table>
+      </el-collapse-item>
+    </el-collapse>
+    <el-dialog v-model="editing" title="编辑接单与容量" width="min(480px, 95vw)">
+      <p>{{ selected?.label }}</p>
+      <el-form label-position="top">
+        <el-form-item label="接单状态"><el-switch v-model="paused" active-text="暂停" inactive-text="开放" /></el-form-item>
+        <el-form-item label="共享活动任务上限">
+          <el-input-number v-model="maximum" :min="1" :max="1000" :precision="0" />
+          <el-button link @click="maximum = undefined">使用默认</el-button>
+        </el-form-item>
+        <el-form-item label="变更原因"><el-input v-model="reason" maxlength="240" /></el-form-item>
+      </el-form>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <template #footer>
+        <el-button @click="editing = false">取消</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!reason.trim()" @click="saveControl">保存</el-button>
+      </template>
+    </el-dialog>
     <el-table v-loading="busy && !requests.length" :data="requests" row-key="request_id" empty-text="暂无会话补数请求">
       <el-table-column label="范围" min-width="220">
         <template #default="{ row }">

@@ -234,7 +234,16 @@ async function requestDataDemand(
       return result({ service: "beyondquant-mcp", status: "error", backend: { status: "invalid_response" } }, true);
     }
     if (!response.ok) {
-      return result({ service: "beyondquant-mcp", status: "error", backend: { status: errorStatus(response.status), http_status: response.status } }, true);
+      const detail = (payload as { detail?: { code?: unknown } }).detail;
+      const admission = detail?.code;
+      if (response.status === 409 && path === "/v1/agent/data-demands" && conversationResearchRequest(init)
+          && (admission === "research_sync_paused" || admission === "research_sync_capacity_reached")) {
+        // The Backend fenced admission before persisting any demand or repair.
+        return result({ service: "beyondquant-mcp", status: "ok",
+          preparation: { request_id: null, status: admission } }, false);
+      }
+      return result({ service: "beyondquant-mcp", status: "error",
+        backend: { status: errorStatus(response.status), http_status: response.status } }, true);
     }
     const value = payload as Record<string, any>;
     if (!path.endsWith("/data-demand-notifications")) {

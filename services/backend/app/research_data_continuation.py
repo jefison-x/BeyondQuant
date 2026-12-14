@@ -24,6 +24,7 @@ from .domain_call_admission import (
 from .fund_event_research import DIVIDEND_KIND, FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, HOLDINGS_KIND, SPLIT_KIND
 from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 from .macro_releases import MACRO_KIND, MACRO_TOOL
+from .user_auth import research_sync_groups
 from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, SW2021_SYMBOL
 
 
@@ -105,7 +106,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
         lock_clause = "FOR UPDATE OF c FOR SHARE OF u,w,m" if lock else "FOR SHARE OF c,u,w,m"
         row = fetch_one(connection, f"""SELECT c.conversation_id,c.runtime_session_id,c.trace_id,
                 c.message_count,c.status,u.status AS user_status,w.status AS workspace_status,
-                m.status AS membership_status
+                m.status AS membership_status,u.role,u.research_sync_groups
             FROM product_conversations c
             JOIN users u ON u.username=c.owner_principal
             JOIN workspaces w ON w.workspace_id=c.workspace_id AND w.owner_user_id=u.user_id
@@ -117,7 +118,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "conversation": conversation_id, "owner": owner, "workspace": workspace,
             "session": session, "trace": trace,
         })
-        if row is None:
+        if row is None or "research" not in research_sync_groups(row):
             raise DataDemandNotFound("research conversation is unavailable")
         return row
 
@@ -533,7 +534,8 @@ class ResearchDataContinuationStore(PgStoreMixin):
             JOIN workspace_memberships m ON m.workspace_id=w.workspace_id AND m.user_id=u.user_id
             WHERE r.conversation_id=:conversation AND r.owner_principal=:owner AND r.workspace_id=:workspace
               AND r.status='waiting' AND c.status='active' AND u.status='active' AND w.status='active'
-              AND m.status='active' AND m.role='owner' LIMIT 1""", {
+              AND m.status='active' AND m.role='owner'
+              AND (u.research_sync_groups IS NULL OR jsonb_exists(u.research_sync_groups,'research')) LIMIT 1""", {
             "conversation": conversation_id, "owner": owner, "workspace": workspace,
         })
         return row is not None

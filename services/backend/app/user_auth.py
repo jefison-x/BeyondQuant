@@ -177,6 +177,25 @@ def _agent_execution_options_projection(
     }
 
 
+RESEARCH_SYNC_GROUPS = ("research", "operations")
+
+
+def research_sync_groups(row: dict) -> list[str]:
+    stored = row.get("research_sync_groups")
+    if stored is None:
+        return list(RESEARCH_SYNC_GROUPS if row.get("role") == "admin" else ("research",))
+    if not isinstance(stored, list) or any(group not in RESEARCH_SYNC_GROUPS for group in stored):
+        return []
+    return [group for group in RESEARCH_SYNC_GROUPS if group in stored]
+
+
+def _normalize_sync_groups(groups: object) -> list[str]:
+    if (not isinstance(groups, list) or any(group not in RESEARCH_SYNC_GROUPS for group in groups)
+            or len(set(groups)) != len(groups)):
+        raise ValueError("research_sync_groups must contain unique research or operations groups")
+    return [group for group in RESEARCH_SYNC_GROUPS if group in groups]
+
+
 class UserAuthStore(PgStoreMixin):
     SCHEMA_DDL: list[str] = [
         """
@@ -197,6 +216,17 @@ class UserAuthStore(PgStoreMixin):
             preferences_version INTEGER NOT NULL DEFAULT 1
         )
         """,
+        """ALTER TABLE users ADD COLUMN IF NOT EXISTS research_sync_groups JSONB""",
+        """UPDATE users SET research_sync_groups=CASE WHEN role='admin'
+            THEN '["research","operations"]'::jsonb ELSE '["research"]'::jsonb END
+            WHERE research_sync_groups IS NULL""",
+        """CREATE TABLE IF NOT EXISTS research_sync_group_audit (
+            audit_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(user_id),
+            actor_user_id TEXT NOT NULL REFERENCES users(user_id),
+            previous_groups JSONB NOT NULL, next_groups JSONB NOT NULL,
+            reason TEXT NOT NULL, changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )""",
         *IDENTITY_SCHEMA_DDL,
         """
         CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -273,14 +303,16 @@ class UserAuthStore(PgStoreMixin):
         role = _text(payload.get("role", "user"), field="role", max_length=16)
         if role not in {"admin", "user"}:
             raise ValueError("role must be admin or user")
+        groups = (_normalize_sync_groups(payload["research_sync_groups"])
+                  if "research_sync_groups" in payload else research_sync_groups({"role": role}))
         now = _now().isoformat()
         user_id = _new_id("user")
         with self._transaction() as connection:
             execute(connection, """INSERT INTO users
             (user_id, username, email, display_name, password_hash, status, role,
-             created_at, updated_at, last_login_at, password_changed_at, preferences_version)
+             created_at, updated_at, last_login_at, password_changed_at, preferences_version, research_sync_groups)
             VALUES (:user_id, :username, :email, :display_name, :password_hash, 'active',
-                    :role, :created_at, :updated_at, NULL, :password_changed_at, 1)""",
+                    :role, :created_at, :updated_at, NULL, :password_changed_at, 1, :groups)""",
             {
                 "user_id": user_id,
                 "username": username,
@@ -288,6 +320,7 @@ class UserAuthStore(PgStoreMixin):
                 "display_name": display_name,
                 "password_hash": _password_hash(password),
                 "role": role,
+                "groups": groups,
                 "created_at": now,
                 "updated_at": now,
                 "password_changed_at": now,
@@ -511,6 +544,37 @@ class UserAuthStore(PgStoreMixin):
         rows = self._execute("SELECT * FROM users ORDER BY created_at ASC")
         return {"users": [self._user_row(row) for row in rows]}
 
+    def set_research_sync_groups(self, user_id: object, payload: dict, *, actor_user_id: str) -> dict[str, object]:
+        user_id = _user_id(user_id)
+        if set(payload) != {"groups", "expected_groups", "reason"}:
+            raise ValueError("expected groups and an audit reason are required")
+        previous = _normalize_sync_groups(payload["expected_groups"])
+        groups = _normalize_sync_groups(payload["groups"])
+        reason = _text(payload["reason"], field="reason", max_length=240)
+        with self._transaction() as connection:
+            locked = {item["user_id"]: item for item in execute(connection, """SELECT * FROM users
+                WHERE user_id IN (:id,:actor) ORDER BY user_id FOR UPDATE""",
+                {"id": user_id, "actor": actor_user_id})}
+            actor = locked.get(actor_user_id)
+            if not actor or actor["role"] != "admin" or actor["status"] != "active":
+                raise UserForbidden("only an authenticated administrator may assign research sync groups")
+            row = locked.get(user_id)
+            if not row:
+                raise UserNotFound("user not found")
+            current = research_sync_groups(row)
+            if previous != current:
+                raise UserConflict("research sync groups changed, refresh before updating")
+            if groups == current:
+                return self._user_row(row)
+            execute(connection, """UPDATE users SET research_sync_groups=:groups,updated_at=now()
+                WHERE user_id=:id""", {"id": user_id, "groups": groups})
+            execute(connection, """INSERT INTO research_sync_group_audit
+                (user_id,actor_user_id,previous_groups,next_groups,reason)
+                VALUES (:id,:actor,:previous,:groups,:reason)""",
+                {"id": user_id, "actor": actor_user_id, "previous": current, "groups": groups, "reason": reason})
+            updated = fetch_one(connection, "SELECT * FROM users WHERE user_id=:id", {"id": user_id})
+            return self._user_row(updated)
+
     def disable_user(self, user_id: object, *, actor_role: str | None = None) -> dict[str, object]:
         if actor_role not in {"admin"}:
             raise UserForbidden("only admin may disable users")
@@ -711,6 +775,7 @@ class UserAuthStore(PgStoreMixin):
     def _user_row(row: dict[str, Any]) -> dict[str, object]:
         result = dict(row)
         result.pop("password_hash", None)
+        result["research_sync_groups"] = research_sync_groups(row)
         return result
 
     @staticmethod

@@ -885,7 +885,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
 
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
-    "resume_index_valuation",
+    "resume_index_valuation", "resume_index_after_pause",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
     import json
@@ -969,6 +969,19 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     changed = client.post("/v1/agent/data-demands", headers=headers,
                           json={**arguments, "end_date": "2024-11-19"})
     assert changed.status_code in {403, 404, 409, 422}
+    if action == "resume_index_after_pause":
+        automation = main.market_automation_store
+        policy = {"max_active": 1, "reason": "隔离验收"}
+        automation.set_research_sync_control(
+            "index_daily", {**policy, "paused": True, "revision": 0}, actor="fixture-operator",
+        )
+        blocked = client.post("/v1/agent/data-demands", headers=headers, json=arguments)
+        assert blocked.status_code == 409, blocked.json()
+        assert blocked.json()["detail"]["code"] == "research_sync_paused"
+        assert automation.claim_data_repair() is None
+        automation.set_research_sync_control(
+            "index_daily", {**policy, "paused": False, "revision": 1}, actor="fixture-operator",
+        )
     prepared = client.post("/v1/agent/data-demands", headers=headers, json=arguments)
     assert prepared.status_code == 202, prepared.json()
     data = prepared.json()
@@ -976,6 +989,31 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     demand = data["demand"]["demand_id"]
     path = f"/v1/data-center/conversations/{conversation['conversation_id']}/research-preparations/{demand}"
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
+    if action == "resume_index_after_pause":
+        peer_session = "session-peer-preparation"
+        peer = trusted_product_agent_context(
+            "research-peer", actor=f"byq-product-agent-{peer_session}", session_id=peer_session,
+            trace_id="trace-peer-preparation", dsh_run_id="generation-peer-preparation",
+        )
+        peer_chat = catalog.create("research-peer", peer_session, peer["x-byq-trace-id"])
+        catalog.append_user_message("research-peer", peer_chat["conversation_id"], "研究同一指数范围")
+        peer_root, peer_identity = _open_root(main.agent_store, peer, "peer-preparation-run", str(uuid4()))
+        _bind(main.agent_store, peer, peer_identity)
+        peer_tool = _observe_tool(main.agent_store, peer, peer_identity, "byq_data_demand_create", arguments)
+        peer_headers = {
+            **peer, "authorization": headers["authorization"], "x-byq-root-run-id": peer_root,
+            "x-byq-acp-origin": "root", "x-byq-acp-observation-id": peer_tool["mcp_request_id"],
+        }
+        shared = client.post("/v1/agent/data-demands", headers=peer_headers, json=arguments)
+        assert shared.status_code == 202, shared.json()
+        peer_demand = shared.json()["demand"]["demand_id"]
+        assert peer_demand != demand
+        _settle_tool(main.agent_store, peer, peer_identity, peer_tool)
+        peer_path = f"/v1/data-center/conversations/{peer_chat['conversation_id']}/research-preparations/{peer_demand}"
+        assert client.post(f"{path}/stop-continuation", headers=peer).status_code in {403, 404}
+        cancelled = client.post(f"{peer_path}/stop-continuation", headers=peer)
+        assert cancelled.json()["auto_continuation"]["status"] == "cancelled"
+        assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
     if action == "stop":
         stopped = client.post(f"{path}/stop-continuation", headers=context)
         assert stopped.status_code == 200
@@ -1078,7 +1116,7 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     else:
         read = _observe_tool(main.agent_store, context, new_identity, "byq_market_daily",
                              {"ts_code": "600036.SH", "trade_date": "20241118"})
-    version_read = "d" * 64 if action in ("resume_index", "resume_index_valuation") else None
+    version_read = "d" * 64 if index_history and action not in {"resume_index_stale", "resume_index_delivery_lost"} else None
     _settle_tool(main.agent_store, context, new_identity, read, index_data_version=version_read)
     main.agent_store._execute(
         """UPDATE agent_runtime_turns SET status='completed',authority_status='closed',terminal_sequence=14,
@@ -1093,3 +1131,6 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "bound"
     catalog.append_assistant_message("research-user", conversation["conversation_id"], "已复查行情。", 12)
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "succeeded"
+    if action == "resume_index_after_pause":
+        assert client.get(peer_path, headers=peer).json()["auto_continuation"]["status"] == "cancelled"
+        assert auto.claim_data_repair() is None
