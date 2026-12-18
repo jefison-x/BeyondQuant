@@ -929,7 +929,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
 
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
-    "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop",
+    "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop", "unknown_tool",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
     import json
@@ -1087,6 +1087,23 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     base = f"/internal/research-data-continuation/{conversation['conversation_id']}"
     assert client.post(f"{base}/peek", headers=private, json=trusted).json() == {"continuation": None}
     _settle_tool(main.agent_store, context, identity, ingress)
+    if action == "unknown_tool":
+        other = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create",
+                              {**arguments, "idempotency_key": "unresolved-request"})
+        _settle_tool(main.agent_store, context, identity, other, outcome="unknown")
+        assert client.get(path, headers=context).json()["auto_continuation"] == {"status": "waiting"}
+        auto = main.market_automation_store
+        repair = auto.claim_data_repair()
+        readiness.state = "ready"
+        auto.complete_data_repair(repair["request_id"])
+        main.data_demand_store.settle_conversation_preparations(readiness_store=readiness, automation_store=auto)
+        assert client.get(path, headers=context).json()["auto_continuation"] == {
+            "status": "waiting", "wait_reason": "tool_outcome_unknown",
+        }
+        assert client.post(f"{base}/peek", headers=private, json=trusted).json() == {"continuation": None}
+        stopped = client.post(f"{path}/stop-continuation", headers=context)
+        assert stopped.json()["auto_continuation"] == {"status": "cancelled"}
+        return
     cursor, cursor_sha256, _ = _independent_cursor_digest(main.agent_store, root)
     main.agent_store._execute(
         """UPDATE agent_runtime_turns SET status='completed',authority_status='closed',terminal_sequence=8,
@@ -1189,3 +1206,66 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     if action == "resume_index_after_pause":
         assert client.get(peer_path, headers=peer).json()["auto_continuation"]["status"] == "cancelled"
         assert auto.claim_data_repair() is None
+
+
+@pytest.mark.parametrize(("kind", "symbol"), [
+    ("fund_nav_research", "015915.OF"), ("etf_price_share_research", "512480.SH"),
+])
+def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(monkeypatch, kind, symbol):
+    from uuid import uuid4
+
+    from tests.test_acp_domain_call_proof import _bind, _observe_tool, _open_root, _settle_tool
+    from tests.test_fund_research import _Provider
+    from tests.workspace_helpers import trusted_product_agent_context
+
+    monkeypatch.setattr(main, "MCP_BACKEND_PROOF_TOKEN", "synthetic-fund-proof")
+    context = trusted_product_agent_context(
+        "fund-user", actor="byq-product-agent-session-fund", session_id="session-fund",
+        trace_id="trace-fund", dsh_run_id="generation-fund",
+    )
+    catalog = ConversationCatalogStore()
+    try:
+        conversation = catalog.create("fund-user", "session-fund", "trace-fund")
+        catalog.append_user_message("fund-user", conversation["conversation_id"], "研究基金")
+    finally:
+        catalog.close()
+    root, identity = _open_root(main.agent_store, context, "fund-window", str(uuid4()))
+    _bind(main.agent_store, context, identity)
+    main.market_automation_store.refresh_calendar(
+        _Provider(), start_date="20261016", end_date="20261214", only_missing=True,
+    )
+    client = TestClient(main.app)
+
+    requirement = main.fund_preparation_requirement({
+        "scope_kind": kind, "start_date": "20261016", "end_date": "20261214",
+    })
+    cold = main.fund_research_store.read(
+        requirement, calendar=main.industry_market_data_store,
+        as_of_date="20261214" if kind == "fund_nav_research" else None,
+    )
+    assert cold == {"state": "fund_too_many_sessions", "data_version": None,
+                    "verified_sessions": 42, "max_sessions": 40}
+
+    def submit(start):
+        args = {"purpose": "research", "scope_kind": "capability", "capability_id": kind,
+                "symbols": [symbol], "start_date": start, "end_date": "2026-12-14",
+                "idempotency_key": "fund-window-" + start}
+        ingress = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create", args)
+        response = client.post("/v1/agent/data-demands", json=args, headers={
+            **context, "authorization": "Bearer synthetic-fund-proof", "x-byq-root-run-id": root,
+            "x-byq-acp-origin": "root", "x-byq-acp-observation-id": ingress["mcp_request_id"],
+        })
+        assert response.status_code == 202, response.text
+        _settle_tool(main.agent_store, context, identity, ingress)
+        return response.json()
+
+    rejected = submit("2026-10-16")  # 60 calendar days, 42 verified sessions.
+    assert rejected["preparation"]["status"] == "fund_too_many_sessions"
+    assert rejected["preparation"]["request_id"] is None
+    assert rejected["preparation"]["scope"]["start_date"] == "20261016"
+    assert main.market_automation_store.claim_data_repair() is None
+    accepted = submit("2026-10-20")  # Exactly 40 sessions.
+    assert accepted["auto_continuation"]["status"] == "waiting"
+    assert main.market_automation_store.claim_data_repair() is not None
+    main.agent_store.close_runtime_root(root, boot_id=context["x-byq-runtime-boot-id"],
+                                        sequence=8, outcome="completed", event_sha256="1" * 64)

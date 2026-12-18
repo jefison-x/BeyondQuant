@@ -162,6 +162,24 @@ const etfWrongReceipt = await fetchByqDataDemandCreate("http://backend", etfRequ
   } } }));
 assert.equal(JSON.parse(etfWrongReceipt.content[0].text).status, "outcome_unknown");
 
+const longEtf = { ...etfRequest, start_date: "2026-10-16", end_date: "2026-12-14" };
+const longScope = { ...etfScope, start_date: "20261016", end_date: "20261214" };
+const overLimit = { request_id: null, status: "fund_too_many_sessions", scope: longScope };
+const noJob = await fetchByqDataDemandCreate("http://backend", longEtf,
+  async () => Response.json({ preparation: overLimit }, { status: 202 }));
+assert.deepEqual(JSON.parse(noJob.content[0].text).preparation, overLimit);
+for (const invalid of [
+  { ...overLimit, request_id: "unexpected" },
+  { ...overLimit, scope: { ...longScope, symbols: ["015915.OF"] } },
+  { ...overLimit, scope: { ...longScope, end_date: "20261213" } },
+  { ...overLimit, scope: { ...longScope, nav_basis: "unit_nav" } },
+  { ...overLimit, extra: true },
+]) {
+  const result = await fetchByqDataDemandCreate("http://backend", longEtf,
+    async () => Response.json({ preparation: invalid }, { status: 202 }));
+  assert.equal(JSON.parse(result.content[0].text).status, "outcome_unknown");
+}
+
 const swRequest = {
   scope_kind: "capability", capability_id: "sw2021_breadth", purpose: "research",
   symbols: ["SW2021"], start_date: "2026-11-27", end_date: "2026-12-03", industry_code: "801010.SI",

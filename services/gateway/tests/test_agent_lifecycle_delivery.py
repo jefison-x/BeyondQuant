@@ -385,3 +385,45 @@ def test_collector_fails_closed_when_adapter_boot_changes(monkeypatch, tmp_path)
     main._collect_trace(product_session(BOOT_ID))
     assert opens == [1]
     assert store.read("session-one") == []
+
+
+def test_unresolved_close_backs_off_until_exact_event_can_settle(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(main, "trace_store", TraceStore(tmp_path))
+    monkeypatch.setattr(main, "_register_answer_delivery", lambda _: None)
+    use_live_adapter_boot(monkeypatch)
+    monkeypatch.setenv("BYQ_RUNTIME_AUTHORITY_TOKEN", "synthetic")
+    session = product_session()
+    terminal = event(kind="session.result")
+    delays, attempts = [], []
+
+    def lines():
+        yield "data: " + json.dumps(terminal)
+        session.released = True
+
+    @contextmanager
+    def stream(*args, **kwargs):
+        yield SimpleNamespace(status_code=200, iter_lines=lines)
+
+    def reply(method, url, **kwargs):
+        return main.httpx.Response(409, request=main.httpx.Request(method, url),
+                                   json={"detail": "unknown ACP tool ingress prevents root close"})
+
+    def send(ctx, value, **kwargs):
+        attempts.append(value)
+        if len(attempts) <= 6:
+            main._backend_runtime_authority_request(
+                "POST", f"/internal/runtime-authority/roots/{value['root_run_id']}/close", {},
+            )
+
+    monkeypatch.setattr(main.httpx, "stream", stream)
+    monkeypatch.setattr(main.httpx, "request", reply)
+    monkeypatch.setattr(main.time, "sleep", delays.append)
+    monkeypatch.setattr(main, "_send_agent_lifecycle", send)
+    main._collect_trace(session)
+    assert delays == [5, 10, 20, 40, 60, 60]
+    assert attempts == [project_lifecycle_event(terminal, "session-one", "trace-one")] * 7
+    assert caplog.text.count("Root close awaiting unknown tool outcome") == 1
+    assert "a" * 32 not in caplog.text
+    with pytest.raises(RuntimeError) as error:
+        main._backend_runtime_authority_request("POST", "/internal/runtime-authority/current", {})
+    assert type(error.value) is RuntimeError

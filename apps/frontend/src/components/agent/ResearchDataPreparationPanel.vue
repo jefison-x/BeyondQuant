@@ -118,6 +118,10 @@ const statusLabel = computed(() => emptyTradingScope.value ? "日期范围内没
     : currentReadiness.value?.verdict === "unavailable" ? "所选范围暂不可用" : "");
 const automaticStatusLabel = computed(() => {
   const status = autoContinuationStatus.value;
+  if (status === "waiting" && preparation.value?.status === "completed"
+      && preparation.value.auto_continuation?.wait_reason === "tool_outcome_unknown") {
+    return "数据已准备好。上一轮有工具调用结果尚未确认，自动续研正在等待。无需重复补数。如长时间未恢复，请联系管理员。";
+  }
   if (status === "waiting") return ["queued", "running"].includes(preparation.value?.status ?? "")
     ? "后台正在准备数据；完成后将自动复查并继续原研究。"
     : "数据准备已结束，正在等待自动复查并继续原研究。";
@@ -327,7 +331,11 @@ function parseReceipt(value: unknown): ConversationResearchPreparationReceipt | 
   const autoContinuation = typeof candidate.auto_continuation === "object" && candidate.auto_continuation !== null
     && !Array.isArray(candidate.auto_continuation)
     && AUTO_CONTINUATION_STATUSES.includes((candidate.auto_continuation as { status?: unknown }).status as AutoContinuationStatus)
-    ? { status: (candidate.auto_continuation as { status: AutoContinuationStatus }).status }
+    ? {
+      status: (candidate.auto_continuation as { status: AutoContinuationStatus }).status,
+      ...((candidate.auto_continuation as { wait_reason?: unknown }).wait_reason === "tool_outcome_unknown"
+        ? { wait_reason: "tool_outcome_unknown" as const } : {}),
+    }
     : undefined;
   return {
     request_id: candidate.request_id as string | null,

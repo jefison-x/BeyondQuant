@@ -339,7 +339,8 @@ class FundResearchStore(PgStoreMixin):
         if count < 2:
             return {"state": "no_sessions" if not count else "insufficient_sessions"}
         if count > MAX_FUND_SESSIONS:
-            raise ValueError("fund preparation exceeds 40 verified trading days")
+            # A known calendar limit is a no-job outcome, not an uncertain write.
+            return {"state": "fund_too_many_sessions"}
         if nav:
             result = self.read(frozen, calendar=calendar, as_of_date=end, nav_basis="unit_nav")
             required_cells = count
@@ -393,6 +394,9 @@ class FundResearchStore(PgStoreMixin):
             snapshot = self._verified_snapshot(row["snapshot_json"], snapshot_version, frozen)
             verified.append((snapshot_version, snapshot))
         if not verified:
+            if current_calendar is not None and len(current_calendar) > MAX_FUND_SESSIONS:
+                return {"state": "fund_too_many_sessions", "data_version": None,
+                        "verified_sessions": len(current_calendar), "max_sessions": MAX_FUND_SESSIONS}
             return {"state": "not_prepared", "data_version": None}
 
         # Version binds the projection's visibility and NAV series in addition
