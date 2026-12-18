@@ -99,6 +99,54 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@emnapi/core",
+      "version": "2.0.0-beta.2",
+      "license": "MIT",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@emnapi/core/node_modules/tslib",
+      "version": "2.9.1",
+      "license": "0BSD",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@emnapi/runtime",
+      "version": "2.0.0-beta.2",
+      "license": "MIT",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@emnapi/runtime/node_modules/tslib",
+      "version": "2.9.1",
+      "license": "0BSD",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@emnapi/wasi-threads",
+      "version": "2.2.0",
+      "license": "MIT",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@emnapi/wasi-threads/node_modules/tslib",
+      "version": "2.9.1",
+      "license": "0BSD",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@floating-ui/core",
       "version": "1.8.0",
       "license": "MIT",
@@ -139,6 +187,14 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@napi-rs/wasm-runtime",
+      "version": "1.2.6",
+      "license": "MIT",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@one-ini/wasm",
       "version": "0.2.3",
       "license": "MIT",
@@ -148,7 +204,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@oxc-project/types",
-      "version": "0.155.0",
+      "version": "0.156.0",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -172,7 +228,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-android-arm-eabi",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -180,7 +236,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-android-arm64",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -188,7 +244,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-darwin-arm64",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -196,7 +252,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-darwin-x64",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -204,7 +260,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-freebsd-x64",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -212,7 +268,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-arm-gnueabihf",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -220,7 +276,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-arm64-gnu",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -228,7 +284,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-arm64-musl",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -236,7 +292,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-ppc64-gnu",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -244,7 +300,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-s390x-gnu",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -252,7 +308,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-x64-gnu",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -260,7 +316,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-linux-x64-musl",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -268,7 +324,15 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-openharmony-arm64",
-      "version": "1.2.15",
+      "version": "1.2.19",
+      "license": "MIT",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@rolldown/binding-wasm32-wasi",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -276,7 +340,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-win32-arm64-msvc",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -284,7 +348,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@rolldown/binding-win32-x64-msvc",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": true
@@ -304,6 +368,22 @@
       "license": "MIT",
       "dev": true,
       "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@tybys/wasm-util",
+      "version": "0.10.5",
+      "license": "MIT",
+      "dev": true,
+      "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@tybys/wasm-util/node_modules/tslib",
+      "version": "2.9.1",
+      "license": "0BSD",
+      "dev": true,
+      "optional": true
     },
     {
       "lock": "apps/frontend/package-lock.json",
@@ -1492,7 +1572,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/rolldown",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1668,7 +1748,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/vite",
-      "version": "8.3.5",
+      "version": "8.3.7",
       "license": "MIT",
       "dev": true,
       "optional": false
