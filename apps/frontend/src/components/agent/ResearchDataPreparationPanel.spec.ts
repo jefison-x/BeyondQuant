@@ -81,6 +81,26 @@ describe("research data preparation panel", () => {
     vi.useRealTimers();
   });
 
+  it("explains an unresolved tool after preparation and clears the hint on cancellation", async () => {
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [{ ...receipt("completed"), auto_continuation: {
+        status: "waiting", wait_reason: "tool_outcome_unknown",
+      } }],
+    });
+    vi.mocked(stopConversationResearchContinuation).mockResolvedValueOnce(
+      receipt("completed", "datademand_1", scope, "cancelled"),
+    );
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.text()).toContain("上一轮有工具调用结果尚未确认");
+    await wrapper.findAll("button").find((button) => button.text() === "停止自动续研")!.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("尚未确认");
+    expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    expect(wrapper.emitted("continue")).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it("shows and monitors automatic preparation, and stops only the pending exact continuation", async () => {
     vi.useFakeTimers();
     vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({

@@ -84,6 +84,7 @@ export interface ResearchPreparationSubmission {
 export interface ConversationResearchPreparationReceipt extends ResearchPreparationSubmission {
   scope: ResearchPreparationScope;
   auto_continuation?: {
+    wait_reason?: "tool_outcome_unknown";
     status: "waiting" | "dispatching" | "bound" | "succeeded" | "failed" | "cancelled";
   };
 }

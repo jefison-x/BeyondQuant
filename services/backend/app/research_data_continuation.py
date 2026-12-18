@@ -828,4 +828,12 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     row = self._finish(connection, row, "failed", "data_preparation_not_ready")
             if row["status"] == "bound":
                 row = self._bound_outcome(connection, row)
+            if row["status"] == "waiting" and row.get("demand_status") == "ready":
+                unresolved = fetch_one(connection, """SELECT 1 FROM agent_runtime_turns t
+                    JOIN agent_acp_tool_ingress_observations i ON i.root_run_id=t.root_run_id
+                    WHERE t.root_run_id=:root AND t.authority_boot_id=:boot
+                      AND t.status='active' AND t.authority_status='active' AND i.status='unknown'
+                    LIMIT 1""", {"root": row["source_root_id"], "boot": row["source_boot_id"]})
+                if unresolved:
+                    return {"status": "waiting", "wait_reason": "tool_outcome_unknown"}
             return {"status": row["status"]}

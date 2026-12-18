@@ -2720,6 +2720,8 @@ def _conversation_research_preparation_receipt(
     continuation = research_data_continuation_store.status_for_demand(demand_id, context)
     if continuation is not None:
         receipt["auto_continuation"] = {"status": continuation["status"]}
+        if continuation.get("wait_reason") == "tool_outcome_unknown":
+            receipt["auto_continuation"]["wait_reason"] = "tool_outcome_unknown"
     if demand["status"] == "cancelled":
         receipt["error"] = demand["notification"]
         return receipt
@@ -2870,7 +2872,9 @@ def _submit_conversation_fund_preparation(
     if requirement["end_date"] >= datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"):
         return {"request_id": None, "status": "not_published", "scope": scope}, False
     assessment = market_readiness_store.assess(requirement)
-    if assessment.get("state") in {"ready", "no_sessions", "insufficient_sessions", "not_published"}:
+    if assessment.get("state") in {
+        "ready", "no_sessions", "insufficient_sessions", "not_published", "fund_too_many_sessions",
+    }:
         status = assessment["state"]
         return {"request_id": None, "status": status, "scope": scope}, False
     return data_demand_store.submit_conversation_preparation(

@@ -1570,7 +1570,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. For SW2021 use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or null for aggregate breadth; both use symbols [SW2021]. Verified fund disclosure or split samples can use the registered exact fund_holdings_research, fund_dividend_research and etf_split_research windows. Holdings and dividends require the original historical as_of_date. Report research_sync_stopping, research_sync_paused or research_sync_capacity_reached as a no-job outcome and stop the submission. The Data Worker accesses the provider.",
+      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. For NAV and ETF price/share requests, fund_too_many_sessions means no job was created (maximum 40 verified sessions within 60 calendar days). Do not retry the same range or silently change explicit user dates. For SW2021 use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or null for aggregate breadth; both use symbols [SW2021]. Verified fund disclosure or split samples can use the registered exact fund_holdings_research, fund_dividend_research and etf_split_research windows. Holdings and dividends require the original historical as_of_date. Report research_sync_stopping, research_sync_paused or research_sync_capacity_reached as a no-job outcome and stop the submission. The Data Worker accesses the provider.",
       inputSchema: z.union([
         z.object({
         purpose: z.enum(["research", "backtest", "machine_learning"]),
@@ -1801,6 +1801,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     {
       description: [
         "Read a verified fund research window of up to 60 calendar days and 40 trading sessions.",
+        "For fund_too_many_sessions do not submit that window for preparation. Preserve explicit user dates or choose a shorter window if the dates were discretionary.",
         "fund_nav_research is 015915.OF A shares. Use an explicit end-of-day as_of_date and optional unit_nav or adj_nav basis.",
         "Report the NAV visibility_note. Announcement dates alone cannot establish availability at market close or an unrevised first release.",
         "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Do not convert those changes to cash flows.",

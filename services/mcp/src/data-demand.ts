@@ -154,12 +154,16 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
     const fields = fundNav ? "as_of_date,asset_type,end_date,nav_basis,start_date,symbols,use_case"
       : "asset_type,end_date,start_date,symbols,use_case";
     const symbol = fundNav ? "015915.OF" : "512480.SH";
-    return result.request_id === null && ["ready", "not_published", "no_sessions", "insufficient_sessions"].includes(String(result.status))
+    const start = canonicalDate(request.start_date);
+    const end = canonicalDate(request.end_date);
+    return result.request_id === null && typeof result.status === "string"
+      && ["ready", "not_published", "no_sessions", "insufficient_sessions", "fund_too_many_sessions"].includes(result.status)
+      && (result.status !== "fund_too_many_sessions" || result.error === undefined)
+      && start !== undefined && end !== undefined && start <= end
       && scope !== null && typeof scope === "object" && !Array.isArray(scope)
       && Object.keys(scope).sort().join(",") === fields
       && scope.asset_type === "fund" && scope.use_case === "research"
-      && canonicalDate(scope.start_date) === canonicalDate(request.start_date)
-      && canonicalDate(scope.end_date) === canonicalDate(request.end_date)
+      && canonicalDate(scope.start_date) === start && canonicalDate(scope.end_date) === end
       && (!fundNav || (scope.nav_basis === "unit_nav" && canonicalDate(scope.as_of_date) === canonicalDate(scope.end_date)))
       && request.symbols.length === 1 && request.symbols[0] === symbol
       && Array.isArray(scope.symbols) && scope.symbols.length === 1 && scope.symbols[0] === symbol;

@@ -178,6 +178,10 @@ def _adapter_authority() -> dict[str, object]:
     return body
 
 
+class _UnresolvedToolIngress(RuntimeError):
+    """Backend cannot close this root until an outstanding tool outcome is known."""
+
+
 def _backend_runtime_authority_request(method: str, path: str,
                                       payload: dict[str, object] | None = None,
                                       scope: ProductSession | None = None) -> dict[str, object]:
@@ -199,6 +203,10 @@ def _backend_runtime_authority_request(method: str, path: str,
             headers=headers,
             timeout=5.0,
         )
+        if (method == "POST" and path.startswith("/internal/runtime-authority/roots/")
+                and path.endswith("/close") and response.status_code == 409
+                and response.json() == {"detail": "unknown ACP tool ingress prevents root close"}):
+            raise _UnresolvedToolIngress("root close awaiting tool outcome")
         response.raise_for_status()
         body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
@@ -2599,6 +2607,7 @@ def _collect_trace(session: ProductSession) -> None:
 def _collect_trace_events(session: ProductSession, lifecycle_context: dict[str, str], cursor: int) -> None:
     endpoint = f"{RUNTIME_ADAPTER_URL}/internal/runtime/sessions/{session.session_id}/events"
     reconnect = 0
+    blocked_attempts = 0
     last_sent_lifecycle_sequence = 0
     while not session.released:
         reconnect_required = False
@@ -2664,6 +2673,15 @@ def _collect_trace_events(session: ProductSession, lifecycle_context: dict[str, 
                                 task_continuation_delivery.wake(session.session_id)
                                 sent = True
                                 last_sent_lifecycle_sequence = sequence
+                                blocked_attempts = 0
+                                break
+                            except _UnresolvedToolIngress:
+                                # Never ACK or advance this sequence without a close receipt.
+                                if not blocked_attempts:
+                                    logger.warning("Root close awaiting unknown tool outcome root_hash=%s sequence=%d",
+                                                   hashlib.sha256(lifecycle["root_run_id"].encode()).hexdigest()[:12],
+                                                   sequence)
+                                blocked_attempts += 1
                                 break
                             except (HTTPException, ValueError, RuntimeError, httpx.HTTPError):
                                 if session.released:
@@ -2686,6 +2704,8 @@ def _collect_trace_events(session: ProductSession, lifecycle_context: dict[str, 
             return
         delay = min(TRACE_RETRY_MAX_DELAY_SECONDS,
                     TRACE_RETRY_DELAY_SECONDS * (2 ** min(reconnect, 16)))
+        if blocked_attempts:
+            delay = min(60.0, TRACE_RETRY_MAX_DELAY_SECONDS * 2 ** min(blocked_attempts - 1, 4))
         time.sleep(delay)
         reconnect += 1
 

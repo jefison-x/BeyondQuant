@@ -397,6 +397,17 @@ const backend = createServer(async (req, res) => {
     assert.ok(observed);
     assert.equal(observed.receipt.tool_name, "byq_data_demand_create");
     assert.deepEqual(body, observed.arguments);
+    if (body?.idempotency_key === "oversized-nav") {
+      send(202, { preparation: { request_id: null, status: "fund_too_many_sessions", scope: {
+        asset_type: "fund", symbols: ["015915.OF"], use_case: "research", nav_basis: "unit_nav",
+        start_date: "20261016", end_date: "20261214", as_of_date: "20261214",
+      } } });
+      return;
+    }
+    if (body?.idempotency_key === "unproven-nav") {
+      send(422, { detail: "fund_too_many_sessions" });
+      return;
+    }
     send(202, {
       demand: { schema_version: "data-demand.v1", demand_id: "datademand_" + "e".repeat(32), status: "queued" },
       auto_continuation: { status: "waiting" },
@@ -811,6 +822,18 @@ try {
   } });
   assert.equal(pinnedFundRead.isError, false);
   assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
+
+  const navWindow = {
+    purpose: "research", scope_kind: "capability", capability_id: "fund_nav_research",
+    symbols: ["015915.OF"], start_date: "2026-10-16", end_date: "2026-12-14",
+  };
+  for (const [key, outcome] of [["oversized-nav", "settled"], ["unproven-nav", "unknown"]]) {
+    const reply = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+      ...navWindow, idempotency_key: key,
+    } });
+    assert.equal(requests.at(-1)?.body?.outcome, outcome);
+    assert.equal(reply.isError, key === "unproven-nav");
+  }
 
   const etfWindow = { start_date: "2026-11-27", end_date: "2026-12-03" };
   const etfPreparation = {
