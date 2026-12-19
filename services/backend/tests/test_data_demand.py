@@ -1211,7 +1211,10 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
 @pytest.mark.parametrize(("kind", "symbol"), [
     ("fund_nav_research", "015915.OF"), ("etf_price_share_research", "512480.SH"),
 ])
-def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(monkeypatch, kind, symbol):
+@pytest.mark.parametrize("refusal_outcome", ["settled", "unknown"])
+def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(
+    monkeypatch, kind, symbol, refusal_outcome,
+):
     from uuid import uuid4
 
     from tests.test_acp_domain_call_proof import _bind, _observe_tool, _open_root, _settle_tool
@@ -1253,10 +1256,15 @@ def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(monkey
         ingress = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create", args)
         response = client.post("/v1/agent/data-demands", json=args, headers={
             **context, "authorization": "Bearer synthetic-fund-proof", "x-byq-root-run-id": root,
-            "x-byq-acp-origin": "root", "x-byq-acp-observation-id": ingress["mcp_request_id"],
+            "x-byq-acp-origin": "root", "x-byq-acp-depth": "0",
+            "x-byq-acp-native-root-session-id": identity["native_root_session_id"],
+            "x-byq-acp-native-agent-session-id": identity["native_agent_session_id"],
+            "x-byq-acp-native-parent-session-id": "",
+            "x-byq-acp-observation-id": ingress["mcp_request_id"],
         })
         assert response.status_code == 202, response.text
-        _settle_tool(main.agent_store, context, identity, ingress)
+        _settle_tool(main.agent_store, context, identity, ingress,
+                     outcome=refusal_outcome if start == "2026-10-16" else "settled")
         return response.json()
 
     rejected = submit("2026-10-16")  # 60 calendar days, 42 verified sessions.
@@ -1264,8 +1272,28 @@ def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(monkey
     assert rejected["preparation"]["request_id"] is None
     assert rejected["preparation"]["scope"]["start_date"] == "20261016"
     assert main.market_automation_store.claim_data_repair() is None
+    from app.fund_demand_refusal import verify_fund_demand_refusals
+    with main.agent_store._transaction() as connection:
+        proof = verify_fund_demand_refusals(connection, root)
+        assert proof["count"] == 1
+        assert len(proof["receipts_sha256"]) == 64
+        from app.db import fetch_one
+        from app.fund_demand_refusal import _validate_marker, require_no_fund_refusal
+        from app.agent_research import AgentConflict
+        row = fetch_one(connection, """SELECT * FROM agent_acp_tool_ingress_observations
+            WHERE root_run_id=:root AND tool_name='byq_data_demand_create'""", {"root": root})
+        marker = row["settlement_json"]["fund_demand_refusal_marker"]
+        with pytest.raises(AgentConflict, match="does not match ingress"):
+            _validate_marker(row, {**marker, "verified_sessions": 41})
+        with pytest.raises(AgentConflict, match="already rejected"):
+            require_no_fund_refusal(connection, row["mcp_request_id"])
     accepted = submit("2026-10-20")  # Exactly 40 sessions.
     assert accepted["auto_continuation"]["status"] == "waiting"
     assert main.market_automation_store.claim_data_repair() is not None
-    main.agent_store.close_runtime_root(root, boot_id=context["x-byq-runtime-boot-id"],
-                                        sequence=8, outcome="completed", event_sha256="1" * 64)
+    from app.agent_research import AgentConflict
+    with main.agent_store._transaction() as connection:
+        with pytest.raises(AgentConflict, match="refusal marker"):
+            verify_fund_demand_refusals(connection, root)
+    if refusal_outcome == "settled":
+        main.agent_store.close_runtime_root(root, boot_id=context["x-byq-runtime-boot-id"],
+                                            sequence=8, outcome="completed", event_sha256="1" * 64)

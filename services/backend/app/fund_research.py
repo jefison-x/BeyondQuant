@@ -340,7 +340,8 @@ class FundResearchStore(PgStoreMixin):
             return {"state": "no_sessions" if not count else "insufficient_sessions"}
         if count > MAX_FUND_SESSIONS:
             # A known calendar limit is a no-job outcome, not an uncertain write.
-            return {"state": "fund_too_many_sessions"}
+            return {"state": "fund_too_many_sessions", "verified_sessions": count,
+                    "max_sessions": MAX_FUND_SESSIONS}
         if nav:
             result = self.read(frozen, calendar=calendar, as_of_date=end, nav_basis="unit_nav")
             required_cells = count
