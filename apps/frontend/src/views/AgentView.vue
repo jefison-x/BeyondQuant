@@ -412,14 +412,14 @@ async function openSession(sessionId: string, updateRoute = true, strictRequest 
         || !activeRunId.value || runId === activeRunId.value;
       if (terminal && matchesActiveRun && matchesDiscardedRun) activeRunId.value = "";
     }
-    if (replay.conversation.execution_state === "isolated") {
-      terminalSessionId.value = sessionId;
-      error.value = "此会话已隔离，历史消息仍可查看。请核实已提交业务的状态后新建会话。";
-    }
     if (replay.events.some((event) => event.kind === "session.closed"
       || (event.kind === "session.cancelled" && event.payload.mode === "hard"))) {
       terminalSessionId.value = sessionId;
       error.value = terminalSessionMessage;
+    }
+    if (replay.conversation.execution_state === "isolated") {
+      terminalSessionId.value = sessionId;
+      error.value = "此会话已隔离，历史消息仍可查看。请核实已提交业务的状态后新建会话。";
     }
     if (updateRoute) await router.replace({ path: "/agent", query: { session: sessionId } });
     const lastSequence = replay.events.reduce((maximum, event) => Math.max(maximum, event.sequence), 0);
