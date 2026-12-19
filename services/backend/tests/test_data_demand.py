@@ -1285,7 +1285,8 @@ def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(
         marker = row["settlement_json"]["fund_demand_refusal_marker"]
         with pytest.raises(AgentConflict, match="does not match ingress"):
             _validate_marker(row, {**marker, "verified_sessions": 41})
-        with pytest.raises(AgentConflict, match="already rejected"):
+        from app.data_demand import DataDemandConflict
+        with pytest.raises(DataDemandConflict, match="already rejected"):
             require_no_fund_refusal(connection, row["mcp_request_id"])
     accepted = submit("2026-10-20")  # Exactly 40 sessions.
     assert accepted["auto_continuation"]["status"] == "waiting"
