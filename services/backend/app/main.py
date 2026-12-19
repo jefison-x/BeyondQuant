@@ -2396,8 +2396,9 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                     continuation = research_data_continuation_store.watch(
                         connection, demand_id, source, observation_id, arguments_sha256,
                     )
-                    from .fund_demand_refusal import require_no_fund_refusal
-                    require_no_fund_refusal(connection, observation_id)
+                    if preparation_scope in FUND_RESEARCH_KINDS and not fund_event_scope:
+                        from .fund_demand_refusal import require_no_fund_refusal
+                        require_no_fund_refusal(connection, observation_id)
 
             if macro:
                 macro_projection, requirement = macro_scope(scope_payload)
