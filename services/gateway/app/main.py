@@ -3818,6 +3818,9 @@ def _restore_product_session(
                     f"/internal/runtime/sessions/{session.session_id}/recovery-binding", timeout=5.0,
                 )
             except HTTPException as binding_error:
+                product_error = _product_session_conflict(binding_error, message_saved=False)
+                if product_error is not None:
+                    raise product_error from None
                 if binding_error.status_code != 404:
                     raise
                 if required_recovery_state is not None:
@@ -4205,6 +4208,28 @@ def _is_lost_runtime_session(error: HTTPException) -> bool:
     )
 
 
+def _product_session_conflict(error: HTTPException, *, message_saved: bool) -> ProductError | None:
+    """Expose only exact, known Runtime conflicts without private binding details."""
+    if error.status_code != 409:
+        return None
+    detail = getattr(error, "adapter_conflict_detail", None)
+    if not isinstance(detail, str):
+        return None
+    saved = "消息已保存。" if message_saved else "本次输入尚未提交。"
+    if detail in {"workspace has an unsettled Agent turn", "workspace Agent execution slot is busy"}:
+        return ProductError(409, "agent_workspace_busy",
+                            saved + "工作区有轮次正在执行或等待结算，请稍后手动操作。")
+    if detail == "workspace Agent execution requires reconciliation":
+        return ProductError(409, "agent_workspace_reconciliation_required",
+                            saved + "工作区运行状态尚待核验，请稍后查看状态，勿重复发送。")
+    if detail in {"ACP recovery is blocked by unconfirmed process cleanup",
+                  "ACP recovery is blocked until prior process exit is confirmed",
+                  "session isolated after verified interruption"}:
+        return ProductError(409, "agent_session_recovery_blocked",
+                            saved + "当前会话无法安全接续，历史仍可查看。核实业务状态后可新建会话。")
+    return None
+
+
 def _raise_agent_session_interrupted() -> None:
     raise ProductError(
         409,
@@ -4549,6 +4574,8 @@ def _conversation_status_for_runtime_session(session: ProductSession) -> object:
 def _public_conversation_status(conversation: dict, principal: Principal,
                                 verified_boot: str | None, hard_terminal: str | None = None) -> str:
     """Only a verified current Adapter binding can support an active claim."""
+    if conversation.get("execution_state") == "isolated":
+        return "interrupted"
     stored = conversation.get("status")
     if stored != "active":
         return str(stored or "unknown")
@@ -4596,6 +4623,7 @@ def list_product_sessions(
                 item.get("status"))
         sessions.append({
             "session_id": item["conversation_id"],
+            **({"execution_state": "isolated"} if item.get("execution_state") == "isolated" else {}),
             "trace_id": item["trace_id"],
             "title": item["title"],
             "status": _public_conversation_status(item, principal, verified_boot, hard_terminal),
@@ -4633,6 +4661,7 @@ def get_product_session(session_id: str, request: Request) -> dict[str, object]:
     ]
     public = {
         "session_id": session_id,
+        **({"execution_state": "isolated"} if conversation.get("execution_state") == "isolated" else {}),
         "trace_id": conversation.get("trace_id"),
         "title": conversation.get("title"),
         "status": _public_conversation_status(
@@ -4813,6 +4842,9 @@ def submit_product_turn(
             except HTTPException as exc:
                 if _is_lost_runtime_session(exc):
                     _raise_agent_session_interrupted()
+                product_error = _product_session_conflict(exc, message_saved=True)
+                if product_error is not None:
+                    raise product_error from None
                 if exc.status_code == 409 and _transient_root_conflict(exc):
                     conflict = exc
                     continue

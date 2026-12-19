@@ -388,6 +388,44 @@ describe("AgentView", () => {
     wrapper.unmount();
   });
 
+  it("opens an isolated conversation as read-only with its history", async () => {
+    getAgentSession.mockResolvedValue({
+      conversation: { session_id: "session-1", trace_id: "trace-1", execution_state: "isolated" },
+      messages: [{ message_id: "message-1", sequence: 1, role: "user", content: "历史问题",
+        created_at: "2026-11-23T00:00:00Z" }],
+      events: [],
+    });
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as unknown as { prompt: string; send: () => Promise<void>;
+      sessionContinuationBlocked: boolean };
+    expect(view.sessionContinuationBlocked).toBe(true);
+    expect(wrapper.text()).toContain("历史问题");
+    expect(wrapper.text()).toContain("此会话已隔离");
+    view.prompt = "新问题";
+    await view.send();
+    expect(submitTurn).not.toHaveBeenCalled();
+    expect(resumeSession).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("keeps a saved busy message without offering an automatic resend", async () => {
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as unknown as { prompt: string; send: () => Promise<void> };
+    submitTurn.mockRejectedValueOnce(new AgentRequestError(
+      "消息已保存。工作区有其他轮次正在执行，请稍后手动操作。", 409, "agent_workspace_busy",
+    ));
+    view.prompt = "新的问题";
+    await view.send();
+    await flushPromises();
+    expect(view.prompt).toBe("");
+    expect(submitTurn).toHaveBeenCalledTimes(1);
+    expect(useAgentStore().messages.some(message => message.text === "新的问题")).toBe(true);
+    expect(wrapper.text()).toContain("消息已保存");
+    wrapper.unmount();
+  });
+
   it("does not resend after a turn is rejected because its session ended", async () => {
     const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
     await flushPromises();

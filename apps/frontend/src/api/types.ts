@@ -42,6 +42,7 @@ export interface ProductDataStatus {
 }
 
 export interface AgentSession {
+  execution_state?: "isolated";
   session_id: string;
   trace_id: string;
   status?: string;

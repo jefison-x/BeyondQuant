@@ -71,6 +71,9 @@ const activeRunId = ref("");
 const agentMessageRunIds = new WeakMap<object, string>();
 const terminalSessionMessage = "当前会话无法安全接续。历史消息仍可查看；核实已提交业务的状态后，请新建会话继续。";
 const softCancelWaitingMessage = "已请求停止本轮；这只停止当前回复，独立后台任务可能稍后接续。可在智能助手偏好中关闭后续自动接续。正在等待原轮次结算，确认后可在此会话继续。不会自动重发原输入。";
+const savedPromptConflictCodes = new Set([
+  "agent_workspace_busy", "agent_workspace_reconciliation_required", "agent_session_recovery_blocked",
+]);
 const terminalSessionCodes = new Set(["agent_session_interrupted", "agent_session_failed", "agent_session_recovery_blocked"]);
 // A known, fully-settled model-budget exhaustion closes the failed root but
 // leaves the live conversation promptable. The browser must not treat it as a
@@ -409,6 +412,10 @@ async function openSession(sessionId: string, updateRoute = true, strictRequest 
         || !activeRunId.value || runId === activeRunId.value;
       if (terminal && matchesActiveRun && matchesDiscardedRun) activeRunId.value = "";
     }
+    if (replay.conversation.execution_state === "isolated") {
+      terminalSessionId.value = sessionId;
+      error.value = "此会话已隔离，历史消息仍可查看。请核实已提交业务的状态后新建会话。";
+    }
     if (replay.events.some((event) => event.kind === "session.closed"
       || (event.kind === "session.cancelled" && event.payload.mode === "hard"))) {
       terminalSessionId.value = sessionId;
@@ -596,7 +603,16 @@ async function send(value = prompt.value) {
       terminalSessionId.value = pendingSession;
       stopStream();
       stopReconciliation();
-      error.value = terminalSessionMessage;
+      error.value = pendingMessage && exc.code === "agent_session_recovery_blocked"
+        ? "消息已保存。当前会话无法安全接续，历史仍可查看。核实业务状态后请新建会话。"
+        : terminalSessionMessage;
+    }
+    if (exc instanceof AgentRequestError && exc.status === 409
+        && savedPromptConflictCodes.has(exc.code ?? "")
+        && pendingMessage && agent.activeSessionId === pendingSession) {
+      // These codes are emitted after the catalog confirms the message write.
+      // Keep the visible message, and avoid inviting a duplicate submission.
+      prompt.value = "";
     }
     if (exc instanceof Error && "code" in exc && exc.code === "chat_maintenance"
         && pendingMessage && agent.activeSessionId === pendingSession) {
@@ -868,7 +884,7 @@ onBeforeUnmount(() => {
     />
     <footer class="composer-wrap">
       <form class="agent-composer" @submit.prevent="send()">
-        <el-input ref="composerInput" v-model="prompt" class="composer-input" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" placeholder="向小巴描述你的投研问题…" :disabled="loading || requestedSessionUnavailable" @keydown="handleComposerKeydown" />
+        <el-input ref="composerInput" v-model="prompt" class="composer-input" type="textarea" :autosize="{ minRows: 1, maxRows: 6 }" placeholder="向小巴描述你的投研问题…" :disabled="loading || requestedSessionUnavailable || sessionContinuationBlocked" @keydown="handleComposerKeydown" />
         <el-button
           v-if="runActive"
           class="composer-action composer-stop"
