@@ -101,17 +101,26 @@ def _snapshot(store, c, proof):
     for table in ("agent_acp_domain_call_observations", "agent_domain_call_evidence",
                   "agent_domain_call_claims", "agent_domain_correction_buckets", "research_judgment_acp_roots"):
         _require(not fetch_one(c, f"SELECT 1 FROM {table} WHERE root_run_id=:root LIMIT 1 FOR UPDATE", args))
-    _require(not fetch_one(c, "SELECT 1 FROM research_data_continuations WHERE source_root_id=:root FOR UPDATE", args))
+    _require(not fetch_one(c, """SELECT 1 FROM research_data_continuations
+        WHERE source_root_id=:root OR dispatch_root_id=:root OR
+          (workspace_id=:workspace AND session_id=:session AND status IN ('waiting','dispatching','bound'))
+        LIMIT 1 FOR UPDATE""", args))
     _require(not fetch_one(c, """SELECT 1 FROM data_demands WHERE workspace_id=:workspace
         AND session_id=:session LIMIT 1 FOR UPDATE""", args))
     tools = execute(c, """SELECT * FROM agent_acp_tool_ingress_observations
         WHERE root_run_id=:root ORDER BY sequence FOR UPDATE""", args)
     refusals = {}
     if tools:
-        _require(all(t["tool_name"] == "byq_data_demand_create" for t in tools))
+        _require(all(t["tool_name"] == "byq_data_demand_create"
+                     and all(t[k] == v for k, v in identity.items())
+                     and t["agent_run_id"] == run["run_id"]
+                     and t["actor_principal"] == run["actor_principal"]
+                     and t["dsh_run_id"] == s["generation_id"]
+                     and all(t[k] == s[k] for k in ("workspace_id", "session_id", "owner_principal", "trace_id"))
+                     for t in tools))
         from .fund_demand_refusal import verify_fund_demand_refusals
         refusals = verify_fund_demand_refusals(c, root)
-        _require(refusals)
+        _require(refusals["count"] == len(tools))
     terminal = store._acp_terminal_evidence_snapshot(c, root)
     _require(terminal["terminal_unknown_claim_count"] == 0)
     # The isolated flag changes at prepare; no other conversation field may drift.

@@ -160,3 +160,42 @@ def test_unproven_roots_never_handoff(tmp_path, monkeypatch, case):
     isolation.isolate_previous(adapter, candidate)
     assert not calls
     assert not path.with_suffix(".isolation-ack").exists()
+
+
+def test_cleanup_signature_required_before_backend_contact(tmp_path, monkeypatch):
+    import hmac
+    import os
+    from app.acp_product_slot_client import read_product_cleanup_receipt_with_sha256
+    from packages.contracts.acp_product_slot import (
+        PRODUCT_CLEANUP_RECEIPT_DIRECTORY, PRODUCT_CLEANUP_RECEIPT_SCHEMA,
+        PRODUCT_RUNNER_REPLY_HMAC_PREFIX, product_scope_digest,
+    )
+
+    adapter, candidate, path = setup_old(tmp_path, monkeypatch)
+    scope = isolation.scope_from_binding(json.loads(path.read_bytes()))
+    directory = tmp_path / PRODUCT_CLEANUP_RECEIPT_DIRECTORY
+    directory.mkdir()
+    target = directory / (product_scope_digest(scope) + ".json")
+    control = os.urandom(32)
+    receipt = dict(scope, schema_version=PRODUCT_CLEANUP_RECEIPT_SCHEMA,
+                   scope_digest=product_scope_digest(scope), runner_instance_id="a"*64,
+                   cleanup="proven", reason="process_exit", code=0, signal=None)
+    mac = hmac.new(control, PRODUCT_RUNNER_REPLY_HMAC_PREFIX + isolation.canonical_product_json(receipt),
+                   "sha256").hexdigest()
+    adapter._compatibility.product_slots.verify_local_validation_cleanup = (
+        lambda expected: read_product_cleanup_receipt_with_sha256(tmp_path, control, expected))
+    seen = []
+    def reject_at_prepare(adapter, workspace, body, secret):
+        seen.append(body["stage"])
+        raise ValueError("stop after verification")
+    monkeypatch.setattr(isolation, "_request", reject_at_prepare)
+    target.write_bytes(isolation.canonical_product_json(dict(receipt, mac="0"*64)))
+    isolation.isolate_previous(adapter, candidate)
+    assert not seen
+    target.write_bytes(isolation.canonical_product_json(dict(receipt, mac=mac)))
+    isolation.isolate_previous(adapter, candidate)
+    assert seen == ["prepare"]
+    assert not path.with_suffix(".isolation-ack").exists()
+    monkeypatch.delenv("BYQ_SESSION_ISOLATION_KEY")
+    isolation.isolate_previous(adapter, candidate)
+    assert seen == ["prepare"]

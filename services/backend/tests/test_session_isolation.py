@@ -102,3 +102,63 @@ def test_unresolved_tool_cannot_be_ignored(case):
     with pytest.raises(AgentConflict):
         request(proof)
     assert "execution_state" not in catalog.get(ctx["x-byq-owner-principal"], cid)
+
+
+def test_exact_pre_submit_refusal_preserves_unknown(case, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from tests.test_acp_domain_call_proof import _settle_tool
+    from tests.test_fund_research import _Provider
+
+    store, catalog, ctx, identity, proof, request, cid = case
+    monkeypatch.setattr(main, "MCP_BACKEND_PROOF_TOKEN", "synthetic-fund-proof")
+    main.market_automation_store.refresh_calendar(
+        _Provider(), start_date="20261016", end_date="20261214", only_missing=True)
+    args = dict(scope_kind="capability", purpose="research", capability_id="fund_nav_research",
+                symbols=["015915.OF"], start_date="2026-10-16", end_date="2026-12-14",
+                idempotency_key="refusal-isolation")
+    ingress = _observe_tool(store, ctx, identity, "byq_data_demand_create", args)
+    response = TestClient(main.app).post("/v1/agent/data-demands", json=args, headers={
+        **ctx, "authorization": "Bearer synthetic-fund-proof", "x-byq-root-run-id": identity["root_run_id"],
+        "x-byq-acp-origin": "root", "x-byq-acp-depth": "0",
+        "x-byq-acp-native-root-session-id": identity["native_root_session_id"],
+        "x-byq-acp-native-agent-session-id": identity["native_agent_session_id"],
+        "x-byq-acp-native-parent-session-id": "", "x-byq-acp-observation-id": ingress["mcp_request_id"],
+    })
+    assert response.status_code == 202 and response.json()["preparation"]["status"] == "fund_too_many_sessions"
+    _settle_tool(store, ctx, identity, ingress, outcome="unknown")
+    store.rotate_runtime_authority(proof["boot_id"])
+    prepared = request(proof)
+    assert request(finalize(proof, prepared))["status"] == "isolated"
+    assert store._fetch_one("SELECT status FROM agent_acp_tool_ingress_observations WHERE mcp_request_id=:id",
+                            {"id": ingress["mcp_request_id"]}) == {"status": "unknown"}
+    assert main.market_automation_store.claim_data_repair() is None
+
+
+def test_snapshot_change_during_handoff_keeps_fence(case):
+    store, catalog, ctx, identity, proof, request, cid = case
+    store.rotate_runtime_authority(proof["boot_id"])
+    prepared = request(proof)
+    store._execute("UPDATE agent_runs SET version=version+1 WHERE root_run_id=:root",
+                   {"root": identity["root_run_id"]})
+    with pytest.raises(AgentConflict):
+        request(finalize(proof, prepared))
+    assert store._fetch_one("SELECT status FROM agent_session_isolations WHERE root_run_id=:root",
+                            {"root": identity["root_run_id"]}) == {"status": "prepared"}
+
+
+def test_concurrent_prepare_and_recovery_after_next_boot(case):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store, catalog, ctx, identity, proof, request, cid = case
+    store.rotate_runtime_authority(proof["boot_id"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(request, (proof, proof))
+    assert first == second
+    proof["boot_id"] = uuid4().hex
+    proof["session_id"] = "different-candidate"
+    store.rotate_runtime_authority(proof["boot_id"])
+    assert request(proof) == first
+    assert request(finalize(proof, first))["status"] == "isolated"
+    assert store._fetch_one("SELECT count(*) AS n FROM agent_session_isolations WHERE root_run_id=:id",
+                            {"id": identity["root_run_id"]})["n"] == 1
