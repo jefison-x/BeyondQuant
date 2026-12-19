@@ -841,6 +841,19 @@ def workspace_agent_admission(workspace_id: str, root_run_id: str, session_id: s
         runner_identity_json=runner_identity, operator_scope_json=operator_scope))
 
 
+@app.post("/internal/runtime-authority/workspaces/{workspace_id}/session-isolation/{stage}")
+def handoff_session_isolation(workspace_id: str, stage: str, payload: dict[str, Any], request: Request):
+    from .session_isolation import isolate
+
+    _require_runtime_authority_bearer(request)
+    if request.headers.get("x-byq-actor-principal"):
+        raise HTTPException(status_code=403, detail="private runtime context required")
+    return _agent_call(lambda: isolate(
+        agent_store, workspace=workspace_id, stage=stage, envelope=payload,
+        owner=request.headers.get("x-byq-owner-principal"),
+        boot=request.headers.get("x-byq-runtime-boot-id")))
+
+
 @app.post("/internal/runtime-authority/roots/{root_run_id}/transfer")
 def transfer_runtime_root_authority(root_run_id: str, payload: dict[str, Any], request: Request) -> dict[str, object]:
     _require_runtime_authority_bearer(request)
