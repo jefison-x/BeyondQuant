@@ -612,6 +612,7 @@ export interface OperationsStatus {
     secrets_exposed: false;
   };
   agents: {
+    session_isolation?: { awaiting_ack: number; isolated: number; unverified: number };
     status_groups: Array<Record<string, string | number>>;
     recent_runs: OperationsRun[];
   };

@@ -275,6 +275,7 @@ def init() -> None:
         "BYQ_MCP_TOKEN": secrets.token_hex(32),
         "BYQ_PRODUCT_TOKEN": secrets.token_hex(32),
         "BYQ_RUNTIME_AUTHORITY_TOKEN": secrets.token_hex(32),
+        "BYQ_SESSION_ISOLATION_KEY": secrets.token_hex(32),
         "BYQ_RUNTIME_JUDGMENT_TOKEN": secrets.token_hex(32),
         "BYQ_ACP_PRODUCT_RUNNER_CONTROL_SECRET": secrets.token_hex(32),
         "BYQ_ACP_JUDGMENT_RUNNER_CONTROL_SECRET": secrets.token_hex(32),
