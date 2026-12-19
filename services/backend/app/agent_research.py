@@ -3859,6 +3859,19 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
         return fetch_one(connection, """SELECT boot_id, epoch, receipt_json
             FROM agent_runtime_authority_current WHERE authority_key='current'""" + suffix)
 
+    @staticmethod
+    def _workspace_roots_allow_start(connection, workspace: str, root_run_id: str) -> bool:
+        """Both versions first verify candidate identity under the authority lock.
+
+        Revocation alone is not closure. The Runner separately enforces capacity.
+        """
+        blocked = fetch_one(connection, """SELECT EXISTS (
+            SELECT 1 FROM agent_runtime_turns
+            WHERE workspace_id=:workspace AND root_run_id<>:root
+              AND (status='active' OR authority_status<>'closed')
+        ) AS blocked""", {"workspace": workspace, "root": root_run_id})
+        return not bool(blocked["blocked"])
+
     def workspace_agent_admission(self, *, owner_principal: object, workspace_id: object,
                                   root_run_id: object, session_id: object,
                                   boot_id: object) -> dict[str, object]:
@@ -3885,14 +3898,10 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                     or current["authority_boot_id"] != boot
                     or current["status"] != "active" or current["authority_status"] != "active"):
                 raise AgentConflict("candidate root has no current workspace authority")
-            blocked = fetch_one(connection, """SELECT EXISTS (
-                SELECT 1 FROM agent_runtime_turns
-                WHERE workspace_id=:workspace AND root_run_id<>:root
-                  AND (status='active' OR authority_status<>'closed')
-            ) AS blocked""", {"workspace": workspace, "root": root_run_id})
+            can_start = self._workspace_roots_allow_start(connection, workspace, root_run_id)
         return {"schema_version": "byq-workspace-agent-admission.v1", "workspace_id": workspace,
                 "boot_id": boot, "root_run_id": root_run_id,
-                "can_start": not bool(blocked["blocked"])}
+                "can_start": can_start}
 
     @staticmethod
     def _qualified_admission_operator(actor_principal: object) -> dict[str, object]:
@@ -4235,12 +4244,7 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
             operator_binding = self._qualified_admission_start_binding(
                 connection, workspace_id=workspace, runner_identity=identity,
             )
-            blocked = fetch_one(connection, """SELECT EXISTS (
-                SELECT 1 FROM agent_runtime_turns
-                WHERE workspace_id=:workspace AND root_run_id<>:root
-                  AND (status='active' OR authority_status<>'closed')
-            ) AS blocked""", {"workspace": workspace, "root": root_run_id})
-            can_start = not bool(blocked["blocked"])
+            can_start = self._workspace_roots_allow_start(connection, workspace, root_run_id)
             authority_epoch = authority["epoch"]
 
         return {
