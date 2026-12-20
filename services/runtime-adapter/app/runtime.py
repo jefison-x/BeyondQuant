@@ -1761,6 +1761,9 @@ class RuntimeAdapter:
                                     else:
                                         self._remove_prestart_acp_binding(
                                             record, expected_sha256=prestart_binding_sha256)
+                                    # A later release must not persist a new binding
+                                    # for the first root that never reached START.
+                                    record.authority_epoch = prestart_runtime_restore["authority_epoch"]
                                 elif qualified_prebind:
                                     for name, value in prestart_runtime_restore.items():
                                         setattr(record, name, value)

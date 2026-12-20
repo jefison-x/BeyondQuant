@@ -152,6 +152,30 @@ def slot_runtime(monkeypatch, tmp_path):
             pass
 
 
+def test_release_after_denied_first_prompt_does_not_recreate_binding(slot_runtime, monkeypatch):
+    runtime, compatibility, _ = slot_runtime
+    fixture = sys.modules["_acp_prepared_guard_slot_fixture"]
+    session = "denied-before-release"
+    monkeypatch.setattr(compatibility.product_slots, "configured_workspaces", lambda: ("workspace_slot_a",))
+    fixture._create(runtime, session, "workspace_slot_a")
+    record = runtime._get(session)
+    path = runtime._acp_binding_path(session, record.workspace_id)
+
+    def reject(_record, _root):
+        raise fixture.SessionConflict("workspace has an unsettled Agent turn")
+
+    runtime._require_group_admission = reject
+    for _ in range(2):
+        with pytest.raises(fixture.SessionConflict, match="unsettled Agent turn"):
+            runtime.submit_prompt(session, "first attempt", conversation_context=[])
+        assert not path.exists()
+    assert compatibility.start_attempts == []
+    runtime.release_session(session, preserve_conversation=True)
+    assert not path.exists()
+    with pytest.raises(KeyError):
+        runtime.recovery_binding(session)
+
+
 def test_group_admission_rejection_retires_guard_and_allows_retry(slot_runtime):
     runtime, compatibility, registry = slot_runtime
     fixture_module = sys.modules["_acp_prepared_guard_slot_fixture"]
