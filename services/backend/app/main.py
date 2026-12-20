@@ -841,6 +841,19 @@ def workspace_agent_admission(workspace_id: str, root_run_id: str, session_id: s
         runner_identity_json=runner_identity, operator_scope_json=operator_scope))
 
 
+@app.post("/internal/runtime-authority/workspaces/{workspace_id}/session-isolation/{stage}")
+def handoff_session_isolation(workspace_id: str, stage: str, payload: dict[str, Any], request: Request):
+    from .session_isolation import isolate
+
+    _require_runtime_authority_bearer(request)
+    if request.headers.get("x-byq-actor-principal"):
+        raise HTTPException(status_code=403, detail="private runtime context required")
+    return _agent_call(lambda: isolate(
+        agent_store, workspace=workspace_id, stage=stage, envelope=payload,
+        owner=request.headers.get("x-byq-owner-principal"),
+        boot=request.headers.get("x-byq-runtime-boot-id")))
+
+
 @app.post("/internal/runtime-authority/roots/{root_run_id}/transfer")
 def transfer_runtime_root_authority(root_run_id: str, payload: dict[str, Any], request: Request) -> dict[str, object]:
     _require_runtime_authority_bearer(request)
@@ -2383,6 +2396,9 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                     continuation = research_data_continuation_store.watch(
                         connection, demand_id, source, observation_id, arguments_sha256,
                     )
+                    if preparation_scope in FUND_RESEARCH_KINDS and not fund_event_scope:
+                        from .fund_demand_refusal import require_no_fund_refusal
+                        require_no_fund_refusal(connection, observation_id)
 
             if macro:
                 macro_projection, requirement = macro_scope(scope_payload)
@@ -2404,6 +2420,7 @@ def create_agent_data_demand(payload: dict[str, Any], request: Request) -> dict[
                 result, created = _submit_conversation_fund_preparation(
                     scope_payload, scoped, kind=preparation_scope,
                     idempotency_key=payload["idempotency_key"], on_submit=on_submit,
+                    on_refusal=lambda assessment: _record_fund_refusal(request, payload, source, observation_id, assessment),
                 )
             elif industry_scope:
                 result, created = _submit_conversation_industry_preparation(
@@ -2854,8 +2871,29 @@ def _submit_conversation_fund_event_preparation(
     )
 
 
+def _record_fund_refusal(request, payload, source, observation_id, assessment):
+    from .fund_demand_refusal import record_fund_demand_refusal
+
+    depth = request.headers.get("x-byq-acp-depth")
+    if depth != "0" or any(name not in request.headers for name in _ACP_RUN_HEADERS):
+        raise HTTPException(status_code=403, detail="exact root ACP identity required")
+    identity = {
+        "root_run_id": source["root"], "runtime_boot_id": source["boot_id"],
+        "native_root_session_id": request.headers.get("x-byq-acp-native-root-session-id"),
+        "native_agent_session_id": request.headers.get("x-byq-acp-native-agent-session-id"),
+        "native_parent_session_id": request.headers.get("x-byq-acp-native-parent-session-id") or None,
+        "origin": request.headers.get("x-byq-acp-origin"), "depth": 0,
+    }
+    from .agent_research import AgentConflict, AgentUnauthorized
+    try:
+        record_fund_demand_refusal(agent_store, payload=payload, assessment=assessment,
+            trusted_scope=source, trusted_identity=identity, observation_id=observation_id)
+    except (AgentConflict, AgentUnauthorized) as error:
+        raise HTTPException(status_code=409, detail="fund preparation evidence unavailable") from error
+
+
 def _submit_conversation_fund_preparation(
-    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit,
+    payload: dict[str, Any], context: dict[str, str], *, kind: str, idempotency_key: str, on_submit, on_refusal=None,
 ) -> tuple[dict[str, object], bool]:
     requirement = fund_preparation_requirement({
         "scope_kind": kind, "start_date": payload.get("start_date"), "end_date": payload.get("end_date"),
@@ -2872,6 +2910,8 @@ def _submit_conversation_fund_preparation(
     if requirement["end_date"] >= datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d"):
         return {"request_id": None, "status": "not_published", "scope": scope}, False
     assessment = market_readiness_store.assess(requirement)
+    if assessment.get("state") == "fund_too_many_sessions" and on_refusal is not None:
+        on_refusal(assessment)
     if assessment.get("state") in {
         "ready", "no_sessions", "insufficient_sessions", "not_published", "fund_too_many_sessions",
     }:

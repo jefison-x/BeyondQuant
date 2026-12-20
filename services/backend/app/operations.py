@@ -305,6 +305,14 @@ class OperationsStore(PgStoreMixin):
                     """SELECT (SELECT COUNT(*) FROM model_profiles)::bigint AS profiles,
                               (SELECT COUNT(*) FROM agent_model_bindings)::bigint AS bindings""",
                 ) or {}
+                isolation = fetch_one(connection, """SELECT
+                    count(*) FILTER (WHERE i.status='prepared') AS awaiting_ack,
+                    count(*) FILTER (WHERE i.status='isolated') AS isolated,
+                    count(*) FILTER (WHERE t.authority_status='authority_revoked_unconfirmed'
+                                     AND i.status IS NULL) AS unverified
+                    FROM agent_runtime_turns t LEFT JOIN agent_session_isolations i
+                    ON i.root_run_id=t.root_run_id
+                    WHERE t.authority_status='authority_revoked_unconfirmed' OR i.status IS NOT NULL""")
                 agent_status = execute(
                     connection,
                     """SELECT role_id, status, COUNT(*)::bigint AS count
@@ -510,6 +518,7 @@ class OperationsStore(PgStoreMixin):
             },
             "agents": {
                 "status_groups": agent_status,
+                "session_isolation": isolation,
                 "recent_runs": recent_runs,
             },
             "graphs": {

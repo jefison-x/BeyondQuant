@@ -548,6 +548,9 @@ def _local_validation_reservation_from_audit_row(row: dict[str, Any] | None,
 
 
 def _require_local_validation_root_unfenced(connection: Any, root_run_id: str) -> None:
+    if fetch_one(connection, "SELECT 1 FROM agent_session_isolations WHERE root_run_id=:id",
+                 {"id": root_run_id}):
+        raise AgentConflict("session isolated after verified interruption")
     row = fetch_one(connection, """SELECT a.*,r.root_run_id AS audit_root_run_id
         FROM agent_audit a JOIN agent_runs r ON r.run_id=a.run_id WHERE a.audit_id=:id""",
         {"id": local_validation_reconciliation_audit_id(root_run_id)})
@@ -995,6 +998,15 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
     """Durable BYQ store for agent runs, approvals, and bounded audit events (ADR-0016 PG)."""
 
     SCHEMA_DDL: list[str] = [
+        """CREATE TABLE IF NOT EXISTS agent_session_isolations (
+            root_run_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
+            session_id TEXT NOT NULL UNIQUE, operation_id TEXT NOT NULL UNIQUE,
+            snapshot_sha256 TEXT NOT NULL, ack_sha256 TEXT,
+            status TEXT NOT NULL CHECK(status IN ('prepared','isolated')),
+            prepared_at TIMESTAMPTZ NOT NULL DEFAULT now(), closed_at TIMESTAMPTZ,
+            CHECK ((status='prepared' AND ack_sha256 IS NULL AND closed_at IS NULL)
+                OR (status='isolated' AND ack_sha256 IS NOT NULL AND closed_at IS NOT NULL))
+        )""",
         """
         CREATE TABLE IF NOT EXISTS agent_runs (
             run_id TEXT PRIMARY KEY,
@@ -3859,6 +3871,19 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
         return fetch_one(connection, """SELECT boot_id, epoch, receipt_json
             FROM agent_runtime_authority_current WHERE authority_key='current'""" + suffix)
 
+    @staticmethod
+    def _workspace_roots_allow_start(connection, workspace: str, root_run_id: str) -> bool:
+        """Both versions first verify candidate identity under the authority lock.
+
+        Revocation alone is not closure. The Runner separately enforces capacity.
+        """
+        blocked = fetch_one(connection, """SELECT EXISTS (
+            SELECT 1 FROM agent_runtime_turns
+            WHERE workspace_id=:workspace AND root_run_id<>:root
+              AND (status='active' OR authority_status<>'closed')
+        ) AS blocked""", {"workspace": workspace, "root": root_run_id})
+        return not bool(blocked["blocked"])
+
     def workspace_agent_admission(self, *, owner_principal: object, workspace_id: object,
                                   root_run_id: object, session_id: object,
                                   boot_id: object) -> dict[str, object]:
@@ -3885,14 +3910,13 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                     or current["authority_boot_id"] != boot
                     or current["status"] != "active" or current["authority_status"] != "active"):
                 raise AgentConflict("candidate root has no current workspace authority")
-            blocked = fetch_one(connection, """SELECT EXISTS (
-                SELECT 1 FROM agent_runtime_turns
-                WHERE workspace_id=:workspace AND root_run_id<>:root
-                  AND (status='active' OR authority_status<>'closed')
-            ) AS blocked""", {"workspace": workspace, "root": root_run_id})
+            if fetch_one(connection, "SELECT 1 FROM agent_session_isolations WHERE session_id=:session",
+                         {"session": session}):
+                raise AgentConflict("session isolated after verified interruption")
+            can_start = self._workspace_roots_allow_start(connection, workspace, root_run_id)
         return {"schema_version": "byq-workspace-agent-admission.v1", "workspace_id": workspace,
                 "boot_id": boot, "root_run_id": root_run_id,
-                "can_start": not bool(blocked["blocked"])}
+                "can_start": can_start}
 
     @staticmethod
     def _qualified_admission_operator(actor_principal: object) -> dict[str, object]:
@@ -4235,12 +4259,10 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
             operator_binding = self._qualified_admission_start_binding(
                 connection, workspace_id=workspace, runner_identity=identity,
             )
-            blocked = fetch_one(connection, """SELECT EXISTS (
-                SELECT 1 FROM agent_runtime_turns
-                WHERE workspace_id=:workspace AND root_run_id<>:root
-                  AND (status='active' OR authority_status<>'closed')
-            ) AS blocked""", {"workspace": workspace, "root": root_run_id})
-            can_start = not bool(blocked["blocked"])
+            if fetch_one(connection, "SELECT 1 FROM agent_session_isolations WHERE session_id=:session",
+                         {"session": session}):
+                raise AgentConflict("session isolated after verified interruption")
+            can_start = self._workspace_roots_allow_start(connection, workspace, root_run_id)
             authority_epoch = authority["epoch"]
 
         return {

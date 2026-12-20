@@ -42,6 +42,7 @@ export interface ProductDataStatus {
 }
 
 export interface AgentSession {
+  execution_state?: "isolated";
   session_id: string;
   trace_id: string;
   status?: string;
@@ -611,6 +612,7 @@ export interface OperationsStatus {
     secrets_exposed: false;
   };
   agents: {
+    session_isolation?: { awaiting_ack: number; isolated: number; unverified: number };
     status_groups: Array<Record<string, string | number>>;
     recent_runs: OperationsRun[];
   };

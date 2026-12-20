@@ -1726,7 +1726,7 @@ class DomainCallEvidenceMixin:
     def _public_acp_tool_ingress_settlement(settlement: dict) -> dict:
         """Keep the pre-insert proof private while preserving the existing wire projection."""
         return {key: value for key, value in settlement.items()
-                if key != "audit_validation_refusal_marker"}
+                if key not in {"audit_validation_refusal_marker", "fund_demand_refusal_marker"}}
 
     def _verify_acp_authorization_denial_receipt(self, connection, receipt: object,
                                                 ingress: dict) -> dict:
@@ -1857,6 +1857,13 @@ class DomainCallEvidenceMixin:
                 raise AgentConflict("ACP tool ingress settlement does not match the exact receipt")
             if row["status"] == "unknown" and outcome == "denied":
                 raise AgentConflict("unknown ACP tool ingress cannot be rewritten as a known denial")
+            from .fund_demand_refusal import _MARKER as fund_marker_key, _validate_marker as verify_fund_marker
+            stored = row.get("settlement_json")
+            fund_marker = stored.get(fund_marker_key) if isinstance(stored, dict) else None
+            if isinstance(stored, dict) and fund_marker_key in stored:
+                verify_fund_marker(row, fund_marker)
+                if outcome == "denied":
+                    raise AgentConflict("fund preparation refusal cannot use another denial type")
             audit_marker = self._acp_audit_refusal_marker(row)
             if audit_marker is not None:
                 stored_refusal = (audit_marker.get("refusal_receipt")
@@ -1907,8 +1914,11 @@ class DomainCallEvidenceMixin:
                 receipt["refusal_receipt_sha256"] = denial_receipt["receipt_sha256"]
             receipt.update(versions)
             stored_status = "settled" if outcome == "denied" else outcome
-            stored_receipt = ({**receipt, "audit_validation_refusal_marker": audit_marker}
-                              if audit_marker is not None else receipt)
+            stored_receipt = {**receipt}
+            if audit_marker is not None:
+                stored_receipt["audit_validation_refusal_marker"] = audit_marker
+            if fund_marker is not None:
+                stored_receipt[fund_marker_key] = fund_marker
             execute(connection, """UPDATE agent_acp_tool_ingress_observations
                 SET status=:status,settlement_json=CAST(:settlement AS jsonb),settled_at=CURRENT_TIMESTAMP
                 WHERE mcp_request_id=:id AND status='pending'""",

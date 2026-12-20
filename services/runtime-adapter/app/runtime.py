@@ -105,6 +105,7 @@ from packages.contracts.continuation_request import (
 )
 
 from .contracts import WorkflowTraceEvent, make_workflow_trace_event, validate_workflow_trace_event
+from . import session_isolation
 from .child_lease import ChildLease
 from .normalization import close_public_activities
 from .compat import (
@@ -1535,6 +1536,9 @@ class RuntimeAdapter:
                     f"session {session_id} cannot accept a prompt in state {record.status}"
                 )
             if self._acp_product_slots and record.workspace_id:
+                session_isolation.assert_not_isolated(self, record.session_id, record.workspace_id)
+                if budget is None and task_ready_budget is None and research_data_continuation_id is None:
+                    session_isolation.isolate_previous(self, record)
                 # Reject before either lazy START or replacement prepares a
                 # new Root, proxy, durable binding, or Backend admission.
                 self._require_workspace_acp_cleanup_fence(record.workspace_id)
@@ -1655,6 +1659,8 @@ class RuntimeAdapter:
                     try:
                         self._require_workspace_acp_cleanup_fence(record.workspace_id)
                         self._require_group_admission(record, record.process_root_id)
+                        if not qualified_prebind:
+                            session_isolation.mark_before_start(self, record)
                     except BaseException:
                         # Admission rejection is a positive proof that start() was
                         # never invoked for this prepared root.
@@ -2033,6 +2039,9 @@ class RuntimeAdapter:
                         runtime_restore=replacement_runtime_restore if qualified_prebind else None,
                     )
                     try:
+                        if (self._acp_product_slots and not qualified_prebind and budget is None
+                                and task_ready_budget is None and research_data_continuation_id is None):
+                            session_isolation.mark_before_start(self, record, generation=generation)
                         self._compatibility.start(harness)
                         if reuse_native:
                             private_session = self._compatibility.resume_session(
@@ -4798,6 +4807,8 @@ class RuntimeAdapter:
         self, session_id: str, *, conversation_context: object = None,
     ) -> dict[str, Any]:
         record = self._get(session_id)
+        if record.workspace_id and self._acp_product_slots:
+            session_isolation.assert_not_isolated(self, session_id, record.workspace_id)
         context = normalize_conversation_context([] if conversation_context is None else conversation_context)
         with record.lock:
             if record.cleanup_unconfirmed:
@@ -5209,6 +5220,8 @@ class RuntimeAdapter:
 
         if not self._acp:
             return
+        if self._acp_product_slots and record.workspace_id:
+            session_isolation.assert_not_isolated(self, record.session_id, record.workspace_id)
         if self._operator_fence_matches_current_root(record) and not starting_new_root:
             raise SessionConflict("operator-fenced ACP root cannot be rewritten as a normal binding")
         root = record.process_root_id
@@ -6192,6 +6205,8 @@ class RuntimeAdapter:
 
     def recovery_binding(self, session_id: str) -> dict[str, Any]:
         binding = self._read_acp_binding(session_id)
+        if self._acp_product_slots:
+            session_isolation.assert_not_isolated(self, session_id, binding["workspace_id"])
         if binding["closed"]:
             raise SessionConflict("BYQ session was ended")
         if binding["schema_version"] == _ACP_ROOT_BINDING_LOCAL_VALIDATION_ACK_SCHEMA:
@@ -6557,6 +6572,13 @@ class RuntimeAdapter:
                          or _ACP_HEX64.fullmatch(boundary_ack_sha256) is None))):
             raise SessionConflict("recovery trace cursor is invalid")
 
+        if self._acp_product_slots:
+            try:
+                isolated_binding = self._read_acp_binding(session_id, validate_recovery_boundary=False)
+            except KeyError:
+                isolated_binding = None
+            if isolated_binding is not None:
+                session_isolation.assert_not_isolated(self, session_id, isolated_binding["workspace_id"])
         if isinstance(receipt, dict) and receipt.get("state") in {
                 "operator_interrupted", "operator_failed_terminal", "operator_completed_cleanup",
                 "operator_cleanup_handoff_confirmed", "local_validation_handoff_confirmed"}:

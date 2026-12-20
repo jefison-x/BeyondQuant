@@ -87,6 +87,10 @@ class ConversationCatalogStore(PgStoreMixin):
         )
         """,
         """
+        ALTER TABLE product_conversations ADD COLUMN IF NOT EXISTS execution_state TEXT
+            CHECK (execution_state IS NULL OR execution_state='isolated')
+        """,
+        """
         CREATE INDEX IF NOT EXISTS product_conversations_owner_catalog
             ON product_conversations(owner_principal, status, pinned DESC, updated_at DESC, conversation_id)
         """,
@@ -280,6 +284,8 @@ class ConversationCatalogStore(PgStoreMixin):
                 raise ConversationNotFound("conversation not found")
             if row["status"] != "active":
                 raise ConversationConflict("archived conversation cannot receive messages")
+            if row.get("execution_state") == "isolated":
+                raise ConversationConflict("session isolated after verified interruption")
             sequence = int(row["message_count"]) + 1
             title = deterministic_title(content) if sequence == 1 else str(row["title"])
             preview_content = _text(content, field="content", maximum=12_000)
@@ -350,6 +356,8 @@ class ConversationCatalogStore(PgStoreMixin):
                 if isinstance(created_at, datetime):
                     replayed["created_at"] = created_at.isoformat()
                 return replayed
+            if row.get("execution_state") == "isolated":
+                raise ConversationConflict("session isolated after verified interruption")
             sequence = int(row["message_count"]) + 1
             preview = content if len(content) <= 120 else f"{content[:119]}…"
             message_id = f"message_{uuid.uuid4().hex}"
@@ -451,5 +459,7 @@ class ConversationCatalogStore(PgStoreMixin):
     @staticmethod
     def _public(row: dict[str, object]) -> dict[str, object]:
         result = dict(row)
+        if result.get("execution_state") is None:
+            result.pop("execution_state", None)
         result["pinned"] = bool(result["pinned"])
         return result
