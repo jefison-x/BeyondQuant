@@ -654,6 +654,215 @@ def test_missing_binding_with_backend_root_fails_closed(monkeypatch, tmp_path: P
     assert calls == ["/internal/runtime/sessions"]
 
 
+_ORIGINAL_RESEARCH = "复查 015915 的净值回撤"
+_ORIGINAL_HASH = hashlib.sha256(_ORIGINAL_RESEARCH.encode()).hexdigest()
+
+
+def _replacement_history(monkeypatch, tmp_path, *, automatic=False):
+    store = TraceStore(tmp_path)
+    other_root = "e" * 32
+    events = [
+        {**_trace_event(1), "kind": "session.started", "payload": {"run_id": other_root}},
+        {**_trace_event(2), "kind": "session.result", "payload": {"run_id": other_root}},
+        {**_trace_event(3), "kind": "session.closed", "payload": {"reason": "released"}},
+        {**_trace_event(4), "kind": "session.started", "payload": {"run_id": ROOT_ID}},
+        {**_trace_event(5), "kind": "session.result", "payload": {"run_id": ROOT_ID}},
+        {**_trace_event(6), "kind": "session.closed", "payload": {"reason": "released"}},
+    ]
+    if automatic:
+        events[2] = {**_trace_event(3), "kind": "session.started", "payload": {"run_id": ROOT_ID}}
+        events[3] = {**_trace_event(4), "kind": "session.prompt.accepted", "payload": {
+            "run_id": ROOT_ID, "message_id": "message_" + "a" * 32, "content_sha256": _ORIGINAL_HASH}}
+    for event in events:
+        store.append(event)
+    roots = []
+    for event in (events[1], events[4]):
+        receipt = main.lifecycle_receipt(main.project_lifecycle_event(event, SESSION_ID, TRACE_ID))
+        roots.append({
+            "root_run_id": receipt["root_run_id"], "status": "completed", "authority_status": "closed",
+            "terminal_sequence": receipt["sequence"], "terminal_event_sha256": receipt["event_sha256"],
+            "terminal_acp_ingress_sequence": 1, "terminal_acp_ingress_sha256": "a" * 64,
+            "terminal_unknown_claim_count": 0, "terminal_unknown_claims_sha256": "e" * 64,
+            "operator_process_fence": None,
+        })
+    monkeypatch.setattr(main, "trace_store", store)
+    monkeypatch.setattr(main, "product_sessions", main.ProductSessionRegistry())
+    monkeypatch.setattr(main, "_catalog_request", _conversation_catalog)
+    monkeypatch.setattr(main, "_start_trace_collector", lambda _session: None)
+    monkeypatch.setattr(main, "_backend_runtime_authority_request", lambda *_a, **_k: {
+        "schema_version": "byq-business-root-status.v1", "roots": roots})
+    monkeypatch.setattr(main, "_adapter_get", lambda *_a, **_k: (_ for _ in ()).throw(
+        main.HTTPException(status_code=404, detail="not found")))
+    return store, roots
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_missing_runtime_replaces_exact_latest_settled_root_and_acks_boundary(monkeypatch, tmp_path, automatic):
+    store, roots = _replacement_history(monkeypatch, tmp_path, automatic=automatic)
+    receipt = {"schema_version": "agent-run-lifecycle-receipt.v1", "root_run_id": ROOT_ID,
+               "sequence": 5, "event_sha256": roots[-1]["terminal_event_sha256"]}
+    binding = {**_binding("settled"), "sequence": 6, "settlement_receipt": receipt}
+    boundary, boundary_event = _recovery_boundary(6, receipt)
+    calls = []
+
+    def replacement(url, *, json, headers, timeout):
+        calls.append(("replacement", json))
+        assert url == f"{main.RUNTIME_ADAPTER_URL}/internal/runtime/sessions/{SESSION_ID}/replacement-binding"
+        assert headers == {"Authorization": "Bearer test-runtime-authority-token"}
+        assert timeout == 5.0
+        assert json == {"owner_principal": PRINCIPAL.subject, "workspace_id": WORKSPACE_ID,
+                        "trace_id": TRACE_ID, "root_run_id": ROOT_ID, "sequence": 5,
+                        "event_sha256": receipt["event_sha256"], "trace_tail": 6}
+        return main.httpx.Response(200, request=main.httpx.Request("POST", url), json=binding)
+
+    def adapter_post(path, *, payload=None, timeout=20.0):
+        calls.append((path, payload))
+        if payload and payload.get("attach_live_only"):
+            raise main.HTTPException(status_code=404, detail="not found")
+        assert path == f"/internal/runtime/sessions/{SESSION_ID}/recover"
+        if "boundary_ack_sha256" in payload:
+            assert payload == {"receipt": receipt, "initial_sequence": 7, "trace_tail": 7,
+                               "boundary_ack_sha256": boundary["event_sha256"]}
+            assert store.read(SESSION_ID)[-1] == boundary_event
+            return {"session_id": SESSION_ID, "trace_id": TRACE_ID, "boot_id": NEW_BOOT_ID,
+                    "sequence": 7, "recovery_boundary": {**boundary, "state": "acknowledged"}}
+        assert payload == {"receipt": receipt, "initial_sequence": 6, "trace_tail": 6}
+        return {"session_id": SESSION_ID, "trace_id": TRACE_ID, "boot_id": NEW_BOOT_ID,
+                "sequence": 7, "status": "idle", "active_prompt": False,
+                "continuity": "reattached", "resumed_from_run_id": None, "recovery_boundary": boundary}
+
+    monkeypatch.setattr(main.httpx, "post", replacement)
+    monkeypatch.setattr(main, "_adapter_post", adapter_post)
+    if automatic:
+        candidate = dict(status="waiting", reason="verified_data_ready", ready_input_sha256="b" * 64,
+                         owner_principal=PRINCIPAL.subject, workspace_id=WORKSPACE_ID, trace_id=TRACE_ID,
+                         session_id=SESSION_ID, conversation_id=CONVERSATION_ID,
+                         continuation_id="rdcontinuation_" + "e" * 32, source_root_id=ROOT_ID,
+                         source_message_id="message_" + "a" * 32, source_message_sha256=_ORIGINAL_HASH)
+        for change in ({"status": "dispatching"}, {"source_root_id": "e" * 32},
+                       {"source_message_sha256": "f" * 64}, {"ready_input_sha256": None}):
+            with pytest.raises(main.ProductError):
+                main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID,
+                    force_recovery=True, required_recovery_state="settled", ready_research={**candidate, **change})
+        assert not calls
+        claimed = []
+        prompts = []
+        instruction = "只读复查已核验范围"
+        context = dict(owner=PRINCIPAL.subject, workspace_id=WORKSPACE_ID, trace_id=TRACE_ID,
+                       session_id=SESSION_ID, conversation_id=CONVERSATION_ID)
+
+        def backend(scope, action, **kwargs):
+            assert scope == context
+            if action == "peek":
+                return {"continuation": None if claimed else candidate}
+            assert action == "claim" and not claimed
+            assert store.read(SESSION_ID)[-1] == boundary_event
+            assert kwargs == dict(continuation_id=candidate["continuation_id"], boot_id=NEW_BOOT_ID)
+            claimed.append(kwargs)
+            return {"continuation": dict(candidate, instruction=instruction, status="dispatching",
+                                         content_sha256=hashlib.sha256(instruction.encode()).hexdigest())}
+
+        def dispatch(path, **kwargs):
+            if not path.endswith("/prompt"):
+                return adapter_post(path, **kwargs)
+            prompts.append(kwargs["payload"])
+            return {"accepted": True, "run_id": "d" * 32}
+
+        monkeypatch.setattr(main, "_catalog_request", lambda *a, **k: dict(_conversation_catalog(), messages=[
+            dict(message_id=candidate["source_message_id"], role="user", sequence=1, content=_ORIGINAL_RESEARCH)]))
+        monkeypatch.setattr(main, "_research_data_continuation_request", backend)
+        monkeypatch.setattr(main, "_attach_continuation_observer", lambda _: None)
+        monkeypatch.setattr(main, "_continuation_adapter_get", lambda path, params: {
+            "ready": params == {"source_root_id": ROOT_ID}})
+        monkeypatch.setattr(main, "_adapter_post", dispatch)
+        monkeypatch.setattr(main, "_schedule_idle_release", lambda *a: None)
+        monkeypatch.setattr(main.task_continuation_delivery, "pending_cancel", lambda _: None)
+        main._consume_research_data_continuation(context)
+        main._consume_research_data_continuation(context)
+        assert len(claimed) == 1
+        assert prompts == [dict(content=instruction, require_model_key=True,
+                               idempotency_key=candidate["continuation_id"],
+                               research_data_continuation_id=candidate["continuation_id"],
+                               conversation_context=[dict(role="user", content=_ORIGINAL_RESEARCH)])]
+        restored = main.product_sessions.get_owned(CONVERSATION_ID, PRINCIPAL)
+    else:
+        restored = main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID)
+    assert restored.boot_id == NEW_BOOT_ID
+    assert [name for name, _ in calls] == ["/internal/runtime/sessions", "replacement",
+                                          f"/internal/runtime/sessions/{SESSION_ID}/recover",
+                                          f"/internal/runtime/sessions/{SESSION_ID}/recover"]
+    assert not any(name.endswith("/prompt") for name, _ in calls)
+
+
+@pytest.mark.parametrize("change", ["unknown", "active", "special", "legacy", "digest", "cancel",
+                                    "orphan", "missing_terminal", "gap"])
+def test_replacement_rejects_unproven_history(monkeypatch, tmp_path, change):
+    store, roots = _replacement_history(monkeypatch, tmp_path)
+    if change == "unknown":
+        roots[0]["terminal_unknown_claim_count"] = 1
+    elif change == "active":
+        roots[0]["authority_status"] = "authority_revoked_unconfirmed"
+    elif change == "special":
+        roots[0]["local_validation"] = {}
+    elif change == "legacy":
+        roots[0]["terminal_unknown_claim_count"] = None
+        roots[0]["terminal_unknown_claims_sha256"] = None
+        roots[0]["terminal_acp_ingress_sequence"] = None
+        roots[0]["terminal_acp_ingress_sha256"] = None
+    elif change == "digest":
+        roots[0]["terminal_event_sha256"] = "f" * 64
+    elif change == "cancel":
+        store.append({**_trace_event(7), "kind": "session.cancelled",
+                      "payload": {"run_id": ROOT_ID, "mode": "hard"}})
+    elif change == "orphan":
+        roots.pop(0)
+    elif change == "missing_terminal":
+        roots.append({**roots[0], "root_run_id": "f" * 32})
+    elif change == "gap":
+        monkeypatch.setattr(store, "read", lambda *_a, **_k: [_trace_event(1), _trace_event(3)])
+    monkeypatch.setattr(main.httpx, "post", lambda *_a, **_k: pytest.fail("replacement attempted"))
+    monkeypatch.setattr(main, "_adapter_post", _lost_attach)
+    with pytest.raises((main.ProductError, main.HTTPException)):
+        main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("owner_principal", "other"), ("workspace_id", "other"), ("trace_id", "other"),
+    ("root_run_id", "f" * 32), ("sequence", 5), ("state", "transfer_required"),
+])
+def test_replacement_rejects_changed_runtime_binding(monkeypatch, tmp_path, field, value):
+    _store, roots = _replacement_history(monkeypatch, tmp_path)
+    receipt = {"schema_version": "agent-run-lifecycle-receipt.v1", "root_run_id": ROOT_ID,
+               "sequence": 5, "event_sha256": roots[-1]["terminal_event_sha256"]}
+    binding = {**_binding("settled"), "sequence": 6, "settlement_receipt": receipt, field: value}
+    monkeypatch.setattr(main.httpx, "post", lambda url, **_k: main.httpx.Response(
+        200, request=main.httpx.Request("POST", url), json=binding))
+    monkeypatch.setattr(main, "_adapter_post", _lost_attach)
+    with pytest.raises((main.HTTPException, main.ProductError)):
+        main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID)
+
+
+def test_required_recovery_and_isolation_never_use_replacement(monkeypatch, tmp_path):
+    _replacement_history(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "_adapter_post", _lost_attach)
+    monkeypatch.setattr(main.httpx, "post", lambda *_a, **_k: pytest.fail("replacement attempted"))
+    with pytest.raises(main.HTTPException, match="business root recovery is unavailable"):
+        main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID, required_recovery_state="settled")
+    monkeypatch.setattr(main, "_catalog_request", lambda *_a, **_k: {"conversation": {
+        **_conversation_catalog()["conversation"], "execution_state": "isolated"}})
+    with pytest.raises(main.ProductError):
+        main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID)
+
+
+def test_orphan_trace_cannot_create_empty_shell(monkeypatch, tmp_path):
+    store, roots = _replacement_history(monkeypatch, tmp_path)
+    roots.clear()
+    monkeypatch.setattr(main, "_adapter_post", _lost_attach)
+    monkeypatch.setattr(main.httpx, "post", lambda *_a, **_k: pytest.fail("replacement attempted"))
+    with pytest.raises(main.ProductError):
+        main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID)
+
+
 def test_cached_product_session_from_old_boot_forces_recovery(monkeypatch) -> None:
     registry = main.ProductSessionRegistry()
     registry.add(main.ProductSession(

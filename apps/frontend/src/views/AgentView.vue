@@ -57,6 +57,9 @@ const starters = [
 let conversationGeneration = 0;
 let streamController: AbortController | null = null;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
+let historyRetryTimers: Array<ReturnType<typeof setTimeout>> = [];
+let historyRefresh: Promise<boolean> | null = null;
+let inputRevision = 0;
 let approvalContinuationTimer: ReturnType<typeof setTimeout> | null = null;
 let continuationWarningShown = false;
 const approvalContinuationChecks = new Map<string, number>();
@@ -69,6 +72,7 @@ const softCancelPending = ref(false);
 const softCancelRunId = ref("");
 const activeRunId = ref("");
 const agentMessageRunIds = new WeakMap<object, string>();
+const messageDisplayTimes = new WeakMap<object, string>();
 const terminalSessionMessage = "当前会话无法安全接续。历史消息仍可查看；核实已提交业务的状态后，请新建会话继续。";
 const softCancelWaitingMessage = "已请求停止本轮；这只停止当前回复，独立后台任务可能稍后接续。可在智能助手偏好中关闭后续自动接续。正在等待原轮次结算，确认后可在此会话继续。不会自动重发原输入。";
 const savedPromptConflictCodes = new Set([
@@ -100,15 +104,21 @@ async function prepareStarter(draft: string) {
 }
 const userDisplayName = computed(() => auth.user?.display_name?.trim() || "我");
 const activities = computed(() => workflowActivities(agent.events));
-const activeActivityCount = computed(() => activities.value.filter((item) =>
-  ["started", "progress", "waiting_approval"].includes(item.payload.state),
-).length);
+const currentActivities = computed(() => replayRun.value.running
+  ? activities.value.filter(item => item.runId === activeRunId.value
+    && ["started", "progress", "waiting_approval"].includes(item.payload.state))
+  : []);
+const activeActivityCount = computed(() => currentActivities.value.length);
 const replayRun = computed(() => workflowRunState(agent.events));
 const outcomes = computed(() => workflowOutcomes(agent.events, agent.activeSessionId));
 const waiting = computed(() => workflowWaiting(agent.events, agent.activeSessionId));
-const activeActivity = computed(() => [...activities.value].reverse().find((item) =>
-  item.payload.state === "started" || item.payload.state === "progress" || item.payload.state === "waiting_approval",
-));
+const processingLabel = computed(() => {
+  if (stopping.value || softCancelPending.value) return "正在停止";
+  const step = currentActivities.value.at(-1);
+  if (step?.payload.state === "waiting_approval") return "等待业务审批";
+  if (waiting.value) return "正在等待处理";
+  return step?.payload.label || "正在思考";
+});
 const runActive = computed(() => terminalSessionId.value !== agent.activeSessionId
   && (softCancelPending.value || replayRun.value.running || Boolean(localRunStartedAt.value)));
 const processingVisible = computed(() => runActive.value && !replayRun.value.answerStarted);
@@ -126,7 +136,8 @@ const elapsedLabel = computed(() => {
 });
 const cards = computed(() => foldWorkflowCards(agent.events));
 const timeline = computed(() => [
-  ...agent.messages.map((message, index) => ({ type: "message" as const, at: message.createdAt ?? "", key: `message-${index}`, message })),
+  ...agent.messages.map((message, index) => ({ type: "message" as const,
+    at: messageDisplayTimes.get(toRaw(message)) ?? message.createdAt ?? "", key: `message-${index}`, message })),
   ...cards.value.map((card) => ({ type: "card" as const, at: card.timestamp, key: `card-${card.payload.card_id}`, card })),
   ...outcomes.value.map((outcome) => ({ type: "outcome" as const, at: outcome.timestamp, key: `outcome-${outcome.key}`, outcome })),
 ].sort((left, right) => left.at.localeCompare(right.at)));
@@ -180,11 +191,22 @@ function replayMessages(messages: AgentReplayMessage[], events: WorkflowTraceEve
     && typeof message.workflow_sequence === "number")
     .map((message) => message.workflow_sequence as number);
   const runIds = runIdsBySequence(events, [...messageSequences, ...outputSequences]);
+  const inputs = new Map<string, string>();
+  for (const event of events) {
+    if (event.kind === "session.prompt.accepted" && typeof event.payload.run_id === "string"
+        && typeof event.payload.message_id === "string") {
+      inputs.set(event.payload.run_id, event.payload.message_id);
+    }
+  }
   const ordered = [
     ...messages.map((message) => ({
       kind: message.role === "assistant" ? "agent" as const : "user" as const,
       at: message.created_at,
       text: message.content,
+      messageId: message.message_id,
+      anchor: message.role === "assistant"
+        ? message.reply_to_message_id || inputs.get(runIds.get(message.workflow_sequence ?? -1) ?? "") || "" : "",
+      order: message.workflow_sequence ?? message.sequence,
       runId: message.role === "assistant" && typeof message.workflow_sequence === "number"
         ? runIds.get(message.workflow_sequence) ?? ""
         : "",
@@ -195,11 +217,23 @@ function replayMessages(messages: AgentReplayMessage[], events: WorkflowTraceEve
         kind: "agent" as const,
         at: event.timestamp,
         text: String(event.payload.delta),
+        messageId: "",
+        anchor: inputs.get(runIds.get(event.sequence) ?? "") ?? "",
+        order: event.sequence,
         runId: runIds.get(event.sequence) ?? "",
       })),
   ].sort((left, right) => left.at.localeCompare(right.at));
+  // A persisted answer may arrive months after its source question. Place
+  // anchored answers beside that question, even if newer questions exist.
+  const userIds = new Set(ordered.filter(item => item.kind === "user").map(item => item.messageId));
+  const anchored = ordered.filter(item => item.kind === "agent" && item.anchor && userIds.has(item.anchor));
+  const visible = ordered.filter(item => !anchored.includes(item));
+  const arranged = visible.flatMap(item => item.kind === "user" ? [
+    item, ...anchored.filter(reply => reply.anchor === item.messageId).sort((a, b) => a.order - b.order),
+  ] : [item]);
+  const displayTimes = new Map(ordered.filter(item => item.kind === "user").map(item => [item.messageId, item.at]));
   const result: AgentMessage[] = [];
-  for (const item of ordered) {
+  for (const item of arranged) {
     const last = result[result.length - 1];
     const lastRunId = last?.role === "agent" ? agentMessageRunIds.get(toRaw(last)) ?? "" : "";
     if (item.kind === "agent" && item.runId && last?.role === "agent" && lastRunId === item.runId) {
@@ -207,6 +241,7 @@ function replayMessages(messages: AgentReplayMessage[], events: WorkflowTraceEve
     } else {
       const message: AgentMessage = { role: item.kind, text: item.text, createdAt: item.at };
       if (item.kind === "agent" && item.runId) agentMessageRunIds.set(toRaw(message), item.runId);
+      if (item.anchor && displayTimes.has(item.anchor)) messageDisplayTimes.set(toRaw(message), displayTimes.get(item.anchor)!);
       result.push(message);
     }
   }
@@ -230,7 +265,10 @@ function handleEvent(event: WorkflowTraceEvent, generation: number) {
   if (agent.events.some((current) => current.sequence === event.sequence)) return;
   agent.addEvent(event);
   if (event.kind === "session.started") {
-    activeRunId.value = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
+    const runId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
+    const laterStart = agent.events.some(current => current.kind === "session.started"
+      && current.sequence > event.sequence);
+    if (!laterStart) activeRunId.value = runId;
   }
   if (event.kind === "session.cancelled" && event.payload.mode === "soft") {
     const runId = typeof event.payload.run_id === "string" ? event.payload.run_id : activeRunId.value;
@@ -262,7 +300,10 @@ function handleEvent(event: WorkflowTraceEvent, generation: number) {
   const matchesActiveRun = !activeRunId.value || !eventRunId || eventRunId === activeRunId.value;
   const matchesDiscardedRun = event.kind !== "session.result.discarded"
     || !activeRunId.value || eventRunId === activeRunId.value;
-  if (terminalRunEvent && matchesActiveRun && matchesDiscardedRun) {
+  if (terminalRunEvent && matchesActiveRun && matchesDiscardedRun
+      && (!localRunStartedAt.value || Boolean(activeRunId.value)
+        || (!eventRunId && !agent.events.some(current => current.kind === "session.started"
+          && typeof current.payload.run_id === "string" && current.payload.run_id)))) {
     localRunStartedAt.value = "";
     stopping.value = false;
     stopReconciliation();
@@ -274,6 +315,11 @@ function handleEvent(event: WorkflowTraceEvent, generation: number) {
     if (error.value === softCancelWaitingMessage) error.value = "";
   }
   if (event.kind === "agent.output.delta" && typeof event.payload.delta === "string") {
+    // A replayed earlier delta belongs to its earlier run. Durable history
+    // reconciliation will place it beside the original question.
+    const latestStart = agent.events.reduce((sequence, current) =>
+      current.kind === "session.started" ? Math.max(sequence, current.sequence) : sequence, -1);
+    if (event.sequence < latestStart) return;
     const last = agent.messages[agent.messages.length - 1];
     const runId = activeRunId.value;
     const lastRunId = last?.role === "agent" ? agentMessageRunIds.get(toRaw(last)) ?? "" : "";
@@ -294,16 +340,69 @@ function reconnectDelay(milliseconds: number, signal: AbortSignal): Promise<void
   });
 }
 
+// Refresh durable messages after a stream reconnect or a background completion.
+// Never replace an in-flight local submission with an older catalog snapshot.
+async function refreshDurableHistory(
+  sessionId: string, generation: number, snapshot?: Awaited<ReturnType<typeof getAgentSession>>,
+): Promise<boolean> {
+  if (historyRefresh || busy.value || localRunStartedAt.value || !sessionId || viewDisposed
+      || generation !== conversationGeneration || sessionId !== agent.activeSessionId
+      || (typeof document !== "undefined" && document.visibilityState !== "visible")) return false;
+  const revision = inputRevision;
+  const traceId = activeSession.value?.trace_id;
+  const task = (async () => {
+    const replay = snapshot ?? await getAgentSession(sessionId, auth.token);
+    if (viewDisposed || generation !== conversationGeneration || sessionId !== agent.activeSessionId
+        || replay.conversation.session_id !== sessionId
+        || (traceId && replay.conversation.trace_id !== traceId) || revision !== inputRevision
+        || busy.value || localRunStartedAt.value) return false;
+    for (const event of [...replay.events].sort((a, b) => a.sequence - b.sequence)) {
+      if (event.session_id === sessionId && event.trace_id === replay.conversation.trace_id) handleEvent(event, generation);
+    }
+    if (busy.value || localRunStartedAt.value || generation !== conversationGeneration) return false;
+    const messages = replayMessages(replay.messages, agent.events);
+    // An older catalog response must never remove a newer input or answer.
+    // Match multiplicities to preserve repeated questions and answer fragments.
+    const remaining = [...messages];
+    for (const current of agent.messages) {
+      const index = remaining.findIndex(candidate => candidate.role === current.role
+        && (candidate.text === current.text || (current.role === "agent" && candidate.text.startsWith(current.text))));
+      if (index < 0) return false;
+      remaining.splice(index, 1);
+    }
+    agent.hydrateSession(sessionId, messages, agent.events);
+    return true;
+  })();
+  historyRefresh = task;
+  try { return await task; } catch { return false; }
+  finally { if (historyRefresh === task) historyRefresh = null; }
+}
+
+function refreshCompletedResearch() {
+  const sessionId = agent.activeSessionId;
+  const generation = conversationGeneration;
+  const retry = async (attempt: number) => {
+    if (generation !== conversationGeneration || sessionId !== agent.activeSessionId || viewDisposed) return;
+    if (await refreshDurableHistory(sessionId, generation)) return;
+    const delay = [1000, 5000, 15000][attempt];
+    if (delay) historyRetryTimers.push(setTimeout(() => { void retry(attempt + 1); }, delay));
+  };
+  void retry(0);
+}
+
 async function replayMissedEvents(sessionId: string, generation: number): Promise<number> {
   if (streamEvidenceUnavailableGeneration === generation) return 0;
+  const traceId = activeSession.value?.trace_id;
   const replay = await getAgentSession(sessionId, auth.token);
   if (generation !== conversationGeneration || sessionId !== agent.activeSessionId
+      || replay.conversation.session_id !== sessionId || (traceId && replay.conversation.trace_id !== traceId)
       || streamEvidenceUnavailableGeneration === generation) return 0;
   let maximum = 0;
   for (const event of [...replay.events].sort((left, right) => left.sequence - right.sequence)) {
     maximum = Math.max(maximum, event.sequence);
     handleEvent(event, generation);
   }
+  void refreshDurableHistory(sessionId, generation, replay);
   return maximum;
 }
 
@@ -375,9 +474,13 @@ function scheduleRunReconciliation(sessionId: string, generation: number) {
   }, 5_000);
 }
 
-async function openSession(sessionId: string, updateRoute = true, strictRequest = false) {
+async function openSession(sessionId: string, updateRoute = true, strictRequest = false, creating = false) {
   const generation = ++conversationGeneration;
-  stopStream(); stopReconciliation(); localRunStartedAt.value = ""; stopping.value = false;
+  if (!creating) busy.value = false;
+  stopStream(); stopReconciliation();
+  for (const timer of historyRetryTimers) clearTimeout(timer);
+  historyRetryTimers = [];
+  localRunStartedAt.value = ""; stopping.value = false;
   softCancelPending.value = false; softCancelRunId.value = ""; activeRunId.value = "";
   terminalSessionId.value = "";
   if (strictRequest) {
@@ -422,10 +525,12 @@ async function openSession(sessionId: string, updateRoute = true, strictRequest 
       error.value = "此会话已隔离，历史消息仍可查看。请核实已提交业务的状态后新建会话。";
     }
     if (updateRoute) await router.replace({ path: "/agent", query: { session: sessionId } });
+    if (generation !== conversationGeneration) return;
     const lastSequence = replay.events.reduce((maximum, event) => Math.max(maximum, event.sequence), 0);
     if (terminalSessionId.value !== sessionId) startStream(sessionId, lastSequence, generation);
     await nextTick();
     scrollConversation();
+    return generation;
   } catch (exc) {
     if (generation === conversationGeneration) {
       if (strictRequest) {
@@ -439,17 +544,9 @@ async function openSession(sessionId: string, updateRoute = true, strictRequest 
   } finally { if (generation === conversationGeneration) loading.value = false; }
 }
 
-async function persistNewSession() {
-  const session = await createAgentSession(auth.token);
-  agent.addSession(session);
-  await openSession(session.session_id, false);
-  if (agent.activeSessionId === session.session_id) {
-    await router.replace({ path: "/agent", query: { session: session.session_id } });
-  }
-}
-
 function startNewSession(preservePrompt = false) {
   conversationGeneration += 1;
+  busy.value = false;
   stopStream(); stopReconciliation();
   localRunStartedAt.value = ""; stopping.value = false; loading.value = false; error.value = "";
   requestedSessionUnavailable.value = false;
@@ -582,22 +679,36 @@ async function send(value = prompt.value) {
     error.value = terminalSessionMessage;
     return;
   }
-  error.value = ""; busy.value = true;
+  error.value = ""; busy.value = true; inputRevision++;
   let pendingMessage: AgentMessage | undefined;
-  let pendingSession = "";
+  let pendingSession = agent.activeSessionId;
+  let generation = conversationGeneration;
+  const stillCurrent = () => !viewDisposed && generation === conversationGeneration
+    && pendingSession === agent.activeSessionId;
   try {
-    if (!agent.activeSessionId) await persistNewSession();
-    pendingSession = agent.activeSessionId;
+    if (!pendingSession) {
+      const session = await createAgentSession(auth.token);
+      if (!stillCurrent()) return;
+      pendingSession = session.session_id;
+      agent.addSession(session);
+      const opening = openSession(pendingSession, true, false, true);
+      generation = conversationGeneration;
+      if (await opening !== generation || !stillCurrent() || sessionContinuationBlocked.value) return;
+    }
     if (replayRun.value.failed && replayRun.value.failureCode !== budgetExhaustedCode) {
-      await resumeSession(agent.activeSessionId, auth.token);
+      await resumeSession(pendingSession, auth.token);
+      if (!stillCurrent() || sessionContinuationBlocked.value) return;
     }
     pendingMessage = { role: "user", text: content, createdAt: new Date().toISOString() };
     agent.addMessage(pendingMessage);
     localRunStartedAt.value = new Date().toISOString();
-    await submitTurn(agent.activeSessionId, content, auth.token);
-    scheduleRunReconciliation(agent.activeSessionId, conversationGeneration);
-    prompt.value = ""; await refreshCatalog();
+    await submitTurn(pendingSession, content, auth.token);
+    if (!stillCurrent()) return;
+    scheduleRunReconciliation(pendingSession, generation);
+    if (prompt.value === value) prompt.value = "";
+    await refreshCatalog();
   } catch (exc) {
+    if (!stillCurrent()) return;
     if (exc instanceof AgentRequestError && terminalSessionCodes.has(exc.code ?? "")
         && agent.activeSessionId === pendingSession) {
       terminalSessionId.value = pendingSession;
@@ -614,9 +725,10 @@ async function send(value = prompt.value) {
       // Keep the visible message, and avoid inviting a duplicate submission.
       prompt.value = "";
     }
-    if (exc instanceof Error && "code" in exc && exc.code === "chat_maintenance"
+    if (exc instanceof AgentRequestError && exc.status === 503
+        && (exc.code === "chat_maintenance" || exc.code === "prompt_not_saved")
         && pendingMessage && agent.activeSessionId === pendingSession) {
-      // This exact Product code guarantees rejection before the durable user
+      // These exact Product codes guarantee rejection before the durable user
       // write. Do not roll back optimistic messages for ambiguous network loss.
       agent.messages = agent.messages.filter(message => !(message.role === "user"
         && message.createdAt === pendingMessage!.createdAt && message.text === pendingMessage!.text));
@@ -626,7 +738,7 @@ async function send(value = prompt.value) {
       error.value = exc instanceof Error ? exc.message : "发送失败";
     }
   }
-  finally { busy.value = false; }
+  finally { if (generation === conversationGeneration) busy.value = false; }
 }
 
 async function prepareRetryDraft(terminalSequence: number) {
@@ -728,11 +840,14 @@ async function retryApprovalContinuation(value: unknown) {
 
 async function stopCurrentRun() {
   if (!agent.activeSessionId || stopping.value || !runActive.value) return;
+  const generation = conversationGeneration;
+  const sessionId = agent.activeSessionId;
   stopping.value = true;
   softCancelPending.value = true;
   softCancelRunId.value = activeRunId.value;
   try {
-    await cancelSession(agent.activeSessionId, "soft", auth.token);
+    await cancelSession(sessionId, "soft", auth.token);
+    if (generation !== conversationGeneration || sessionId !== agent.activeSessionId) return;
     if (softCancelPending.value) {
       error.value = softCancelWaitingMessage;
       ElMessage.success("已请求停止当前回复；独立后台任务可能稍后接续");
@@ -742,6 +857,7 @@ async function stopCurrentRun() {
       ElMessage.success("本轮已停止；独立后台任务可能稍后接续");
     }
   } catch (exc) {
+    if (generation !== conversationGeneration || sessionId !== agent.activeSessionId) return;
     error.value = exc instanceof Error ? exc.message : "停止失败";
     // The request outcome may be unknown. Keep the same session, stream and
     // input gate until replay proves whether the original run settled.
@@ -765,8 +881,10 @@ onMounted(async () => {
     const requested = typeof route.query.session === "string" ? route.query.session : "";
     // The composer can already contain input while the initial catalog is loading.
     if (typeof route.query.new === "string") startNewSession(true);
-    else if (requested) await openSession(requested, false, true);
-    else if (agent.sessions[0]) await openSession(agent.sessions[0].session_id, false);
+    else if (requested || agent.sessions[0]) {
+      const opened = await openSession(requested || agent.sessions[0].session_id, false, Boolean(requested));
+      if (opened !== conversationGeneration) return;
+    }
     else startNewSession(true);
     await retryApprovalContinuation(route.query.approval);
     if (route.query.history) await showHistory();
@@ -784,7 +902,7 @@ onMounted(async () => {
 });
 watch(() => route.query.new, (value, previous) => { if (typeof value === "string" && value !== previous) startNewSession(typeof route.query.draft === "string"); });
 watch(() => route.query.session, async (value, previous) => {
-  if (initialized.value && typeof value === "string" && value !== previous
+  if ((initialized.value || loading.value) && typeof value === "string" && value !== previous
       && value !== agent.activeSessionId) await openSession(value, false, true);
 });
 watch(() => route.query.history, async (value) => { if (initialized.value && value) await showHistory(); });
@@ -798,9 +916,12 @@ watch(historyOpen, (open) => {
 watch([historyStatus, historySearch], () => { if (historyOpen.value) void loadHistory(); });
 onBeforeUnmount(() => {
   viewDisposed = true;
+  conversationGeneration += 1;
   stopStream();
   stopReconciliation();
   if (clockTimer) clearInterval(clockTimer);
+  for (const timer of historyRetryTimers) clearTimeout(timer);
+  historyRetryTimers = [];
   if (approvalContinuationTimer) clearTimeout(approvalContinuationTimer);
 });
 </script>
@@ -841,6 +962,8 @@ onBeforeUnmount(() => {
           <article v-else-if="item.type === 'outcome'" class="conversation-message run-failure" aria-label="历史运行记录">
             <span class="message-author">运行记录</span>
             <div class="message-body">
+              <details>
+              <summary>{{ item.outcome.summary }}</summary>
               <div>{{ item.outcome.message }}</div>
               <small class="failure-diagnostic">诊断编号：{{ item.outcome.diagnosticId }}</small>
               <el-button v-if="item.outcome.retryDraftCandidate && !item.outcome.laterTurnStarted
@@ -849,6 +972,7 @@ onBeforeUnmount(() => {
                 :disabled="busy || runActive || Boolean(prompt.trim())"
                 @click="prepareRetryDraft(item.outcome.sequence)">带到新会话重试</el-button>
               <small><time :datetime="item.outcome.timestamp">{{ new Date(item.outcome.timestamp).toLocaleString() }}</time><span v-if="item.outcome.laterTurnStarted"> · 后续已发起新一轮（不表示原任务已完成）</span></small>
+              </details>
             </div>
           </article>
           <WorkflowCard v-else :event="item.card" @navigate="navigateCard" />
@@ -856,18 +980,13 @@ onBeforeUnmount(() => {
         <article v-if="processingVisible" class="conversation-message agent assistant-processing" role="status" aria-live="polite">
           <span class="message-author">小巴</span>
           <div class="thinking-status">
-            <button type="button" class="thinking-summary" @click="activityOpen = true">
+            <button type="button" class="thinking-summary" :aria-label="processingLabel + '，查看活动'" @click="activityOpen = true">
               <span class="thinking-spark" aria-hidden="true"><i></i><i></i><i></i></span>
-              <strong>{{ stopping ? "正在停止" : (activeActivity?.payload.label || "正在思考") }}</strong>
-              <span>已用时 {{ elapsedLabel }}</span>
+              <strong>{{ processingLabel }}</strong>
+              <span aria-hidden="true">›</span>
             </button>
-            <small>查看小巴正在进行的公开步骤</small>
           </div>
         </article>
-        <p v-if="runActive && waiting" role="status" aria-live="polite" class="waiting-notice">
-          系统仍在等待处理：已用时 {{ waiting.elapsed }} 秒，最近可信活动距提示时 {{ waiting.quiet }} 秒。
-          此提示不代表取得新的研究进展，也不会延长执行时限。
-        </p>
       </div>
       <ResearchReceiptPanel v-if="agent.activeSessionId" :conversation-id="agent.activeSessionId" />
     </main>
@@ -881,6 +1000,7 @@ onBeforeUnmount(() => {
       :observe="!requestedSessionUnavailable"
       :can-continue="!sessionContinuationBlocked"
       @continue="prepareResearchFollowup"
+      @completed="refreshCompletedResearch"
     />
     <footer class="composer-wrap">
       <form class="agent-composer" @submit.prevent="send()">
@@ -898,6 +1018,8 @@ onBeforeUnmount(() => {
       </form>
     </footer>
     <el-drawer v-model="activityOpen" title="活动与执行上下文" size="min(440px, 92vw)">
+      <p v-if="runActive" class="activity-time">本轮已用时 {{ elapsedLabel }}</p>
+      <p v-if="runActive && waiting" class="activity-time">收到等待提示时，距上次活动 {{ waiting.quiet }} 秒。等待不代表有新进展。</p>
       <AgentActivityPanel :activities="activities" />
       <el-button v-if="researchPreparationPanel?.manualToolsAvailable" text @click="openResearchPreparation">
         准备研究数据
@@ -916,7 +1038,7 @@ onBeforeUnmount(() => {
         <article v-for="session in historyItems" :key="session.session_id" class="history-item">
           <el-checkbox :model-value="selectedHistoryIds.has(session.session_id)" :aria-label="`选择会话 ${session.title || '新投研对话'}`" @change="toggleHistorySelection(session.session_id, Boolean($event))" />
           <button type="button" @click="historyOpen = false; openSession(session.session_id)"><strong>{{ session.title || "新投研对话" }}</strong>
-            <span>{{ session.last_message_preview || "尚未发送消息" }}</span><small>{{ session.message_count || 0 }} 轮提问 · {{ session.updated_at?.slice(0, 16).replace('T', ' ') }}</small></button>
+            <span>{{ session.last_message_preview || "尚未发送消息" }}</span><small>{{ session.message_count || 0 }} 条消息 · {{ session.updated_at?.slice(0, 16).replace('T', ' ') }}</small></button>
           <el-dropdown trigger="click"><el-button text>···</el-button><template #dropdown><el-dropdown-menu>
             <el-dropdown-item @click="historyAction(session, 'pin')">{{ session.pinned ? "取消置顶" : "置顶" }}</el-dropdown-item>
             <el-dropdown-item @click="historyAction(session, 'rename')">重命名</el-dropdown-item>
@@ -932,7 +1054,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .failure-diagnostic { display: block; overflow-wrap: anywhere; margin-top: .4rem; }
-.conversation-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; }
+.conversation-workspace { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
+.conversation-header, .composer-wrap { flex: none; }
+.conversation-canvas { flex: 1 1 0; }
+.run-failure summary { color: var(--byq-text); cursor: pointer; font-size: 13px; }
+.run-failure details { color: var(--byq-text-muted); font-size: 12px; white-space: normal; }
+.run-failure details[open] summary { margin-bottom: .4rem; }
+.activity-time { color: var(--byq-text-muted); font-size: 13px; margin: 0 0 .7rem; }
 .conversation-header { align-items: center; backdrop-filter: blur(10px); background: color-mix(in srgb, var(--byq-surface) 92%, transparent); border-bottom: 1px solid var(--byq-border-subtle); display: flex; justify-content: space-between; padding: .7rem 1.2rem; z-index: 2; }
 .conversation-header > div:first-child { display: grid; gap: .15rem; } .conversation-header strong { color: var(--byq-text); font-size: 14px; } .conversation-header small { color: var(--byq-text-soft); font-size: 10px; }
 .header-actions { align-items: center; display: flex; gap: .15rem; }
@@ -952,6 +1080,6 @@ onBeforeUnmount(() => {
 .composer-stop { background: var(--byq-text); border-color: var(--byq-text); color: var(--byq-surface); }.stop-square { background: currentColor; border-radius: 2px; display: block; height: 10px; width: 10px; }
 @keyframes thinking-dot { 0%, 60%, 100% { opacity: .28; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 .history-tools { display: grid; gap: .75rem; }.history-batch-bar { align-items: center; display: flex; flex-wrap: wrap; gap: .45rem; margin: .75rem 0; }.history-count { color: var(--byq-text-soft); flex: 1; font-size: 11px; min-width: 130px; }.history-catalog { display: grid; gap: .55rem; }.history-item { align-items: center; border: 1px solid var(--byq-border-subtle); border-radius: var(--byq-radius-sm); display: flex; gap: .25rem; padding: .35rem .5rem .35rem .75rem; }.history-item > button { background: transparent; border: 0; cursor: pointer; display: grid; flex: 1; gap: .25rem; min-width: 0; padding: .35rem; text-align: left; }.history-item strong, .history-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.history-item span, .history-item small { color: var(--byq-text-soft); }.conversation-state { margin: 2rem auto; max-width: 860px; }
-@media (max-width: 760px) { .conversation-header { align-items: flex-start; padding: .6rem .7rem; }.conversation-header small { display: none; }.header-actions .el-button:first-child { display: none; }.conversation-canvas { padding: 1.2rem .7rem; }.starter-grid { grid-template-columns: 1fr; }.conversation-message { gap: .4rem; grid-template-columns: minmax(32px, max-content) minmax(0, 1fr); }.message-author { border-radius: 9px; height: 28px; max-width: 72px; min-width: 28px; }.conversation-message.agent .message-author { width: 28px; }.composer-wrap { padding: .75rem .7rem; } }
+@media (max-width: 760px) { .conversation-header { align-items: flex-start; padding: .6rem .7rem; }.conversation-header small { display: none; }.conversation-header > div:first-child { min-width: 0; }.conversation-header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }.conversation-canvas { padding: 1.2rem .7rem; }.starter-grid { grid-template-columns: 1fr; }.conversation-message { gap: .4rem; grid-template-columns: minmax(32px, max-content) minmax(0, 1fr); }.message-author { border-radius: 9px; height: 28px; max-width: 72px; min-width: 28px; }.conversation-message.agent .message-author { width: 28px; }.composer-wrap { padding: .75rem .7rem; } }
 @media (prefers-reduced-motion: reduce) { .thinking-spark i { animation: none; opacity: 1; } }
 </style>

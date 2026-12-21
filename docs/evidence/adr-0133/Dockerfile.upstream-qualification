@@ -1,0 +1,13 @@
+# Isolated upstream build probe. This image is not a BYQ Product image.
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git build-essential python3 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/dsh
+COPY . .
+RUN test "$(git rev-parse HEAD)" = "22a53e17f6b4c38096bfa655da76c46f2f9887b3" \
+    && echo "e2566702685d96e83685703a4f8e2fc0c28c812199432428169f238a97335f62  pnpm-lock.yaml" | sha256sum -c -
+RUN corepack pnpm install --frozen-lockfile \
+    && corepack pnpm run build:native-system \
+    && corepack pnpm run build:lib:host
+RUN test -f apps/cli/lib/bin.js && test -z "$(git status --porcelain)"

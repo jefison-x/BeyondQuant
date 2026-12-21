@@ -50,6 +50,22 @@ def test_execution_options_reject_unknown_fields_and_nonpositive_or_noninteger_l
         validate_agent_execution_options({"auto_continue": 1})
 
 
+@pytest.mark.parametrize("field", sorted(NUMERIC_OPTION_FIELDS))
+def test_settings_write_rejects_limits_that_cannot_reach_the_js_guard(field):
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "expected_revision": 7,
+        "options": {field: 2**53 - 1},
+    }
+    assert validate_execution_options_update(payload)[1][field] == 2**53 - 1
+    for value in (2**53, 2**53 + 1):
+        payload["options"][field] = value
+        with pytest.raises(ValueError, match=field):
+            validate_execution_options_update(payload)
+        # Stored execution snapshots still decode without rounding or rewriting.
+        assert validate_agent_execution_options(payload["options"])[field] == value
+
+
 def test_execution_options_update_requires_schema_and_nonnegative_cas_revision():
     revision, options = validate_execution_options_update({
         "schema_version": SCHEMA_VERSION,

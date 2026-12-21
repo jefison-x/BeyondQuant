@@ -3291,3 +3291,177 @@ def test_research_data_continuation_bind_requires_exact_backend_receipt(monkeypa
     reply["root_run_id"] = "e" * 32
     with pytest.raises(RuntimeAuthorityUnavailable):
         adapter._bind_research_data_continuation(record, continuation_id, root_id, "trusted input")
+
+
+def _lost_settled_session(slot_runtime):
+    runtime, compat, _ = slot_runtime
+    session = "slot-replacement"
+    _create(runtime, session, "workspace_slot_a")
+    root, receipt = _run_to_idle(runtime, session, "original input")
+    runtime.acknowledge_terminal(session, receipt)
+    runtime.release_session(session, preserve_conversation=True)
+    binding = runtime._read_acp_binding(session)
+    path = runtime._acp_binding_path(session)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert path.with_suffix(".replacement").is_file()
+    path.unlink()
+    restarted = RuntimeAdapter(compat)
+    restarted.boot_id = uuid.uuid4().hex
+    restarted.require_current_backend_authority = lambda: 8
+    restarted._resolve_model = runtime._resolve_model
+    restarted._require_group_admission = runtime._require_group_admission
+    request = {key: binding[key] for key in ("owner_principal", "workspace_id", "trace_id", "root_run_id")}
+    request.update(sequence=receipt["sequence"], event_sha256=receipt["event_sha256"],
+                   trace_tail=binding["sequence"])
+    return restarted, path, request, receipt, digest
+
+
+def test_replacement_recovers_only_settled_identity_after_lost_confirmation(slot_runtime, monkeypatch):
+    import httpx
+    restarted, path, request, receipt, digest = _lost_settled_session(slot_runtime)
+    attempts = []
+
+    def authorize(url, *, headers, json, timeout):
+        assert url.endswith(f"/sessions/{path.stem}/replacement")
+        assert headers["X-BYQ-Owner-Principal"] == request["owner_principal"]
+        assert json["binding_sha256"] == digest and json["authority_epoch"] == 8
+        attempts.append(json)
+        if len(attempts) == 1:
+            raise httpx.ReadTimeout("lost confirmation")
+        return httpx.Response(200, json={"operation_id": digest, "boot_id": restarted.boot_id,
+                                        "authority_epoch": 8}, request=httpx.Request("POST", url))
+
+    original_post = httpx.post
+    monkeypatch.setattr(httpx, "post", authorize)
+    with pytest.raises(SessionConflict):
+        restarted.replace_missing_binding(path.stem, request)
+    assert not path.exists()
+    result = restarted.replace_missing_binding(path.stem, request)
+    assert attempts[0] == attempts[1]
+    assert result["state"] == "settled" and result["settlement_receipt"] == receipt
+    tail = request["trace_tail"]
+    restored = restarted.recover_acp_session(path.stem, receipt, tail, trace_tail=tail)
+    assert restored["resumed_from_run_id"] is None
+    assert not restarted._get(path.stem).reuse_native_session_ready
+    assert len(restarted._compatibility.successful_starts) == 1
+    with pytest.raises(SessionConflict, match="boundary"):
+        restarted.submit_prompt(path.stem, "do not admit before ACK")
+    boundary = restored["recovery_boundary"]
+    restarted.recover_acp_session(path.stem, receipt, tail + 1, trace_tail=tail + 1,
+                                  boundary_ack_sha256=boundary["event_sha256"])
+    assert not restarted._compatibility.resumed
+    assert restarted._compatibility.successful_starts[0].prompts == ["original input"]
+    monkeypatch.setattr(httpx, "post", original_post)
+    old_native = restarted._get(path.stem).runtime_session_id
+    assert restarted.research_data_continuation_readiness(path.stem, receipt["root_run_id"]) == {"ready": True}
+    assert restarted.research_data_continuation_readiness(path.stem, "0" * 32) == {"ready": False}
+    context = [{"role": "user", "content": "研究 512480，截至 2026-05-20"},
+               {"role": "assistant", "content": "已保存研究报告 v3"}]
+    new_root = restarted.submit_prompt(path.stem, "沿用该版本比较沪深300", conversation_context=context)
+    _wait_status(restarted, path.stem, SessionStatus.IDLE)
+    assert new_root != receipt["root_run_id"]
+    assert restarted._get(path.stem).runtime_session_id != old_native
+    assert not restarted._compatibility.resumed
+    from packages.contracts.conversation_rehydration import rehydrated_prompt
+    assert restarted._compatibility.successful_starts[-1].prompts == [
+        rehydrated_prompt(context, "沿用该版本比较沪深300")]
+    restarted.close()
+
+
+@pytest.mark.parametrize("change", [
+    "wrong-owner", "wrong-trace", "wrong-root", "tail", "tamper", "isolation",
+    "stale-epoch", "same-boot", "revoked", "changed-ack", "lost-authority",
+])
+def test_replacement_refuses_changed_proof_without_installing(slot_runtime, monkeypatch, change):
+    import httpx
+
+    adapter, path, request, receipt, digest = _lost_settled_session(slot_runtime)
+    calls = []
+
+    def authorize(url, **kwargs):
+        calls.append(url)
+        if change == "lost-authority":
+            adapter.require_current_backend_authority = lambda: 9
+        return httpx.Response(403 if change == "revoked" else 200, json={
+            "operation_id": "0" * 64 if change == "changed-ack" else digest,
+            "boot_id": adapter.boot_id, "authority_epoch": 8,
+        }, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", authorize)
+    if change == "wrong-owner":
+        request["owner_principal"] = "other"
+    elif change == "wrong-trace":
+        request["trace_id"] = "another-trace"
+    elif change == "wrong-root":
+        request["root_run_id"] = "e" * 32
+    elif change == "tail":
+        request["trace_tail"] += 1
+    elif change == "tamper":
+        proof = path.with_suffix(".replacement")
+        data = json.loads(proof.read_bytes())
+        data["payload"]["binding"]["native_session_id"] = "forged"
+        proof.write_text(json.dumps(data))
+    elif change == "isolation":
+        path.with_suffix(".isolation-ack").touch()
+    elif change == "stale-epoch":
+        adapter.require_current_backend_authority = lambda: 7
+    elif change == "same-boot":
+        adapter.boot_id = slot_runtime[0].boot_id
+    with pytest.raises(SessionConflict):
+        adapter.replace_missing_binding(path.stem, request)
+    assert len(calls) == int(change in {"revoked", "changed-ack", "lost-authority"})
+    assert not path.exists()
+    with pytest.raises(KeyError):
+        adapter._get(path.stem)
+    adapter.close()
+
+
+def test_concurrent_replacement_installs_one_proven_binding(slot_runtime, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+
+    adapter, path, request, receipt, digest = _lost_settled_session(slot_runtime)
+    calls = []
+    barrier = threading.Barrier(2, timeout=5)
+
+    def authorize(url, **kwargs):
+        calls.append(url)
+        return httpx.Response(200, json={"operation_id": digest, "boot_id": adapter.boot_id,
+                                        "authority_epoch": 8}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", authorize)
+
+    def compete():
+        barrier.wait()
+        try:
+            return adapter.replace_missing_binding(path.stem, request)
+        except SessionConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = [future.result() for future in [pool.submit(compete), pool.submit(compete)]]
+    assert responses[0] == responses[1] and len(calls) == 2
+    assert responses[0]["settlement_receipt"] == receipt
+    with pytest.raises(KeyError):
+        adapter.recovery_binding(path.stem)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    monkeypatch.setattr(httpx, "post", lambda url, **kwargs: httpx.Response(
+        409, request=httpx.Request("POST", url)))
+    with pytest.raises(SessionConflict, match="authorization unconfirmed"):
+        adapter.recover_acp_session(path.stem, receipt, request["trace_tail"])
+    with pytest.raises(KeyError):
+        adapter._get(path.stem)
+    adapter.close()
+
+
+def test_pending_next_root_invalidates_prior_replacement_proof(slot_runtime):
+    runtime, _, _ = slot_runtime
+    session = "slot-invalidate"
+    _create(runtime, session, "workspace_slot_a")
+    _, receipt = _run_to_idle(runtime, session, "first")
+    path = runtime._acp_binding_path(session).with_suffix(".replacement")
+    assert not path.exists()
+    runtime.acknowledge_terminal(session, receipt)
+    assert path.exists()
+    _run_to_idle(runtime, session, "second")
+    assert not path.exists()

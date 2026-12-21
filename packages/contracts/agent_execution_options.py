@@ -16,6 +16,7 @@ a trusted input-token measurement; input-byte limits are available.
 from __future__ import annotations
 
 SCHEMA_VERSION = "agent-execution-options.v1"
+JAVASCRIPT_MAX_SAFE_INTEGER = 2**53 - 1
 
 NUMERIC_OPTION_FIELDS = frozenset({
     "max_provider_calls",
@@ -67,7 +68,13 @@ def validate_execution_options_update(value: object) -> tuple[int, dict[str, obj
     revision = value["expected_revision"]
     if type(revision) is not int or revision < 0:
         raise ValueError("expected_revision must be a non-negative integer")
-    return revision, validate_agent_execution_options(value["options"])
+    options = validate_agent_execution_options(value["options"])
+    # Reject unusable settings before persistence. Historical snapshots must
+    # still decode exactly, even if they cannot be dispatched to the JS guard.
+    for field in sorted(NUMERIC_OPTION_FIELDS):
+        if options[field] is not None and options[field] > JAVASCRIPT_MAX_SAFE_INTEGER:
+            raise ValueError(f"{field} exceeds JavaScript integer precision")
+    return revision, options
 
 
 def execution_options_projection(value: object) -> dict[str, object]:

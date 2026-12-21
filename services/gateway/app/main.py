@@ -1044,6 +1044,7 @@ def _consume_research_data_continuation(context):
         session = _restore_product_session(
             context["conversation_id"], principal, context["workspace_id"],
             force_recovery=session is not None, required_recovery_state="settled",
+            ready_research=candidate,
         )
     if (session.session_id != context["session_id"] or session.trace_id != context["trace_id"]):
         raise ValueError("research continuation session identity mismatch")
@@ -1066,7 +1067,7 @@ def _dispatch_ready_research_continuation(context, session, candidate, continuat
     )
     if readiness != {"ready": True} or not _has_research_continuation_source(session, candidate):
         return
-    transcript = _runtime_conversation_payload(session)
+    transcript = _runtime_conversation_payload(session, research_source=candidate)
     if task_continuation_delivery.pending_cancel(context) is not None:
         return
     claim = _research_data_continuation_request(
@@ -3682,6 +3683,148 @@ def _initial_runtime_sequence(session_id: str, binding_sequence: int = 0) -> int
     return max(persisted, binding_sequence)
 
 
+def _replacement_terminal_proof(
+    session: ProductSession, roots: list[dict[str, object]],
+) -> dict[str, object]:
+    """Correlate the complete ordinary root ledger with the private BYQ trace."""
+    def blocked() -> None:
+        _raise_agent_session_interrupted()
+
+    if not roots:
+        blocked()
+    indexed = {row["root_run_id"]: row for row in roots}
+    if len(indexed) != len(roots):
+        blocked()
+    for row in roots:
+        # Special proofs have their own handoff paths. A missing ACP snapshot
+        # cannot establish that all tool outcomes are known.
+        if (row.get("authority_status") != "closed"
+                or row.get("status") not in {"completed", "failed"}
+                or row.get("operator_process_fence") is not None
+                or "local_validation" in row or "local_validation_pre_ack" in row
+                or type(row.get("terminal_sequence")) is not int
+                or row["terminal_sequence"] < 1
+                or not isinstance(row.get("terminal_event_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", row["terminal_event_sha256"]) is None
+                or type(row.get("terminal_acp_ingress_sequence")) is not int
+                or row["terminal_acp_ingress_sequence"] < 0
+                or not isinstance(row.get("terminal_acp_ingress_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", row["terminal_acp_ingress_sha256"]) is None
+                or type(row.get("terminal_unknown_claim_count")) is not int
+                or row["terminal_unknown_claim_count"] != 0
+                or not isinstance(row.get("terminal_unknown_claims_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", row["terminal_unknown_claims_sha256"]) is None):
+            blocked()
+    events = trace_store.read(session.session_id)
+    terminals: dict[str, dict] = {}
+    previous = 0
+    for event in events:
+        sequence = event.get("sequence")
+        if (event.get("session_id") != session.session_id or event.get("trace_id") != session.trace_id
+                or type(sequence) is not int or sequence != previous + 1):
+            blocked()
+        previous = sequence
+        kind = event.get("kind")
+        if kind == "session.reattached":
+            payload = event.get("payload")
+            root_id = payload.get("root_run_id") if isinstance(payload, dict) else None
+            if (event.get("source") != "runtime-adapter" or not isinstance(root_id, str)
+                    or root_id not in terminals):
+                blocked()
+            receipt_hash = hashlib.sha256(json.dumps(
+                terminals[root_id], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            if (payload.get("settlement_receipt_sha256") != receipt_hash
+                    or payload.get("prior_sequence") != sequence - 1):
+                blocked()
+        if kind == "session.prompt.accepted":
+            payload = event.get("payload")
+            if (event.get("source") != "runtime-adapter" or not isinstance(payload, dict)
+                    or not isinstance(payload.get("run_id"), str)
+                    or payload["run_id"] not in indexed or payload["run_id"] in terminals):
+                blocked()
+        if kind in {"session.result.discarded", "session.cancelled"}:
+            blocked()
+        try:
+            lifecycle = project_lifecycle_event(event, session.session_id, session.trace_id)
+        except (TypeError, ValueError):
+            blocked()
+        if lifecycle is None:
+            # An idle Runtime release is not a business terminal.
+            if (kind == "session.closed" and event.get("source") == "runtime-adapter"
+                    and event.get("payload") in ({"reason": "released"}, {"reason": "adapter-shutdown"})):
+                continue
+            if kind in {"session.started", "session.result", "session.failed", "session.cancelled",
+                        "session.closed", "agent.run.registration"}:
+                blocked()
+            continue
+        root_id = lifecycle["root_run_id"]
+        if root_id not in indexed or root_id in terminals:
+            blocked()
+        if lifecycle["outcome"] == "active":
+            continue
+        receipt = lifecycle_receipt(lifecycle)
+        row = indexed[root_id]
+        if (row["status"] != lifecycle["outcome"] or row["terminal_sequence"] != receipt["sequence"]
+                or row["terminal_event_sha256"] != receipt["event_sha256"]):
+            blocked()
+        terminals[root_id] = receipt
+    if set(terminals) != set(indexed):
+        blocked()
+    latest_sequence = max(receipt["sequence"] for receipt in terminals.values())
+    latest = [receipt for receipt in terminals.values() if receipt["sequence"] == latest_sequence]
+    if len(latest) != 1 or latest_sequence > previous:
+        blocked()
+    receipt = latest[0]
+    return {"owner_principal": session.principal.subject, "workspace_id": session.workspace_id,
+            "trace_id": session.trace_id, "root_run_id": receipt["root_run_id"],
+            "sequence": receipt["sequence"], "event_sha256": receipt["event_sha256"], "trace_tail": previous}
+
+
+def _request_replacement_binding(
+    session: ProductSession, roots: list[dict[str, object]], *, ready_research: dict | None = None,
+) -> dict[str, object]:
+    proof = _replacement_terminal_proof(session, roots)
+    if ready_research is not None:
+        _validated_research_data_continuation(ready_research, {
+            "owner": session.principal.subject, "workspace_id": session.workspace_id,
+            "conversation_id": session.conversation_id, "session_id": session.session_id,
+            "trace_id": session.trace_id,
+        })
+        if (ready_research.get("status") != "waiting"
+                or ready_research.get("reason") != "verified_data_ready"
+                or not isinstance(ready_research.get("ready_input_sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", ready_research["ready_input_sha256"])
+                or ready_research["source_root_id"] != proof["root_run_id"]
+                or not _has_research_continuation_source(session, ready_research)):
+            _raise_agent_session_interrupted()
+    token = os.environ.get("BYQ_RUNTIME_AUTHORITY_TOKEN", "")
+    if not token:
+        raise HTTPException(status_code=503, detail="runtime recovery authority is unavailable")
+    try:
+        response = httpx.post(
+            f"{RUNTIME_ADAPTER_URL}/internal/runtime/sessions/{session.session_id}/replacement-binding",
+            json=proof, headers={"Authorization": f"Bearer {token}"}, timeout=5.0,
+        )
+        response.raise_for_status()
+        body = response.json()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in {404, 409}:
+            _raise_agent_session_interrupted()
+        raise HTTPException(status_code=503, detail="runtime recovery authority is unavailable") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="runtime recovery authority is unavailable") from exc
+    binding = _validate_recovery_binding(body, session)
+    expected_receipt = {"schema_version": "agent-run-lifecycle-receipt.v1",
+                        "root_run_id": proof["root_run_id"], "sequence": proof["sequence"],
+                        "event_sha256": proof["event_sha256"]}
+    if (binding.get("state") != "settled" or binding.get("root_run_id") != proof["root_run_id"]
+            or binding.get("sequence") != proof["trace_tail"]
+            or binding.get("settlement_receipt") != expected_receipt
+            or _replacement_terminal_proof(session, _runtime_root_rows(session)) != proof):
+        _raise_agent_session_interrupted()
+    return binding
+
+
 def _append_and_ack_recovery_boundary(
     session: ProductSession, runtime_reply: dict[str, object],
     receipt: dict[str, object] | None, binding: dict[str, object] | None = None,
@@ -3777,11 +3920,18 @@ def _append_and_ack_recovery_boundary(
 def _restore_product_session(
     conversation_id: str, principal: Principal, workspace_id: str, *, force_recovery: bool = False,
     required_recovery_state: str | tuple[str, ...] | None = None,
+    ready_research: dict | None = None,
 ) -> ProductSession:
     body = _catalog_request("GET", f"/v1/product/conversations/{conversation_id}", principal, workspace_id)
     conversation = body.get("conversation")
     if not isinstance(conversation, dict) or conversation.get("status") != "active":
         raise HTTPException(status_code=404, detail="product session not found")
+    if conversation.get("execution_state") == "isolated":
+        # The public history remains readable, including after a Gateway restart.
+        # Its active catalog status does not authorize runtime reattachment.
+        _raise_agent_session_interrupted()
+    if conversation.get("execution_state") is not None:
+        _raise_agent_session_interrupted()
     session = ProductSession(
         conversation_id=str(conversation["conversation_id"]),
         session_id=str(conversation["runtime_session_id"]),
@@ -3813,6 +3963,7 @@ def _restore_product_session(
         session.boot_id = _adopt_runtime_session_boot(attached)
     except HTTPException as exc:
         if _is_lost_runtime_session(exc):
+            fresh_shell = False
             try:
                 binding_reply = _adapter_get(
                     f"/internal/runtime/sessions/{session.session_id}/recovery-binding", timeout=5.0,
@@ -3823,25 +3974,43 @@ def _restore_product_session(
                     raise product_error from None
                 if binding_error.status_code != 404:
                     raise
-                if required_recovery_state is not None:
+                # Only an unclaimed ADR-0119 event may seek a settled
+                # replacement. Reconciliation must never create a fresh shell.
+                if required_recovery_state is not None and not (
+                        required_recovery_state == "settled" and ready_research is not None):
                     raise HTTPException(status_code=503, detail="business root recovery is unavailable") from binding_error
-                # A missing Adapter record proves nothing by itself. A fresh
-                # shell is safe only when Backend confirms this session never
-                # had a business root bound to it.
-                if _runtime_root_rows(session):
+                roots = _runtime_root_rows(session)
+                if roots:
+                    binding_reply = _request_replacement_binding(session, roots, ready_research=ready_research)
+                elif required_recovery_state is not None:
                     _raise_agent_session_interrupted()
-                attached = _adapter_post(
-                    "/internal/runtime/sessions",
-                    payload={
-                        "session_id": session.session_id,
-                        "trace_id": session.trace_id,
-                        "workspace_id": session.workspace_id,
-                        "owner_principal": session.principal.subject,
-                        "initial_sequence": initial_sequence,
-                    },
-                )
-                session.boot_id = _adopt_runtime_session_boot(attached)
-            else:
+                else:
+                    # A ledger/trace disagreement is not an unbound session.
+                    if any(event.get("trace_id") != session.trace_id
+                           or event.get("session_id") != session.session_id
+                           or event.get("kind") in {"session.started", "session.result", "session.failed",
+                               "session.cancelled", "session.result.discarded", "agent.run.registration",
+                               "session.prompt.accepted", "session.reattached"}
+                           or (event.get("kind") == "session.closed"
+                               and event.get("payload") not in ({"reason": "released"},
+                                                                {"reason": "adapter-shutdown"}))
+                           for event in trace_store.read(session.session_id)):
+                        _raise_agent_session_interrupted()
+                    # An unbound conversation may create an idle shell. A
+                    # historical root must use the authenticated replacement path.
+                    attached = _adapter_post(
+                        "/internal/runtime/sessions",
+                        payload={
+                            "session_id": session.session_id,
+                            "trace_id": session.trace_id,
+                            "workspace_id": session.workspace_id,
+                            "owner_principal": session.principal.subject,
+                            "initial_sequence": initial_sequence,
+                        },
+                    )
+                    session.boot_id = _adopt_runtime_session_boot(attached)
+                    fresh_shell = True
+            if not fresh_shell:
                 binding = _validate_recovery_binding(binding_reply, session)
                 expected_recovery_states = (
                     (required_recovery_state,) if isinstance(required_recovery_state, str)
@@ -3910,39 +4079,52 @@ def _restore_product_session(
     try:
         product_sessions.add(session)
     except RuntimeError:
-        return product_sessions.get_owned(conversation_id, principal)
+        existing = product_sessions.get_owned(conversation_id, principal)
+        if (existing.workspace_id != workspace_id or existing.session_id != session.session_id
+                or existing.trace_id != session.trace_id or existing.boot_id != session.boot_id):
+            raise HTTPException(status_code=409, detail="product session binding changed") from None
+        return existing
     trace_store.reopen(session.session_id)
     _start_trace_collector(session)
     return session
 
 
-def _conversation_context(value: object) -> list[ConversationContextMessage]:
+def _conversation_context(value: object, *, required: dict | None = None) -> list[ConversationContextMessage]:
     """Bound a transcript that already contains only completed public turns."""
 
     if not isinstance(value, list):
         return []
-    public: list[ConversationContextMessage] = []
-    for item in value:
+    # The catalog accepts a 12k question, while each context entry allows
+    # 6k. Reserve adjacent fragments of the same original before selecting
+    # recent history. No additional user message is submitted or persisted.
+    reserved: list[ConversationContextMessage] = []
+    if required is not None:
+        text = required["content"]
+        limit = MAX_REHYDRATION_MESSAGE_CHARS
+        reserved = [{"role": "user", "content": text[i:i + limit]} for i in range(0, len(text), limit)]
+        if (len(text) > MAX_REHYDRATION_TOTAL_CHARS or len(reserved) > MAX_REHYDRATION_MESSAGES
+                or any(not part["content"].strip() for part in reserved)):
+            _raise_agent_session_interrupted()
+    total = sum(len(part["content"]) for part in reserved)
+    selected: list[ConversationContextMessage] = []
+    for item in reversed(value):
         if not isinstance(item, dict):
+            continue
+        if item is required:
+            selected.extend(reversed(reserved))
+            reserved = []
             continue
         role = item.get("role")
         content = item.get("content")
         if role not in {"user", "assistant"} or not isinstance(content, str) or not content.strip():
             continue
         bounded = content[:MAX_REHYDRATION_MESSAGE_CHARS]
-        public.append({"role": role, "content": bounded})
-
-    if not public:
-        return []
-    selected: list[ConversationContextMessage] = []
-    total = 0
-    for item in reversed(public):
-        if len(selected) >= MAX_REHYDRATION_MESSAGES:
+        if (len(selected) + len(reserved) >= MAX_REHYDRATION_MESSAGES
+                or total + len(bounded) > MAX_REHYDRATION_TOTAL_CHARS):
+            selected.extend(reversed(reserved))
             break
-        if total + len(item["content"]) > MAX_REHYDRATION_TOTAL_CHARS:
-            break
-        selected.append(item)
-        total += len(item["content"])
+        selected.append({"role": role, "content": bounded})
+        total += len(bounded)
     return list(reversed(selected))
 
 
@@ -4096,7 +4278,46 @@ def _completed_public_messages(
               and message.get("role") in {"user", "assistant"}
               and isinstance(message.get("content"), str)
               and type(message.get("sequence")) is int]
-    selected: dict[int, dict[str, object]] = {}
+    accepted: dict[str, list[dict]] = {}
+    first_acceptance = None
+    for event in owned:
+        if event.get("kind") != "session.prompt.accepted":
+            continue
+        if first_acceptance is None:
+            first_acceptance = event["sequence"]
+        payload = event.get("payload")
+        if isinstance(payload, dict) and isinstance(payload.get("run_id"), str):
+            accepted.setdefault(payload["run_id"], []).append(event)
+    # A completed preparation can have no assistant output until a later
+    # automatic root. Retain its exact question across both roots.
+    starts = {}
+    completions = {}
+    for event in owned:
+        payload = event.get("payload")
+        if not isinstance(payload, dict) or not isinstance(payload.get("run_id"), str):
+            continue
+        root = payload["run_id"]
+        if event["kind"] == "session.started":
+            starts.setdefault(root, []).append(event["sequence"])
+        elif event["kind"] == "session.result":
+            completions.setdefault(root, []).append(event["sequence"])
+    originals = {}
+    for root, bindings in accepted.items():
+        if (len(bindings) != 1 or len(starts.get(root, [])) != 1 or len(completions.get(root, [])) != 1
+                or not starts[root][0] < bindings[0]["sequence"] < completions[root][0]):
+            continue
+        intake = bindings[0]["payload"]
+        matches = [row for row in public if row["role"] == "user"
+                   and row.get("message_id") == intake.get("message_id")
+                   and isinstance(row.get("message_id"), str)
+                   and hashlib.sha256(row["content"].encode()).hexdigest() == intake.get("content_sha256")]
+        if len(matches) == 1:
+            originals[root] = matches[0]
+    selected = {row["sequence"]: row for row in originals.values()}
+    # Receipt order, not the time of an HTTP retry, determines which
+    # question a completed answer belongs to.
+    input_sequences = {row["message_id"]: row["sequence"] for row in originals.values()}
+    reply_order = {}
     for message in public:
         if message.get("role") != "assistant":
             continue
@@ -4108,6 +4329,25 @@ def _completed_public_messages(
             continue
         start, answer = run
         if message.get("content", "").strip() != answer.get("content"):
+            continue
+        # Prefer the durable intake receipt over wall-clock ordering. Once
+        # intake receipts exist, a root without one may be an automatic update.
+        root = start["payload"]["run_id"]
+        if root in accepted:
+            if (root in originals and originals[root]["sequence"] < message["sequence"]
+                    and accepted[root][0]["sequence"] < workflow_sequence):
+                selected[message["sequence"]] = message
+                reply_order[message["sequence"]] = (originals[root]["sequence"], workflow_sequence)
+            continue
+        if message.get("reply_to_message_id") is not None:
+            anchor = message["reply_to_message_id"]
+            if not isinstance(anchor, str) or anchor not in input_sequences:
+                continue
+            reply_order[message["sequence"]] = (input_sequences[anchor], workflow_sequence)
+            selected[message["sequence"]] = message
+            continue
+        if first_acceptance is not None and start["sequence"] > first_acceptance:
+            selected[message["sequence"]] = message
             continue
         start_time = _event_time(start.get("timestamp"))
         if start_time is None:
@@ -4133,7 +4373,8 @@ def _completed_public_messages(
         # attests exact root completion in Backend and matches this durable row
         # to its normalized answer; this selection grants no business authority.
         selected[message["sequence"]] = message
-    return [selected[sequence] for sequence in sorted(selected)]
+    return [selected[sequence] for sequence in sorted(
+        selected, key=lambda sequence: reply_order.get(sequence, (sequence, 0)))]
 
 
 def _reject_ambiguous_continuation_after_failure(
@@ -4247,7 +4488,7 @@ def _raise_agent_session_failed() -> None:
 
 
 def _runtime_conversation_payload(
-    session: ProductSession, *, current_message: str | None = None,
+    session: ProductSession, *, current_message: str | None = None, research_source: dict | None = None,
 ) -> dict[str, object]:
     """Fresh, bounded completed Product transcript for one newly admitted root."""
     catalog = _catalog_request("GET", f"/v1/product/conversations/{session.conversation_id}",
@@ -4273,6 +4514,28 @@ def _runtime_conversation_payload(
     public_messages = _completed_public_messages(
         messages, owned, session.session_id, session.trace_id,
     )
+    if research_source is not None:
+        # A successful preparation can finish without an assistant answer.
+        # Rehydrate its actual accepted question before claiming the one-shot
+        # event, even if the ordinary transcript window would omit it.
+        root = research_source["source_root_id"]
+        source = [row for row in public_messages if row["role"] == "user"
+                  and row.get("message_id") == research_source["source_message_id"]
+                  and hashlib.sha256(row["content"].encode()).hexdigest() == research_source["source_message_sha256"]]
+        if (len(source) != 1 or not source[0]["content"].strip()
+                or not any(e["kind"] == "session.prompt.accepted" and e["payload"].get("run_id") == root
+                           and e["payload"].get("message_id") == research_source["source_message_id"]
+                           and e["payload"].get("content_sha256") == research_source["source_message_sha256"]
+                           for e in owned)):
+            _raise_agent_session_interrupted()
+        original = source[0]
+        # The original user must be the last user, including after concurrent
+        # catalog changes. Backend claim repeats this check transactionally.
+        if any(isinstance(row, dict) and row.get("role") == "user"
+               and (type(row.get("sequence")) is not int or row["sequence"] > original["sequence"])
+               for row in messages):
+            _raise_agent_session_interrupted()
+        return {"conversation_context": _conversation_context(public_messages, required=original)}
     return {"conversation_context": _conversation_context(public_messages)}
 
 
@@ -4810,7 +5073,15 @@ def submit_product_turn(
     request: ProductPromptRequest,
     http_request: Request,
 ) -> dict[str, object]:
-    session = _product_session(http_request, session_id)
+    try:
+        session = _product_session(http_request, session_id)
+    except HTTPException as exc:
+        # Only session restoration precedes the catalog write here. A 503
+        # from prompt dispatch below cannot establish that nothing was saved.
+        if exc.status_code == 503 and exc.detail == "product model is unavailable":
+            raise ProductError(503, "prompt_not_saved",
+                               "小巴暂时无法接续，这条消息未发送。输入已保留，请稍后重试。") from exc
+        raise
     _require_session_runtime_authority(session)
     transcript_payload = _runtime_conversation_payload(session, current_message=request.content)
     persisted = _catalog_request(

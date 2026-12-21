@@ -29,6 +29,7 @@ RESET_SCOPE = (
     ("agent_acp_native_agent_registrations", OWNED),
     ("agent_runtime_registrations", child("agent_runtime_turns", "root_run_id")),
     ("agent_runtime_receipts", OWNED),
+    ("agent_session_replacements", OWNED),
     ("agent_approvals", OWNED),
     ("agent_audit", OWNED),
     ("agent_runs", OWNED),

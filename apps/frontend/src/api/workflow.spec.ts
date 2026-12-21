@@ -201,3 +201,49 @@ describe("workflow projections", () => {
     ])).toEqual(expect.objectContaining({ running: true, answerStarted: false, failed: false }));
   });
 });
+
+describe("temporary research status", () => {
+  const activity = (sequence: number, state: string) => event(sequence, "agent.activity", {
+    schema_version: "workflow-activity.v1", activity_id: "step", phase: "tool", label: "核对行情", state,
+  });
+  const start = event(1, "session.started", { run_id: "current" });
+  const wait = event(3, "session.waiting", { run_id: "current", elapsed_seconds: 60, last_activity_seconds: 20 });
+
+  it("does not revive a completed step with late progress", () => {
+    const events = [start, activity(2, "started"), activity(4, "completed"), activity(5, "progress")];
+    expect(workflowActivities(events.reverse())[0].payload.state).toBe("completed");
+  });
+
+  it("preserves the last business receipt without reviving progress after a terminal", () => {
+    const events = [start, activity(2, "waiting"), event(4, "session.result", { run_id: "current" }), activity(5, "progress")];
+    expect(workflowActivities(events)[0].payload.state).toBe("waiting");
+  });
+
+  it("keeps late steps with the old run while the next question waits", () => {
+    const next = event(4, "session.started", { run_id: "next" });
+    const nextWait = event(5, "session.waiting", { ...wait.payload, run_id: "next" });
+    // Public answer fragments carry no run ID. Runtime fences callbacks before
+    // publication. A fragment delivered out of order keeps its original sequence.
+    const events = [start, activity(2, "started"),
+      next, nextWait, activity(6, "progress"), activity(7, "completed"),
+      event(3, "agent.output.delta", {
+        schema_version: "workflow-answer.v1", channel: "answer", delta: "旧回答", truncated: false,
+      })];
+    expect(workflowWaiting(events, "session-1")).toEqual({ elapsed: 60, quiet: 20 });
+    expect(workflowActivities(events).map(step => step.runId)).toEqual(["current"]);
+    const restarted = [...events, activity(9, "started")];
+    expect(workflowActivities(restarted).at(-1)).toMatchObject({ runId: "next", payload: { state: "started" } });
+    expect(workflowWaiting(restarted, "session-1")).toBeNull();
+  });
+
+  it("ignores stale progress after a receipt during a wait", () => {
+    expect(workflowWaiting([start, activity(2, "completed"), wait, activity(4, "progress")], "session-1"))
+      .toEqual({ elapsed: 60, quiet: 20 });
+  });
+
+  it("clears a wait when public progress or an answer resumes", () => {
+    for (const next of [activity(4, "progress"), event(4, "agent.output.delta", { delta: "回复" })]) {
+      expect(workflowWaiting([start, wait, next], "session-1")).toBeNull();
+    }
+  });
+});

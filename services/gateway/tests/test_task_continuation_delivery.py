@@ -1907,7 +1907,7 @@ def test_research_data_continuation_claims_exact_result_once(monkeypatch, runtim
     monkeypatch.setattr(main, "_continuation_adapter_get", lambda path, params:
                         {"ready": runtime_ready and params == {"source_root_id": candidate["source_root_id"]}})
     monkeypatch.setattr(main, "_has_research_continuation_source", lambda *_args: source_bound)
-    monkeypatch.setattr(main, "_runtime_conversation_payload", lambda _session: {"conversation_context": [
+    monkeypatch.setattr(main, "_runtime_conversation_payload", lambda _session, research_source: {"conversation_context": [
         {"role": "user", "content": "original research"},
     ]})
     monkeypatch.setattr(main.task_continuation_delivery, "pending_cancel", lambda _context: None)

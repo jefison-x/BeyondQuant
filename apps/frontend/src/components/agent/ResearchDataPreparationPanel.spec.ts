@@ -81,6 +81,183 @@ describe("research data preparation panel", () => {
     vi.useRealTimers();
   });
 
+  it("keeps active task summaries compact and exposes dates on demand", async () => {
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("running", "first", scope, "waiting"),
+      receipt("running", "second", { ...scope, symbols: ["601398.SH"] }, "bound"),
+    ] });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    const notices = wrapper.findAll(".automatic-status");
+    expect(notices).toHaveLength(2);
+    expect(wrapper.find(".task-notices").exists()).toBe(true);
+    for (const notice of notices) {
+      const details = notice.get("details");
+      expect(details.attributes("open")).toBeUndefined();
+      expect(details.get("summary").text()).toContain("详情");
+    }
+    expect(notices[0].text()).toContain("600036.SH");
+    expect(notices[0].find("button").text()).toBe("停止自动续研");
+    wrapper.unmount();
+  });
+
+  it("shows a manually requested active task until its terminal receipt", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("queued", "manual", scope)],
+    });
+    vi.mocked(getConversationResearchPreparation).mockResolvedValueOnce(receipt("completed", "manual", scope));
+    const wrapper = wrapperFor();
+    await flushPromises();
+    expect(wrapper.get(".automatic-status").text()).toContain("补数请求已排队");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("removes parallel task notices individually and clears the final notice automatically", async () => {
+    vi.useFakeTimers();
+    const second = { ...scope, symbols: ["601398.SH"] };
+    const third = { ...scope, symbols: ["000001.SH"] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("running", "first", scope, "bound"),
+      receipt("running", "second", second, "waiting"),
+      receipt("running", "third", third, "waiting"),
+    ] });
+    vi.mocked(getConversationResearchPreparation).mockImplementation(async (_conversation, id) => {
+      if (id === "first") return receipt("completed", id, scope, "succeeded");
+      if (id === "second") return receipt("failed", id, second, "failed");
+      return receipt("completed", id, third, "succeeded");
+    });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).not.toContain("自动续研已完成");
+    expect(wrapper.text()).not.toContain("601398.SH");
+    expect(wrapper.text()).not.toContain("000001.SH");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+    expect(wrapper.emitted("completed")?.map(args => args[0]).sort()).toEqual(["first", "third"]);
+    wrapper.unmount();
+  });
+
+  it("ignores an earlier progress response after stopping a parallel task", async () => {
+    vi.useFakeTimers();
+    const second = { ...scope, symbols: ["601398.SH"] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("running", "first", scope, "bound"), receipt("running", "second", second, "waiting"),
+    ] });
+    let resolveOld!: (value: ConversationResearchPreparationReceipt) => void;
+    vi.mocked(getConversationResearchPreparation).mockImplementation(async (_conversation, id) => {
+      if (id === "second") return new Promise((resolve) => { resolveOld = resolve; });
+      return receipt("running", "first", scope, "bound");
+    });
+    vi.mocked(stopConversationResearchContinuation).mockResolvedValueOnce(receipt("completed", "second", second, "cancelled"));
+    const wrapper = wrapperFor();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await wrapper.get('.automatic-status button').trigger("click");
+    expect(wrapper.text()).not.toContain("601398.SH");
+    resolveOld(receipt("running", "second", second, "waiting"));
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("601398.SH");
+    wrapper.unmount();
+  });
+
+  it("discovers new tasks and never revives a terminal task from a stale list", async () => {
+    vi.useFakeTimers();
+    const second = { ...scope, symbols: ["601398.SH"] };
+    vi.mocked(listConversationResearchPreparations)
+      .mockResolvedValueOnce({ preparations: [] })
+      .mockResolvedValueOnce({ preparations: [receipt("running", "second", second, "waiting")] })
+      .mockResolvedValueOnce({ preparations: [receipt("completed", "second", second, "succeeded")] })
+      .mockResolvedValueOnce({ preparations: [receipt("running", "second", second, "waiting")] });
+    vi.mocked(getConversationResearchPreparation).mockResolvedValue(receipt("running", "second", second, "waiting"));
+    const wrapper = wrapperFor();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).toContain("601398.SH");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).not.toContain("601398.SH");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).not.toContain("601398.SH");
+    wrapper.unmount();
+  });
+
+  it("prefers the terminal receipt when one list repeats a request", async () => {
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("running", "duplicate", scope, "waiting"),
+      receipt("completed", "duplicate", scope, "succeeded"),
+    ] });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("does not revive a manual task from a stale queued receipt", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listConversationResearchPreparations)
+      .mockResolvedValueOnce({ preparations: [receipt("completed", "manual", scope)] })
+      .mockResolvedValueOnce({ preparations: [receipt("queued", "manual", scope)] });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+    expect(wrapper.vm.openManualTools()).toBe(true);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain("补数任务已结束");
+    expect(wrapper.text()).not.toContain("补数请求已排队");
+    expect(wrapper.find(".automatic-status").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("updates one parallel task even if another status request remains pending", async () => {
+    vi.useFakeTimers();
+    const second = { ...scope, symbols: ["601398.SH"] };
+    const third = { ...scope, symbols: ["000001.SH"] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("running", "first", scope, "bound"),
+      receipt("running", "second", second, "waiting"),
+      receipt("running", "third", third, "waiting"),
+    ] });
+    vi.mocked(getConversationResearchPreparation).mockImplementation(async (_conversation, id) => {
+      if (id === "second") return new Promise(() => {});
+      if (id === "third") return receipt("completed", id, third, "succeeded");
+      return receipt("running", id, scope, "bound");
+    });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).toContain("601398.SH");
+    expect(wrapper.text()).not.toContain("000001.SH");
+    wrapper.unmount();
+  });
+
+  it("does not apply old task results after switching conversations", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listConversationResearchPreparations)
+      .mockResolvedValueOnce({ preparations: [receipt("running", "first", scope, "bound"),
+        receipt("running", "second", { ...scope, symbols: ["601398.SH"] }, "waiting")] })
+      .mockResolvedValueOnce({ preparations: [] });
+    let resolveOld!: (value: ConversationResearchPreparationReceipt) => void;
+    vi.mocked(getConversationResearchPreparation).mockImplementation(async (_conversation, id) => {
+      if (id === "second") return new Promise((resolve) => { resolveOld = resolve; });
+      return receipt("running", "first", scope, "bound");
+    });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await wrapper.setProps({ conversationId: "another-conversation" });
+    await flushPromises();
+    resolveOld(receipt("running", "second", { ...scope, symbols: ["601398.SH"] }, "waiting"));
+    await flushPromises();
+    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("explains an unresolved tool after preparation and clears the hint on cancellation", async () => {
     vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
       preparations: [{ ...receipt("completed"), auto_continuation: {
@@ -132,7 +309,7 @@ describe("research data preparation panel", () => {
     await wrapper.findAll("button").find((button) => button.text() === "停止自动续研")!.trigger("click");
     await flushPromises();
     expect(stopConversationResearchContinuation).toHaveBeenCalledWith("conversation-private", "datademand_auto");
-    expect(wrapper.text()).toContain("自动续研已停止");
+    expect(wrapper.text()).not.toContain("自动续研已停止");
     expect(wrapper.findAll("button").some((button) => button.text().includes("查看补数详情"))).toBe(true);
     expect(queryDataReadiness).not.toHaveBeenCalled();
     expect(createConversationResearchPreparation).not.toHaveBeenCalled();
@@ -176,12 +353,12 @@ describe("research data preparation panel", () => {
     await vi.advanceTimersByTimeAsync(0);
     await flushPromises();
     expect(getConversationResearchPreparation).toHaveBeenCalledWith("conversation-private", "datademand_bound");
-    expect(wrapper.get('[role="status"]').text()).toBe("自动续研已完成");
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
     expect(stopConversationResearchContinuation).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
-  it("dismisses only the completed notice and remembers it after reopening the conversation", async () => {
+  it("does not show completed notices after reopening or on a fresh receipt", async () => {
     const completed = receipt("completed", "datademand_bound", scope, "succeeded");
     vi.mocked(listConversationResearchPreparations)
       .mockResolvedValueOnce({ preparations: [completed] })
@@ -190,25 +367,13 @@ describe("research data preparation panel", () => {
         receipt("completed", "datademand_next", { ...scope, start_date: "20260105" }, "succeeded"),
         completed,
       ] });
-
-    const wrapper = wrapperFor();
-    await flushPromises();
-    expect(wrapper.get('[role="status"]').text()).toBe("自动续研已完成");
-    expect(wrapper.find(".automatic-status").exists()).toBe(false);
-    await wrapper.get('button[aria-label="关闭自动续研提示"]').trigger("click");
-    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
-    expect(stopConversationResearchContinuation).not.toHaveBeenCalled();
-    wrapper.unmount();
-
-    const reopened = wrapperFor();
-    await flushPromises();
-    expect(reopened.find('[aria-label="研究数据准备"]').exists()).toBe(false);
-    reopened.unmount();
-
-    const newReceipt = wrapperFor();
-    await flushPromises();
-    expect(newReceipt.get('[role="status"]').text()).toBe("自动续研已完成");
-    newReceipt.unmount();
+    for (let index = 0; index < 3; index++) {
+      const wrapper = wrapperFor();
+      await flushPromises();
+      expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+      expect(wrapper.find('button[aria-label="关闭自动续研提示"]').exists()).toBe(false);
+      wrapper.unmount();
+    }
   });
 
   it("hides manual preparation in an idle conversation until opened explicitly", async () => {

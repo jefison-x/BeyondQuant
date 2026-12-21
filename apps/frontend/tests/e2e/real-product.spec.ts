@@ -851,9 +851,26 @@ for (const viewport of ['desktop', 'mobile'] as const) {
       expect(otherSettings).toMatchObject({ scope: 'user', options: { auto_continue: true } });
       expect((await (await page.request.get(optionsPath)).json()).options.auto_continue).toBe(false);
     } finally { await other.close(); }
+    // ADR-0132 applies only to subsequent events. Re-enable automatic
+    // continuation with an explicit limit and verify the saved revision.
+    await settings.locator('.setting-value .el-switch').click();
+    await expect(autoContinue).toBeChecked();
+    const limit = settings.getByRole('textbox', { name: '自动接续次数上限，单位次' });
+    await expect(limit).toHaveValue('');
+    await limit.fill('1');
+    const savingLimit = page.waitForResponse(r => r.url().endsWith(optionsPath) && r.request().method() === 'PUT');
+    await settings.getByRole('button', { name: '保存参数' }).click();
+    const limitResponse = await savingLimit;
+    expect(limitResponse.status()).toBe(200);
+    const limited = await limitResponse.json();
+    expect(limited).toMatchObject({ revision: updated.revision + 1,
+      options: { ...initial.options, max_continuations: 1 } });
+    await page.reload();
+    await expect(limit).toHaveValue('1');
+    await expect(autoContinue).toBeChecked();
     const restored = await page.request.put(optionsPath, {
       headers: { Origin: origin },
-      data: { schema_version: 'agent-execution-options.v1', expected_revision: updated.revision, options: initial.options },
+      data: { schema_version: 'agent-execution-options.v1', expected_revision: limited.revision, options: initial.options },
     });
     expect(restored.status()).toBe(200);
     expect((await restored.json()).options).toEqual(initial.options);

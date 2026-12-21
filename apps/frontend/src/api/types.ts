@@ -60,6 +60,7 @@ export interface AgentReplayMessage {
   role: "user" | "assistant";
   content: string;
   workflow_sequence?: number | null;
+  reply_to_message_id?: string | null;
   created_at: string;
 }
 

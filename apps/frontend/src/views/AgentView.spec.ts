@@ -107,6 +107,32 @@ describe("AgentView", () => {
     updateAgentSession.mockResolvedValue({ session: {} });
   });
 
+  it("shows one temporary waiting status and retires it on completion", async () => {
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as any;
+    const emit = (sequence: number, kind: string, payload: object) => view.handleEvent({
+      session_id: "session-1", trace_id: "trace-1", sequence, kind, payload,
+      timestamp: "2026-08-28T00:00:01Z", source: "runtime-adapter",
+    }, 1);
+    emit(1, "session.started", { run_id: "run-1" });
+    emit(2, "agent.activity", { schema_version: "workflow-activity.v1",
+      activity_id: "step", state: "started", label: "核对行情", phase: "tool" });
+    emit(3, "session.waiting", { run_id: "run-1", elapsed_seconds: 60, last_activity_seconds: 30 });
+    await flushPromises();
+    expect(wrapper.findAll('.timeline [role="status"]')).toHaveLength(1);
+    expect(wrapper.get(".thinking-summary").text()).toContain("等待处理");
+    expect(wrapper.text()).not.toContain("最近可信活动");
+    emit(4, "session.result", { run_id: "run-1" });
+    emit(5, "agent.activity", { schema_version: "workflow-activity.v1",
+      activity_id: "step", state: "progress", label: "核对行情", phase: "tool" });
+    await flushPromises();
+    expect(wrapper.find('.timeline [role="status"]').exists()).toBe(false);
+    expect(view.activeActivityCount).toBe(0);
+    expect(submitTurn).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("prepares a fresh draft from a confirmed provider failure without submitting", async () => {
     const now = "2026-11-23T00:00:00Z";
     getAgentSession.mockResolvedValue({
@@ -122,6 +148,9 @@ describe("AgentView", () => {
     getAgentRetryDraft.mockResolvedValue({ terminal_sequence: 2, content: "比较这两只股票" });
     const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
     await flushPromises();
+    expect(wrapper.get(".run-failure details:not([open])").text()).toContain("诊断编号");
+    expect(wrapper.get(".run-failure summary").text()).toContain("暂时不可用");
+    expect(wrapper.get(".run-failure summary").text()).not.toContain("trace-1");
     vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(37) });
     try {
       await wrapper.get('[data-testid="research-retry-draft"]').trigger("click");
@@ -448,16 +477,14 @@ describe("AgentView", () => {
     expect(wrapper.find(".conversation-message.user .message-author").text()).toBe("我");
   });
 
-  it("retains maintenance-rejected input without a phantom run or duplicate bubble", async () => {
+  it.each(["chat_maintenance", "prompt_not_saved"])("retains %s input without a phantom run or duplicate bubble", async (code) => {
     const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
     await flushPromises();
     const view = wrapper.vm as unknown as { prompt: string; send: () => Promise<void> };
     const agent = useAgentStore();
     const before = [...agent.messages];
     view.prompt = "维护后继续这个问题";
-    submitTurn.mockRejectedValueOnce(Object.assign(new Error("小巴正在维护，输入已保留，请稍后重试。"), {
-      status: 503, code: "chat_maintenance",
-    }));
+    submitTurn.mockRejectedValueOnce(new AgentRequestError("输入已保留，请稍后重试。", 503, code));
     await view.send();
     await flushPromises();
     expect(view.prompt).toBe("维护后继续这个问题");
@@ -757,6 +784,77 @@ describe("AgentView", () => {
     wrapper.unmount();
   });
 
+  it("places a late persisted background answer beside its original question after restart", async () => {
+    getAgentSession.mockResolvedValueOnce({
+      conversation: { session_id: "session-1", trace_id: "trace-1", title: "离线研究" },
+      messages: [
+        { message_id: "m1", sequence: 1, role: "user", content: "研究 512480", created_at: "2026-01-01T00:00:00Z" },
+        { message_id: "m2", sequence: 2, role: "user", content: "研究 015915", created_at: "2026-07-01T00:00:00Z" },
+        { message_id: "m3", sequence: 3, role: "assistant", content: "新研究结果", workflow_sequence: 20,
+          reply_to_message_id: "m2", created_at: "2026-07-01T00:00:03Z" },
+        { message_id: "m4", sequence: 4, role: "assistant", content: "旧补数结果", workflow_sequence: 12,
+          reply_to_message_id: "m1", created_at: "2026-07-02T00:00:00Z" },
+      ],
+      events: [],
+    });
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    expect(useAgentStore().messages.map(message => message.text))
+      .toEqual(["研究 512480", "旧补数结果", "研究 015915", "新研究结果"]);
+    const displayed = wrapper.find(".timeline").text();
+    expect(displayed.indexOf("旧补数结果")).toBeLessThan(displayed.indexOf("研究 015915"));
+    wrapper.unmount();
+  });
+
+  it("reconciles a late background answer without dropping newer inputs or answers", async () => {
+    const first = { message_id: "m1", sequence: 1, role: "user", content: "旧问题", created_at: "2026-01-01T00:00:00Z" };
+    const second = { message_id: "m2", sequence: 2, role: "user", content: "新问题", created_at: "2026-07-01T00:00:00Z" };
+    const answer = { message_id: "m3", sequence: 3, role: "assistant", content: "新答案",
+      reply_to_message_id: "m2", created_at: "2026-07-01T00:00:01Z" };
+    const oldAnswer = { message_id: "m4", sequence: 4, role: "assistant", content: "旧答案",
+      reply_to_message_id: "m1", created_at: "2026-07-02T00:00:00Z" };
+    const conversation = { session_id: "session-1", trace_id: "trace-1" };
+    getAgentSession.mockResolvedValueOnce({ conversation, messages: [first, second, answer], events: [] });
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as any;
+    getAgentSession.mockResolvedValueOnce({ conversation, messages: [first], events: [] });
+    await view.refreshDurableHistory("session-1", 1);
+    expect(useAgentStore().messages.map(message => message.text)).toEqual(["旧问题", "新问题", "新答案"]);
+    getAgentSession.mockResolvedValueOnce({ conversation: { ...conversation, trace_id: "other" },
+      messages: [first, second, answer, oldAnswer], events: [] });
+    await view.refreshDurableHistory("session-1", 1);
+    expect(useAgentStore().messages.map(message => message.text)).toEqual(["旧问题", "新问题", "新答案"]);
+    getAgentSession.mockResolvedValueOnce({ conversation, messages: [first, second, answer, oldAnswer], events: [] });
+    await view.refreshDurableHistory("session-1", 1);
+    expect(useAgentStore().messages.map(message => message.text)).toEqual(["旧问题", "旧答案", "新问题", "新答案"]);
+    wrapper.unmount();
+  });
+
+  it.each(["session.result", "session.failed", "session.result.discarded"])(
+    "keeps the newer run active after a late %s on replay and live delivery", async (kind) => {
+      const event = (sequence: number, kind: string, payload: Record<string, unknown>) => ({
+        session_id: "session-1", trace_id: "trace-1", sequence, timestamp: "2026-07-01T00:00:00Z",
+        kind, source: "runtime-adapter", payload,
+      });
+      getAgentSession.mockResolvedValueOnce({
+        conversation: { session_id: "session-1", trace_id: "trace-1", title: "离线重启" },
+        messages: [],
+        events: [event(1, "session.started", { run_id: "old" }),
+          event(2, "session.started", { run_id: "new" }), event(3, kind, { run_id: "old" })],
+      });
+      const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+      await flushPromises();
+      expect((wrapper.vm as any).activeRunId).toBe("new");
+      const view = wrapper.vm as any;
+      view.handleEvent(event(4, kind, { run_id: "old" }), 1);
+      expect(view.activeRunId).toBe("new");
+      view.handleEvent(event(5, "session.result", { run_id: "new" }), 1);
+      expect(view.activeRunId).toBe("");
+      wrapper.unmount();
+    },
+  );
+
   it("does not merge replayed assistant output when its run boundary is unknown", async () => {
     getAgentSession.mockResolvedValueOnce({
       conversation: { session_id: "session-1", trace_id: "trace-1", title: "未知运行边界" },
@@ -804,6 +902,67 @@ describe("AgentView", () => {
     expect(routerHarness.replace).toHaveBeenCalledWith({ path: "/agent", query: { session: "session-1" } });
     expect(routerHarness.route.query).toEqual({ session: "session-1" });
     expect(submitTurn).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it.each(["resume", "create", "submit", "reject", "cancel"] as const)("ignores a late %s after switching conversations", async (stage) => {
+    if (stage === "create") routerHarness.route.query = { new: "first" };
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as any;
+    if (stage === "resume") {
+      view.handleEvent({ trace_id: "trace-1", session_id: "session-1", sequence: 2,
+        timestamp: "2026-08-28T00:00:02Z", kind: "session.failed", source: "runtime-adapter",
+        payload: { code: "runtime-transport-failed", retryable: false } }, 1);
+    }
+    let finish!: () => void;
+    if (stage === "cancel") {
+      view.handleEvent({ session_id: "session-1", trace_id: "trace-1", sequence: 2,
+        timestamp: "2026-08-28T00:00:01Z", kind: "session.started", source: "runtime-adapter",
+        payload: { run_id: "run-old" } }, 1);
+    }
+    const request = { create: createAgentSession, resume: resumeSession, submit: submitTurn,
+      reject: submitTurn, cancel: cancelSession }[stage]!;
+    request.mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = () => stage === "reject" ? reject(new Error("旧请求失败")) : resolve({ session_id: "session-1" });
+    }));
+    view.prompt = "只属于旧会话的问题";
+    const sending = stage === "cancel" ? view.stopCurrentRun() : view.send();
+    await flushPromises();
+    expect(request).toHaveBeenCalledTimes(1);
+    getAgentSession.mockResolvedValueOnce({
+      conversation: { session_id: "session-2", trace_id: "trace-2" }, messages: [], events: [],
+    });
+    routerHarness.proxy.query = { session: "session-2" };
+    await flushPromises();
+    view.prompt = "另一项研究";
+    finish();
+    await sending;
+    expect(useAgentStore().activeSessionId).toBe("session-2");
+    expect(useAgentStore().messages).toEqual([]);
+    expect(view.prompt).toBe("另一项研究");
+    expect(view.error).toBe("");
+    expect(submitTurn).toHaveBeenCalledTimes(stage === "submit" || stage === "reject" ? 1 : 0);
+    wrapper.unmount();
+  });
+
+  it("honors a newer history link while the first conversation is still loading", async () => {
+    routerHarness.route.query = { session: "session-1" };
+    let finish!: (replay: unknown) => void;
+    getAgentSession.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({
+        conversation: { session_id: "session-2", trace_id: "trace-2" }, messages: [], events: [],
+      });
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    routerHarness.proxy.query = { session: "session-2" };
+    await flushPromises();
+    finish({ conversation: { session_id: "session-1", trace_id: "trace-1" }, messages: [], events: [] });
+    await flushPromises();
+    expect(useAgentStore().activeSessionId).toBe("session-2");
+    expect(streamWorkflowEvents).toHaveBeenCalledTimes(1);
+    expect(streamWorkflowEvents.mock.calls[0]?.[0]).toBe("session-2");
+    expect(submitTurn).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

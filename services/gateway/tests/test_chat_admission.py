@@ -6,6 +6,19 @@ from fastapi.testclient import TestClient
 from app import main
 
 
+def test_session_model_unavailable_before_message_write(monkeypatch):
+    def unavailable(*args):
+        raise main.HTTPException(status_code=503, detail="product model is unavailable")
+
+    monkeypatch.setattr(main, "_product_session", unavailable)
+    monkeypatch.setattr(main, "_catalog_request", lambda *a, **k: pytest.fail("history touched"))
+    response = TestClient(main.app).post("/v1/agent/sessions/synthetic/turns",
+                                         json={"content": "unsaved draft"})
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "prompt_not_saved"
+    assert "未发送" in response.json()["error"]["message"]
+
+
 def test_maintenance_rejects_before_user_history_or_runtime_writes(monkeypatch, tmp_path: Path):
     gate = tmp_path / "admission.state"
     gate.write_text("closed\n")
