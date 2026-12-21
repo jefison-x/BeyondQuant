@@ -3,8 +3,32 @@
   "packages": [
     {
       "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@acemir/cssom",
+      "version": "0.9.33",
+      "license": "MIT",
+      "dev": true,
+      "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@asamuzakjp/css-color",
-      "version": "3.2.0",
+      "version": "4.1.2",
+      "license": "MIT",
+      "dev": true,
+      "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@asamuzakjp/dom-selector",
+      "version": "6.8.1",
+      "license": "MIT",
+      "dev": true,
+      "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@asamuzakjp/nwsapi",
+      "version": "2.3.9",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -44,7 +68,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@csstools/color-helpers",
-      "version": "5.1.0",
+      "version": "6.1.3",
       "license": "MIT-0",
       "dev": true,
       "optional": false
@@ -52,7 +76,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@csstools/css-calc",
-      "version": "2.1.4",
+      "version": "3.4.4",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -60,7 +84,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@csstools/css-color-parser",
-      "version": "3.1.0",
+      "version": "4.2.8",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -68,15 +92,23 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@csstools/css-parser-algorithms",
-      "version": "3.0.5",
+      "version": "4.0.3",
       "license": "MIT",
       "dev": true,
       "optional": false
     },
     {
       "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@csstools/css-syntax-patches-for-csstree",
+      "version": "1.1.17",
+      "license": "MIT-0",
+      "dev": true,
+      "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/@csstools/css-tokenizer",
-      "version": "3.0.4",
+      "version": "4.0.3",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -144,6 +176,14 @@
       "license": "0BSD",
       "dev": true,
       "optional": true
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/@exodus/bytes",
+      "version": "1.16.0",
+      "license": "MIT",
+      "dev": true,
+      "optional": false
     },
     {
       "lock": "apps/frontend/package-lock.json",
@@ -763,16 +803,16 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/asynckit",
-      "version": "0.4.0",
+      "path": "node_modules/balanced-match",
+      "version": "4.0.4",
       "license": "MIT",
       "dev": true,
       "optional": false
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/balanced-match",
-      "version": "4.0.4",
+      "path": "node_modules/bidi-js",
+      "version": "1.1.0",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -787,24 +827,8 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/call-bind-apply-helpers",
-      "version": "1.0.2",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/chai",
       "version": "6.3.0",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/combined-stream",
-      "version": "1.0.8",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -835,16 +859,16 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/cssstyle",
-      "version": "4.6.0",
+      "path": "node_modules/css-tree",
+      "version": "3.2.1",
       "license": "MIT",
       "dev": true,
       "optional": false
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/cssstyle/node_modules/rrweb-cssom",
-      "version": "0.8.0",
+      "path": "node_modules/cssstyle",
+      "version": "5.3.7",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -860,6 +884,14 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/data-urls",
+      "version": "6.0.1",
+      "license": "MIT",
+      "dev": true,
+      "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/data-urls/node_modules/whatwg-mimetype",
       "version": "5.0.0",
       "license": "MIT",
       "dev": true,
@@ -891,14 +923,6 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/delayed-stream",
-      "version": "1.0.0",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/detect-libc",
       "version": "2.1.2",
       "license": "Apache-2.0",
@@ -911,14 +935,6 @@
       "version": "3.5.1",
       "license": "(MPL-2.0 OR Apache-2.0)",
       "dev": false,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/dunder-proto",
-      "version": "1.0.1",
-      "license": "MIT",
-      "dev": true,
       "optional": false
     },
     {
@@ -956,24 +972,8 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/entities",
-      "version": "6.0.1",
+      "version": "9.0.0",
       "license": "BSD-2-Clause",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/es-define-property",
-      "version": "1.0.1",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/es-errors",
-      "version": "1.3.0",
-      "license": "MIT",
       "dev": true,
       "optional": false
     },
@@ -981,22 +981,6 @@
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/es-module-lexer",
       "version": "2.3.2",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/es-object-atoms",
-      "version": "1.1.2",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/es-set-tostringtag",
-      "version": "2.1.0",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1027,43 +1011,11 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/form-data",
-      "version": "4.0.6",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/fsevents",
       "version": "2.3.2",
       "license": "MIT",
       "dev": true,
       "optional": true
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/function-bind",
-      "version": "1.1.2",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/get-intrinsic",
-      "version": "1.3.0",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/get-proto",
-      "version": "1.0.1",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
     },
     {
       "lock": "apps/frontend/package-lock.json",
@@ -1075,40 +1027,8 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/gopd",
-      "version": "1.2.0",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/has-symbols",
-      "version": "1.1.0",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/has-tostringtag",
-      "version": "1.0.2",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/hasown",
-      "version": "2.0.4",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/html-encoding-sniffer",
-      "version": "4.0.0",
+      "version": "6.0.0",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1125,14 +1045,6 @@
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/https-proxy-agent",
       "version": "7.0.6",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/iconv-lite",
-      "version": "0.6.3",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1172,7 +1084,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/jsdom",
-      "version": "25.0.1",
+      "version": "27.4.0",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1308,8 +1220,8 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/lru-cache",
-      "version": "10.4.3",
-      "license": "ISC",
+      "version": "11.6.4",
+      "license": "BlueOak-1.0.0",
       "dev": true,
       "optional": false
     },
@@ -1339,9 +1251,9 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/math-intrinsics",
-      "version": "1.1.0",
-      "license": "MIT",
+      "path": "node_modules/mdn-data",
+      "version": "2.27.1",
+      "license": "CC0-1.0",
       "dev": true,
       "optional": false
     },
@@ -1359,22 +1271,6 @@
       "version": "6.0.0",
       "license": "MIT",
       "dev": false,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/mime-db",
-      "version": "1.52.0",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/mime-types",
-      "version": "2.1.35",
-      "license": "MIT",
-      "dev": true,
       "optional": false
     },
     {
@@ -1435,14 +1331,6 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/nwsapi",
-      "version": "2.2.24",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/obug",
       "version": "2.1.4",
       "license": "MIT",
@@ -1452,7 +1340,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/parse5",
-      "version": "7.3.0",
+      "version": "8.1.1",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1571,24 +1459,16 @@
     },
     {
       "lock": "apps/frontend/package-lock.json",
+      "path": "node_modules/require-from-string",
+      "version": "2.0.2",
+      "license": "MIT",
+      "dev": true,
+      "optional": false
+    },
+    {
+      "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/rolldown",
       "version": "1.2.19",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/rrweb-cssom",
-      "version": "0.7.1",
-      "license": "MIT",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/safer-buffer",
-      "version": "2.1.2",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1676,7 +1556,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/tldts",
-      "version": "6.1.86",
+      "version": "7.6.10",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1684,7 +1564,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/tldts-core",
-      "version": "6.1.86",
+      "version": "7.6.10",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1692,7 +1572,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/tough-cookie",
-      "version": "5.1.2",
+      "version": "6.1.1",
       "license": "BSD-3-Clause",
       "dev": true,
       "optional": false
@@ -1700,7 +1580,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/tr46",
-      "version": "5.1.1",
+      "version": "6.0.0",
       "license": "MIT",
       "dev": true,
       "optional": false
@@ -1852,16 +1732,8 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/webidl-conversions",
-      "version": "7.0.0",
+      "version": "8.0.1",
       "license": "BSD-2-Clause",
-      "dev": true,
-      "optional": false
-    },
-    {
-      "lock": "apps/frontend/package-lock.json",
-      "path": "node_modules/whatwg-encoding",
-      "version": "3.1.1",
-      "license": "MIT",
       "dev": true,
       "optional": false
     },
@@ -1876,7 +1748,7 @@
     {
       "lock": "apps/frontend/package-lock.json",
       "path": "node_modules/whatwg-url",
-      "version": "14.2.0",
+      "version": "15.1.0",
       "license": "MIT",
       "dev": true,
       "optional": false
