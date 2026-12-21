@@ -13,7 +13,9 @@ BLOCKED.
 """
 import argparse
 import datetime
+import hashlib
 import json
+import runpy
 from pathlib import Path
 import re
 import subprocess
@@ -118,11 +120,111 @@ def evaluate(repo: dict, protection: dict | None, pr: dict | None = None) -> lis
     return problems
 
 
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def connector_preflight(data, repo, number, head, base, draft, digest):
+    """ADR-0059 read-only connector evidence. Never translates a 403 into strict=true."""
+    contribution = runpy.run_path(str(Path(__file__).with_name("check-contribution.py")))
+    error = data["protection_error"]
+    require(str(error["status"]) == "403" and error["message"] == "Resource not accessible by integration",
+            "only the branch protection integration permission error qualifies")
+    settings = data["repo"]
+    require(repo == contribution["REPOSITORY"] == settings["full_name"]
+            and settings["allow_auto_merge"] is True and settings["allow_squash_merge"] is True,
+            "repository or squash/auto-merge settings unavailable")
+    branch = data["branch"]
+    require(branch["name"] == "main" and branch["commit"]["sha"] == base
+            and branch["protected"] is True and branch["protection"]["enabled"] is True
+            and data["rulesets"] == [], "unverified main protection, rulesets or base")
+    protection = branch["protection"]
+    # The compact endpoint generally omits review settings. Never assume
+    # that a visible policy can be satisfied just by counting approvals.
+    require(protection.get("required_pull_request_reviews") is None,
+            "explicit review policy requires full protection preflight")
+    if "enforce_admins" in protection:
+        require(protection["enforce_admins"]["enabled"] is True, "administrator exemption")
+    rules = protection["required_status_checks"]
+    require("strict" not in rules or rules["strict"] is True, "explicitly non-strict protection")
+    apps = {c["context"]: c["app_id"] for c in rules["checks"]}
+    require(rules["enforcement_level"] == "everyone" and len(apps) == len(rules["checks"])
+            and set(apps) == set(rules["contexts"]) and REQUIRED <= set(apps)
+            and all(app == 15368 for app in apps.values()), "required GitHub Actions checks unverified")
+    pr = data["pr"]
+    for current in (pr, data["final_pr"]):
+        require(current["number"] == number and current["state"] == "open" and current["draft"] is draft
+                and current["base"]["ref"] == "main" and current["base"]["sha"] == base
+                and current["head"]["sha"] == head and current["head"]["repo"]["full_name"] == repo
+                and current["base"]["repo"]["full_name"] == repo and current["mergeable"] is True
+                and current["mergeable_state"] == "clean", "PR changed or not clean")
+        require(current["commits"] == len(data["commits"]) and current["comments"] == len(data["comments"]),
+                "incomplete contribution records")
+    require(all(isinstance(data[key], list) for key in ("commits", "comments", "reviews")),
+            "malformed contribution evidence")
+    require(data["commits"][-1]["sha"] == head and len(data["reviews"]) < 100, "unverified review page or head")
+    problems = contribution["evaluate"](pr, data["commits"], data["comments"], data["reviews"], digest, head)
+    require(not problems, ", ".join(problems))
+
+    def complete(key, field):
+        page = data[key]
+        items = page[field]
+        require(0 < len(items) == page["total_count"] == len({i["id"] for i in items}), "incomplete " + key)
+        return items
+
+    runs = [r for r in complete("runs", "workflow_runs") if r["name"] == BEYONDQUANT_WORKFLOW]
+    require(runs, "CI run missing")
+    run = max(runs, key=lambda r: r["id"])
+    require(run["repository"]["full_name"] == repo and run["path"] == ".github/workflows/ci-selfhosted.yml"
+            and run["event"] == "pull_request" and run["head_sha"] == head
+            and run["status"] == "completed" and run["conclusion"] == "success"
+            and any(p["number"] == number and p["head"]["sha"] == head and p["base"]["sha"] == base
+                    for p in run["pull_requests"]), "latest CI run unverified")
+    checks = {c["id"]: c for c in complete("checks", "check_runs")}
+    jobs = complete("jobs", "jobs")
+    require({j["id"] for j in jobs} == set(checks), "unmatched check or job")
+    for job in jobs:
+        check = checks[job["id"]]
+        require(job["run_id"] == run["id"] and job["run_attempt"] == run["run_attempt"]
+                and check["check_suite"]["id"] == run["check_suite_id"] and check["app"]["id"] == 15368
+                and job["name"] == check["name"] and job["head_sha"] == check["head_sha"] == head
+                and job["status"] == check["status"] == "completed"
+                and job["conclusion"] == check["conclusion"] == "success", "unverified job " + job["name"])
+    names = [job["name"] for job in jobs]
+    require(all(names.count(name) == 1 for name in set(apps) | {"contribution"}),
+            "missing or ambiguous required check")
+
+
+def connector_cli(args):
+    try:
+        head, base = args.expected_head, args.expected_base
+        require(args.pr and all(re.fullmatch("[0-9a-f]{40}", ref or "") for ref in (head, base)),
+                "exact PR head and base required")
+        data = json.load(sys.stdin)
+        require(0 <= datetime.datetime.now().timestamp() - data["observed_at"] <= 120, "expired evidence")
+        subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor", base, head], check=True)
+        cla = subprocess.check_output(["git", "--no-replace-objects", "show",
+                                       base + ":CONTRIBUTOR_LICENSE_AGREEMENT.md"])
+        connector_preflight(data, args.repo, args.pr, head, base, args.connector == "draft",
+                            hashlib.sha256(cla).hexdigest())
+    except (KeyError, IndexError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print("BLOCKED: connector evidence invalid:", error)
+        return 1
+    print(f"Connector preflight PASS ({args.connector}) PR {args.pr} head {head} base {base}; no merge performed")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", type=int)
+    parser.add_argument("--connector", choices=("draft", "ready"), help="fresh trusted GitHub connector JSON on stdin")
+    parser.add_argument("--expected-head")
+    parser.add_argument("--expected-base")
     args = parser.parse_args()
+    if args.connector:
+        return connector_cli(args)
     def gh(*parts: str):
         try:
             result = subprocess.run(["gh", *parts], capture_output=True, text=True, timeout=30)

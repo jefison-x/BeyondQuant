@@ -172,9 +172,28 @@ ADR-0059 补充：必须有覆盖本任务的 merge 授权，并在动作前运�
 `python3 scripts/ci/check-github-gates.py --repo jefison-x/BeyondQuant --pr <number>`。
 核对精确 PR head、真实执行的 local-ci/ci-gate、全部 required checks/review、strict/up-to-date
 服务器规则和 auto-merge/squash 设置。工具只做保守 preflight，不代替授权或最终平台判定。
-API 403、ruleset-only 尚未验证、设置关闭、skipped/neutral、未知/过期检查时停在 Draft；
+未满足下述修订的 API 403、ruleset-only 尚未验证、设置关闭、skipped/neutral、未知/过期检查时停在 Draft；
 不得使用 `--admin`、取消必需检查或直接即时 merge 作为这些失败的 fallback。
 修复平台配置需维护者另行授权。
+
+[ADR-0059 的连接器修订](architecture/adr/ADR-0059-development-governance-and-ci-integrity.md)
+仅适用于 GitHub 连接器读取 main 保护管理接口时收到 403 且原因为
+`Resource not accessible by integration`。常规路径不得因 gh 未安装、未登录或网络故障自动降级。
+公开摘要若明确给出审查策略，须改用完整保护预检，不能仅按批准票数判断。
+由可信工程代理直接读取 GitHub，获取已验收的远端提交后，在上述预检命令后追加
+`--connector draft --expected-head <sha> --expected-base <sha>`。转为 ready 后，重新采集并使用
+`--connector ready`。两次均检查实际的 Git 祖先关系。只使用已审查的本地预检代码，不执行来自待审分支的任意脚本。
+
+标准输入为本次采集的 JSON，禁止采用 PR 附件、评论或缓存提供的证据。自首次读取起限 120 秒。
+下表路径相对上游仓库 REST 根，可裁去未使用字段。列表请求每页 100 项，无法证实完整性时停止。
+
+| 字段 | 现场来源 |
+| --- | --- |
+| observed_at、protection_error | 开始时的 Unix 秒数、branches/main/protection 的原始错误体 |
+| pr、final_pr | 本轮开头和结尾的 pulls/N |
+| repo、branch、rulesets | 仓库元数据、branches/main、rulesets |
+| commits、comments、reviews | pulls/N/commits、issues/N/comments、pulls/N/reviews |
+| runs、jobs、checks | actions/runs 按 head_sha 和 pull_request 过滤、最新 BeyondQuant CI 的 actions/runs/ID/jobs、commits/SHA/check-runs |
 
 ADR-0059 的 2026-11-03 CLEAN 路径修订已由维护者接受。仅当全部现有
 预检、独立审查和平台要求已通过，ready PR 的精确 head 未变化，且 GitHub 明确报告

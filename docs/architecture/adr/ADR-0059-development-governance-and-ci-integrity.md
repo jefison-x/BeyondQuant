@@ -23,7 +23,7 @@
 3. 开发、push/PR、merge、production deploy 是独立授权范围，可由维护者一次性明确覆盖。
    未覆盖的外部写动作不能推定授权。默认 Draft/human gate；v1.0 前只有明确合并授权且
    GitHub auto-merge、服务器 required checks 可验证时才使用 ADR-0015 squash auto-merge。
-   设置关闭、API 403、检查缺失/跳过/过期时停在 Draft，不使用 admin bypass 或立即手动 merge 代替。
+   设置关闭、未满足下文连接器修订的 API 403、检查缺失/跳过/过期时停在 Draft，不使用 admin bypass 或立即手动 merge 代替。
    本 ADR 不修改 GitHub 设置，不以本地检查冒充平台强制门禁。下述已接受的 2026-11-03
    CLEAN 路径修订仅在其具名范围内覆盖“只能 auto-merge”的限制。
 4. Engineering code agent 本身没有生产部署权限。维护者可另行授权其在 Product 之外作为
@@ -127,3 +127,21 @@ GitHub 将 [CLEAN](https://docs.github.com/en/graphql/reference/pulls#mergestate
 
 维护者已明确授权将本修订用于当前治理 PR 及 PR #424，以解决本次流程阻塞。
 接受、推送/CI、合并与部署证据分别记录；本地测试和文档提交不代表已通过远端 CI、合并或部署。
+
+## 2026-12-22 GitHub 连接器只读预检修订
+
+- Status: Accepted
+- 维护者确认精确条款后回复“接受，授权把修订并入 #470，复跑 CI 后按原授权合并，继续第五批”。本修订适用于 #470 和后续已单独授权的预发布合并。此处仅记录 #470 的合并授权。
+- 本节仅替代第 3 条、ADR-0015 和 2026-11-03 CLEAN 路径中对分支保护管理接口 403 一律停止、必须读取 strict 配置的要求。常规预检保留。
+
+GitHub 连接器可能无法读取管理配置，但能读取受保护分支的检查摘要。仅当
+`GET /branches/main/protection` 返回 403 且原因为 `Resource not accessible by integration`，
+允许按[开发流程](../../DEVELOPMENT_WORKFLOW.md)使用以下证据共同预检。
+
+1. 公开分支摘要确认 main 受保护，所有人适用的必需检查包含 local-ci 和 ci-gate，并验证提供检查的应用。仓库允许 squash 和 auto-merge。存在未核验规则集或明确相反的配置时停止。
+2. 直接核验当前 main 是 PR head 的祖先，比较开始和结束时的 PR 身份、基线与 head。该证明只针对本次提交，不能推断仓库已启用 strict。
+3. 仅认可当前 PR 精确 head 的最新 BeyondQuant CI，核对工作流、检查套件、任务、尝试次数、应用和执行结果。全部必需检查与贡献审查均成功，复验贡献者权属、审查记录并保留独立审查证据。
+4. Draft 预检只允许转为 ready。合并前重新采集并预检，GitHub 须明确返回可合并且 CLEAN，普通 squash 锁定已验收 head。遵循服务器保护、审查和队列要求，不能以本地结果覆盖平台拒绝。
+
+自动化读取仅限可信 Engineering 环境。其他 403、证据不全或过期、审查未通过、基线变化、非 CLEAN 均停止。
+禁止修改仓库保护、使用管理员绕过或直接推送 main。v1.0 到期边界和发布部署授权保持不变。
