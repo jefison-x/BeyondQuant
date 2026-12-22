@@ -590,6 +590,10 @@ def test_only_exact_pre_admission_rejection_is_known_not_accepted(monkeypatch, m
         with pytest.raises(main.HTTPException) as raised:
             main.submit_product_turn("conversation-1", main.ProductPromptRequest(content="synthetic original"), Request({"type": "http"}))
         assert raised.value.status_code == 503
+        # Same Adapter error after the catalog write: never promise the
+        # browser that the user's message was not saved.
+        assert isinstance(raised.value, main.PromptAdmissionRejected)
+        assert raised.value.detail == "product model is unavailable"
         assert reads == []
     else:
         with pytest.raises(main.ProductError) as raised:
@@ -1485,3 +1489,146 @@ def test_turn_reports_runtime_loss_without_reposting_the_persisted_user_message(
     assert response.json()["error"]["code"] == "agent_session_interrupted"
     assert catalog_writes == [{"content": "follow-up"}]
     assert calls == ["/internal/runtime/sessions/runtime-private/prompt"]
+
+
+@pytest.mark.parametrize("change", ["exact", "tampered", "duplicate"])
+def test_rehydration_uses_exact_historical_input_and_preserves_automatic_answer(monkeypatch, tmp_path, change):
+    session = main.ProductSession("conversation", "runtime", "trace", main.Principal(subject="alice"))
+    store = TraceStore(tmp_path)
+    monkeypatch.setattr(main, "trace_store", store)
+    root, auto = "a" * 32, "b" * 32
+    question = "截至 2026-05-20，比较 512480 与沪深300"
+    answer = "已生成报告 v3"
+    update = "已按原范围复查份额变化"
+    message_id = "message_" + "a" * 32
+    rows = []
+
+    def emit(kind, payload, sequence):
+        event = {"session_id": "runtime", "trace_id": "trace", "sequence": sequence,
+                 "timestamp": "2026-05-21T01:00:00Z", "source": "runtime-adapter",
+                 "kind": kind, "payload": payload}
+        store.append(event)
+        if kind == "session.result":
+            receipt = main.lifecycle_receipt(main.project_lifecycle_event(event, "runtime", "trace"))
+            rows.append(dict(root_run_id=payload["run_id"], status="completed", authority_status="closed",
+                             terminal_sequence=sequence, terminal_event_sha256=receipt["event_sha256"]))
+
+    emit("session.started", {"run_id": root}, 1)
+    intake = dict(run_id=root, message_id=message_id, content_sha256=hashlib.sha256(question.encode()).hexdigest())
+    emit("session.prompt.accepted", intake, 2)
+    if change == "duplicate":
+        emit("session.prompt.accepted", intake, 3)
+    else:
+        emit("session.progress", {}, 3)
+    for offset, text, run in [(4, answer, root), (7, update, auto)]:
+        if run == auto:
+            emit("session.started", {"run_id": auto}, 6)
+        emit("agent.output.delta", {"schema_version": "workflow-answer.v1", "channel": "answer",
+                                   "delta": text, "truncated": False}, offset)
+        emit("session.result", {"run_id": run}, offset + 1)
+    messages = [
+        dict(sequence=1, role="user", message_id=message_id, content="篡改" if change == "tampered" else question,
+             created_at="2026-05-21T01:00:01Z"),
+        dict(sequence=2, role="user", message_id="unsent", content="错误标的，不应重放",
+             created_at="2026-05-21T00:59:59Z"),
+        dict(sequence=3, role="assistant", content=answer, workflow_sequence=4),
+        dict(sequence=4, role="assistant", content=update, workflow_sequence=7),
+    ]
+    monkeypatch.setattr(main, "_runtime_root_rows", lambda _: rows)
+    monkeypatch.setattr(main, "_catalog_request", lambda *a, **kw: {"messages": messages})
+    context = main._runtime_conversation_payload(session, current_message="沿用该版本")["conversation_context"]
+    expected = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+    assert context == (expected if change == "exact" else []) + [{"role": "assistant", "content": update}]
+
+
+@pytest.mark.parametrize("change", ["exact", "changed", "new-question", "failed", "wrong-root"])
+def test_verified_data_resume_without_prior_answer_requires_original_question(monkeypatch, tmp_path, change):
+    session = main.ProductSession("conversation", "runtime", "trace", main.Principal(subject="alice"))
+    store = TraceStore(tmp_path)
+    monkeypatch.setattr(main, "trace_store", store)
+    root = "b" * 32
+    question = "复查 015915 在 2026-05-20 的净值回撤，沿用报告 v3"
+    source = dict(source_root_id=root, source_message_id="message_" + "e" * 32,
+                  source_message_sha256=hashlib.sha256(question.encode()).hexdigest())
+    events = [
+        ("session.started", {"run_id": root}),
+        ("session.prompt.accepted", {"run_id": root, "message_id": source["source_message_id"],
+                                     "content_sha256": source["source_message_sha256"]}),
+        ("session.failed" if change == "failed" else "session.result", {"run_id": root}),
+    ]
+    for seq, (kind, payload) in enumerate(events, 1):
+        event = dict(session_id="runtime", trace_id="trace", sequence=seq, kind=kind, payload=payload,
+                     source="runtime-adapter", timestamp="2026-05-21T01:00:00Z")
+        store.append(event)
+    lifecycle = main.project_lifecycle_event(event, "runtime", "trace")
+    monkeypatch.setattr(main, "_runtime_root_rows", lambda _: [dict(
+        root_run_id=root, status=lifecycle["outcome"], authority_status="closed", terminal_sequence=3,
+        terminal_event_sha256=main.lifecycle_receipt(lifecycle)["event_sha256"])])
+    messages = [dict(sequence=1, role="user", message_id=source["source_message_id"],
+                     content="changed" if change == "changed" else question)]
+    if change == "new-question":
+        messages.append(dict(sequence=2, role="user", message_id="new", content="新问题"))
+    if change == "wrong-root":
+        source["source_root_id"] = "f" * 32
+    monkeypatch.setattr(main, "_catalog_request", lambda *a, **kw: {"messages": messages})
+    if change != "exact":
+        with pytest.raises(main.ProductError):
+            main._runtime_conversation_payload(session, research_source=source)
+        return
+    assert main._runtime_conversation_payload(session, research_source=source) == {
+        "conversation_context": [{"role": "user", "content": question}]}
+    assert main._runtime_conversation_payload(session, current_message="沿用报告版本") == {
+        "conversation_context": [{"role": "user", "content": question}]}
+    for size in (50, 6000):
+        history = messages + [dict(role="assistant", content=str(i).zfill(size)) for i in range(25)]
+        context = main._conversation_context(history, required=messages[0])
+        assert context[0] == {"role": "user", "content": question}
+        assert context[-1]["content"] == "24".zfill(size)
+        assert len(context) <= 20 and sum(len(m["content"]) for m in context) <= 24000
+
+
+def test_long_original_question_keeps_final_constraints_within_rehydration_contract():
+    from packages.contracts.conversation_rehydration import normalize_conversation_context
+
+    original = {"role": "user", "content": "甲" * 11994 + "禁止扩大范围"}
+    history = [original] + [dict(role="assistant", content=str(i).zfill(6000)) for i in range(5)]
+    context = normalize_conversation_context(main._conversation_context(history, required=original))
+    assert [row["role"] for row in context] == ["user", "user", "assistant", "assistant"]
+    assert context[0]["content"] + context[1]["content"] == original["content"]
+    assert context[-1]["content"] == history[-1]["content"]
+
+
+@pytest.mark.parametrize("anchor", ["original", "missing"])
+def test_late_data_answer_stays_with_its_original_question_in_fresh_context(anchor):
+    events, messages = [], []
+
+    def emit(kind, **payload):
+        seq = len(events) + 1
+        events.append(dict(session_id="runtime", trace_id="trace", sequence=seq,
+                           kind=kind, payload=payload, source="runtime-adapter",
+                           timestamp="2026-05-01T00:00:00Z"))
+        return seq
+
+    def question(root, message_id, content):
+        messages.append(dict(sequence=len(messages) + 1, message_id=message_id, role="user", content=content))
+        emit("session.started", run_id=root)
+        emit("session.prompt.accepted", run_id=root, message_id=message_id,
+             content_sha256=hashlib.sha256(content.encode()).hexdigest())
+
+    def answer(root, text):
+        sequence = emit("agent.output.delta", schema_version="workflow-answer.v1", channel="answer",
+                        delta=text, truncated=False)
+        emit("session.result", run_id=root)
+        return dict(role="assistant", content=text, workflow_sequence=sequence)
+
+    question("a" * 32, "original", "研究招商银行日线")
+    emit("session.result", run_id="a" * 32)
+    emit("session.started", run_id="b" * 32)
+    delayed = answer("b" * 32, "原问题续研结果")
+    question("c" * 32, "newer", "改查 512480")
+    messages.append(dict(answer("c" * 32, "新问题研究结果"), sequence=3))
+    messages.append(dict(delayed, sequence=4, reply_to_message_id=anchor))
+    selected = main._completed_public_messages(messages, events, "runtime", "trace")
+    assert [row["content"] for row in selected] == [
+        "研究招商银行日线", *(["原问题续研结果"] if anchor == "original" else []), "改查 512480", "新问题研究结果",
+    ]

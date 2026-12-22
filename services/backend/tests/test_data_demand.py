@@ -930,6 +930,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
     "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop", "unknown_tool",
+    "late_before_peek", "late_before_claim", "late_before_bind", "late_after_bound", "late_after_new_answer", "late_restart_only",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
     import json
@@ -1131,6 +1132,47 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "cancelled"
         return
 
+    # Simulate a long-lived durable conversation, then reopen its stores under
+    # a new authority. The historical root is already closed and remains so.
+    if action.startswith("late_"):
+        from app.research_data_continuation import ResearchDataContinuationStore
+
+        main.agent_store._execute("""UPDATE product_conversation_messages
+            SET created_at=now()-interval '180 days' WHERE conversation_id=:id""",
+            {"id": conversation["conversation_id"]})
+        main.agent_store._execute("""UPDATE research_data_continuations
+            SET created_at=now()-interval '179 days' WHERE conversation_id=:id""",
+            {"id": conversation["conversation_id"]})
+        boot = main.agent_store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+        context["x-byq-runtime-boot-id"] = boot
+        reopened = ResearchDataContinuationStore()
+        reopened_catalog = ConversationCatalogStore()
+        try:
+            assert reopened_catalog.messages("research-user", conversation["conversation_id"])[0]["content"] == "研究招商银行日线"
+            if action == "late_before_peek":
+                reopened_catalog.append_user_message("research-user", conversation["conversation_id"], "改查另一只股票")
+            for _ in range(2):
+                candidate = reopened.peek(conversation["conversation_id"], trusted, readiness)
+                if action == "late_before_peek":
+                    assert candidate is None
+                else:
+                    assert candidate["source_root_id"] == root
+            if action == "late_before_peek":
+                result = client.get(path, headers=context)
+                assert result.status_code == 200 and result.json().get("auto_continuation", {}).get("status") == "cancelled", result.json()
+                return
+            if action == "late_before_claim":
+                reopened_catalog.append_user_message("research-user", conversation["conversation_id"], "改查另一只股票")
+                for _ in range(2):
+                    assert reopened.claim(conversation["conversation_id"], candidate["continuation_id"],
+                                          trusted, readiness, boot_id=boot) is None
+                result = client.get(path, headers=context)
+                assert result.status_code == 200 and result.json().get("auto_continuation", {}).get("status") == "cancelled", result.json()
+                return
+        finally:
+            reopened.close()
+            reopened_catalog.close()
+
     ready = client.post(f"{base}/peek", headers=private, json=trusted)
     assert ready.status_code == 200, ready.json()
     offer = ready.json()["continuation"]
@@ -1149,6 +1191,16 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     binding = {**trusted, "root_run_id": new_root, "boot_id": boot,
                "content_sha256": claimed["content_sha256"]}
     bind_path = f"/internal/research-data-continuation/{continuation}/bind"
+    if action == "late_before_bind":
+        catalog.append_user_message("research-user", conversation["conversation_id"], "改查另一只股票")
+        for _ in range(2):
+            denied = client.post(bind_path, headers=private, json=binding)
+            assert denied.status_code == 409, denied.json()
+        assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "cancelled"
+        assert main.agent_store._fetch_one("SELECT root_run_id FROM agent_runtime_turns WHERE root_run_id=:root",
+                                          {"root": new_root}) is None
+        assert client.post(f"{base}/claim", headers=private, json=payload).json() == {"continuation": None}
+        return
     bound = client.post(bind_path, headers=private, json=binding)
     assert bound.status_code == 200, bound.json()
     assert bound.json() == {"continuation_id": continuation, "root_run_id": new_root}
@@ -1200,9 +1252,45 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         catalog.append_assistant_message("research-user", conversation["conversation_id"], "指数数据待复核。", 12)
         assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "failed"
         return
+    if action.startswith("late_"):
+        assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "bound"
+        if action in {"late_after_bound", "late_after_new_answer"}:
+            newer = catalog.append_user_message("research-user", conversation["conversation_id"], "改查另一只股票")
+            # The old bound root may finish, but its receipt remains attached to
+            # that root. A second notification cannot dispatch another root.
+            assert newer["sequence"] == 2
+        assert client.post(f"{base}/claim", headers=private, json=payload).json() == {"continuation": None}
+        assert client.post(f"{base}/peek", headers=private, json=trusted).json() == {"continuation": None}
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "bound"
+    if action == "late_after_new_answer":
+        newer_root, newer_identity = _open_root(main.agent_store, context, "new-user-question", str(uuid4()),
+                                                sequence=20)
+        _bind(main.agent_store, context, newer_identity)
+        main.agent_store._execute("""UPDATE agent_runtime_turns SET status='completed',authority_status='closed',
+            terminal_sequence=25,terminal_event_sha256=:sha,terminal_unknown_claim_count=0
+            WHERE root_run_id=:root""", {"root": newer_root, "sha": "3" * 64})
+        catalog.append_assistant_message("research-user", conversation["conversation_id"], "新问题的回答。", 22)
     catalog.append_assistant_message("research-user", conversation["conversation_id"], "已复查行情。", 12)
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "succeeded"
+    if action.startswith("late_"):
+        for _ in range(2):
+            assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "succeeded"
+            assert client.post(f"{base}/claim", headers=private, json=payload).json() == {"continuation": None}
+        messages = catalog.messages("research-user", conversation["conversation_id"])
+        if action in {"late_after_bound", "late_after_new_answer"}:
+            assert messages[-1]["reply_to_message_id"] == messages[0]["message_id"]
+            assert catalog.get("research-user", conversation["conversation_id"])["last_message_preview"] == (
+                "新问题的回答。" if action == "late_after_new_answer" else "改查另一只股票")
+        expected = ["研究招商银行日线"]
+        if action in {"late_after_bound", "late_after_new_answer"}:
+            expected.append("改查另一只股票")
+        if action == "late_after_new_answer":
+            expected.append("新问题的回答。")
+        expected.append("已复查行情。")
+        assert [m["content"] for m in messages] == expected
+        row = main.agent_store._fetch_one("""SELECT dispatch_root_id,dispatch_boot_id,status
+            FROM research_data_continuations WHERE continuation_id=:id""", {"id": continuation})
+        assert row == {"dispatch_root_id": new_root, "dispatch_boot_id": boot, "status": "succeeded"}
     if action == "resume_index_after_pause":
         assert client.get(peer_path, headers=peer).json()["auto_continuation"]["status"] == "cancelled"
         assert auto.claim_data_repair() is None

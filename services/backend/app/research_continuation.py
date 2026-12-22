@@ -341,6 +341,10 @@ def _v3_instruction(carrier: dict) -> str:
     )
 
 
+class _ContinuationLimitReached(ValueError):
+    """Only this task's new events are ineligible at the current revision."""
+
+
 class ResearchContinuationMixin:
     """Stored on the original task row, serialized with task transitions.
 
@@ -1313,7 +1317,7 @@ class ResearchContinuationMixin:
             permission = task.get('continuation_permission')
             revoked = self._continuation_permission_revoked(task)
             revoked_at = self._continuation_revocation_timestamp(task) if revoked else None
-            if revoked_at is not None:
+            if revoked_at is not None and not _preview:
                 fenced_rows, changed = self._fence_revoked_v3_rows(task, conversation, revoked_at)
                 if changed:
                     execute(connection, 'UPDATE research_tasks SET continuation_budget=:budget '
@@ -1338,9 +1342,19 @@ class ResearchContinuationMixin:
                 if permission.get('revoked_at') is not None:
                     raise ValueError('explicitly revoked continuation permission blocks a new reservation')
 
+            charged_events = set()
             for stored in ledger:
                 if _is_v3_ledger_entry(stored):
-                    _validate_v3_ledger_entry(stored)
+                    entry = _validate_v3_ledger_entry(stored)
+                    prior = entry['reservation']
+                    if any(prior[key] != task[key] for key in (
+                            'owner_principal', 'workspace_id', 'conversation_id', 'task_id')):
+                        raise ValueError('continuation ledger task binding is invalid')
+                    if entry['status'] in {'outcome_unknown', 'accepted'}:
+                        raise ValueError('unresolved v3 dispatch blocks a new reservation')
+                    # Validation proves cancelled rows have zero dispatch attempts.
+                    if entry['status'] != 'cancelled':
+                        charged_events.add((prior['execution_profile']['options_revision'], prior['event_key']))
                     continue
                 if stored.get('status') not in {'settled', 'rejected'}:
                     raise ValueError('unresolved legacy continuation liability blocks a new reservation')
@@ -1413,6 +1427,10 @@ class ResearchContinuationMixin:
                 if type(options_revision) is not int or options_revision < 1:
                     raise ValueError('stored execution options revision is invalid')
                 options = validate_agent_execution_options(options_row['options_json'])
+
+            limit = options['max_continuations']
+            if limit is not None and sum(revision == options_revision for revision, _ in charged_events) >= limit:
+                raise _ContinuationLimitReached('max_continuations reached for this task and settings revision')
 
             resolver = getattr(self, 'task_ready_model_route_resolver', None)
             if not callable(resolver):
@@ -1487,6 +1505,7 @@ class ResearchContinuationMixin:
         if not owner or not workspace:
             return None
         terminal_v3_intent = None
+        reserved_intent = None
         with self._transaction() as connection:
             tasks = execute(connection, '''SELECT t.*, c.runtime_session_id, c.trace_id AS conversation_trace_id,
                     c.status AS conversation_status
@@ -1538,12 +1557,21 @@ class ResearchContinuationMixin:
                                 'status': task['conversation_status'],
                             }, entry)
                         continue
-                    return self._v3_intent(task, {
+                    intent = self._v3_intent(task, {
                         'conversation_id': conversation_id,
                         'runtime_session_id': task['runtime_session_id'],
                         'trace_id': task['conversation_trace_id'],
                         'status': task['conversation_status'],
                     }, entry)
+                    # Reconcile a prior dispatch before offering queued work,
+                    # even when reservations were dispatched out of order.
+                    if entry['status'] != 'reserved':
+                        return intent
+                    if reserved_intent is None:
+                        reserved_intent = intent
+
+            if reserved_intent is not None:
+                return reserved_intent
 
             candidates = execute(connection, '''SELECT j.job_id, t.task_id, c.runtime_session_id,
                     c.trace_id, c.status AS conversation_status
@@ -1563,6 +1591,8 @@ class ResearchContinuationMixin:
             try:
                 entry = self.reserve_default_continuation_v3(conversation_id,
                     signal_job_id=candidate['job_id'], trusted_context=trusted_context, _preview=True)
+            except _ContinuationLimitReached:
+                continue
             except (ValueError, IdempotencyConflict):
                 # A completed, validated SignalJob that fails v3 origin,
                 # options, cancellation, blocker, or liability checks is a
@@ -1961,6 +1991,11 @@ class ResearchContinuationMixin:
                         or row.get('cancel_requested_at') is not None
                         or self._data_ready_blocked_reason(task, conversation) is not None
                         or self._event_blocked_by_needs_attention(task, row['event_key'])):
+                    return {'dispatch': False}
+                # A stale claim may predate a sibling's durable dispatch fence.
+                if any(_is_v3_ledger_entry(other)
+                       and _validate_v3_ledger_entry(other)['status'] in {'outcome_unknown', 'accepted'}
+                       for other in rows):
                     return {'dispatch': False}
                 job = fetch_one(connection, '''SELECT j.job_id, j.task_id, j.owner_principal,
                         j.workspace_id, j.status, j.result_artifact_id, j.submission_origin,

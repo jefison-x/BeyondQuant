@@ -32,11 +32,9 @@ export function foldWorkflowCards(events: WorkflowTraceEvent[]): WorkflowCardEve
   return [...latest.values()].sort((left, right) => left.sequence - right.sequence);
 }
 
-export function workflowActivities(events: WorkflowTraceEvent[]): Array<{
-  sequence: number;
-  timestamp: string;
-  payload: WorkflowActivityPayload;
-}> {
+function foldActivityStatus(events: WorkflowTraceEvent[]) {
+  let waiting: { elapsed: number; quiet: number } | null = null;
+  let active = false;
   const latest = new Map<string, {
     sequence: number;
     timestamp: string;
@@ -44,77 +42,74 @@ export function workflowActivities(events: WorkflowTraceEvent[]): Array<{
     runId: string;
   }>();
   let activeRunId = "";
-  for (const event of [...events].sort((a, b) => a.sequence - b.sequence)
-    .filter(
-      (event) => event.kind === "session.started" || (event.kind === "agent.activity"
-        && event.payload?.schema_version === "workflow-activity.v1"
-        && typeof event.payload?.activity_id === "string"),
-    )
-  ) {
+  let closed = false;
+  const openSteps = new Set<string>();
+  function closeSteps(state: WorkflowActivityPayload["state"]) {
+    for (const id of openSteps) {
+      const step = latest.get(id)!;
+      step.payload = { ...step.payload, state };
+    }
+    openSteps.clear();
+  }
+  for (const event of [...events].sort((a, b) => a.sequence - b.sequence)) {
+    const runId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
     if (event.kind === "session.started") {
-      activeRunId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
+      closeSteps("unknown");
+      activeRunId = runId;
+      active = true;
+      waiting = null;
+      closed = false;
       continue;
     }
-    latest.set(String(event.payload.activity_id), {
-      sequence: event.sequence,
-      timestamp: event.timestamp,
-      payload: event.payload as unknown as WorkflowActivityPayload,
-      runId: activeRunId,
-    });
+    if (TERMINAL_RUN_EVENTS.has(event.kind) && activeRunId === runId) {
+      closeSteps(event.kind === "session.cancelled" ? "cancelled"
+        : event.kind === "session.failed" ? "failed" : "unknown");
+      closed = true;
+      active = false;
+      waiting = null;
+      continue;
+    }
+    if (active && event.source === "runtime-adapter") {
+      if (event.kind === "session.waiting" && (!activeRunId || activeRunId === runId)
+          && Number.isInteger(event.payload.elapsed_seconds) && Number.isInteger(event.payload.last_activity_seconds)
+          && Number(event.payload.elapsed_seconds) >= 0 && Number(event.payload.last_activity_seconds) >= 0) {
+        waiting = { elapsed: Number(event.payload.elapsed_seconds), quiet: Number(event.payload.last_activity_seconds) };
+      }
+      if (event.kind === "agent.output.delta" && (!runId || runId === activeRunId)
+          && typeof event.payload.delta === "string" && event.payload.delta.trim()) waiting = null;
+    }
+    if (event.kind !== "agent.activity" || event.payload.schema_version !== "workflow-activity.v1"
+        || typeof event.payload.activity_id !== "string") continue;
+    const id = event.payload.activity_id;
+    const payload = event.payload as unknown as WorkflowActivityPayload;
+    const inProgress = payload.state === "started" || payload.state === "progress";
+    // Waiting for a domain job or an approval is a durable receipt, not a
+    // live processing step. Never infer the business outcome from a run end.
+    // Normalized activity IDs are scoped to a turn. Keep late receipts on
+    // their original turn. Only a fresh start may reuse an ID in a new turn.
+    const previous = latest.get(id);
+    const owner = runId || (payload.state === "started" ? activeRunId : previous?.runId ?? activeRunId);
+    if (owner !== activeRunId && previous?.runId !== owner) continue;
+    if (inProgress && (closed || owner !== activeRunId
+        || (previous?.runId === owner && !openSteps.has(id)))) continue;
+    if (owner === activeRunId && event.source === "runtime-adapter") waiting = null;
+    if (inProgress) openSteps.add(id);
+    else openSteps.delete(id);
+    latest.set(id, { sequence: event.sequence, timestamp: event.timestamp, payload, runId: owner });
   }
-  return [...latest.values()]
-    .map((activity) => {
-      const terminal = [...events].sort((a, b) => a.sequence - b.sequence).find(event => {
-        if (!TERMINAL_RUN_EVENTS.has(event.kind) || event.sequence <= activity.sequence) return false;
-        const terminalRunId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
-        return activity.runId && terminalRunId
-          ? activity.runId === terminalRunId
-          : !activity.runId && !terminalRunId;
-      });
-      if (!terminal || !["started", "progress"].includes(activity.payload.state)) return activity;
-      const state: WorkflowActivityPayload["state"] = terminal.kind === "session.cancelled" ? "cancelled"
-        : terminal.kind === "session.failed" ? "failed" : "unknown";
-      return { ...activity, payload: { ...activity.payload, state } };
-    })
-    .sort((left, right) => left.sequence - right.sequence)
-    .slice(-20);
+  return { waiting, activities: [...latest.values()].sort((a, b) => a.sequence - b.sequence).slice(-20) };
 }
 
 const TERMINAL_RUN_EVENTS = new Set([
   "session.result", "session.failed", "session.cancelled", "session.result.discarded",
 ]);
 
+export function workflowActivities(events: WorkflowTraceEvent[]) {
+  return foldActivityStatus(events).activities;
+}
+
 export function workflowWaiting(events: WorkflowTraceEvent[], sessionId: string) {
-  let waiting: { elapsed: number; quiet: number } | null = null;
-  let active = false;
-  let runId = "";
-  let startSequence = -1;
-  for (const event of [...events].filter(item => item.session_id === sessionId)
-    .sort((a, b) => a.sequence - b.sequence)) {
-    if (event.kind === "session.started") {
-      waiting = null;
-      active = true;
-      runId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
-      startSequence = event.sequence;
-    }
-    else if (active && TERMINAL_RUN_EVENTS.has(event.kind)) {
-      const terminalRunId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
-      const matchesActiveRun = runId && terminalRunId ? runId === terminalRunId
-        : !runId && !terminalRunId && event.sequence > startSequence;
-      if (matchesActiveRun) {
-        waiting = null;
-        active = false;
-        runId = "";
-      }
-    }
-    else if (active && event.kind === "session.waiting" && event.source === "runtime-adapter"
-      && (!runId || runId === event.payload.run_id)
-      && Number.isInteger(event.payload.elapsed_seconds) && Number.isInteger(event.payload.last_activity_seconds)
-      && Number(event.payload.elapsed_seconds) >= 0 && Number(event.payload.last_activity_seconds) >= 0) {
-      waiting = { elapsed: Number(event.payload.elapsed_seconds), quiet: Number(event.payload.last_activity_seconds) };
-    }
-  }
-  return waiting;
+  return foldActivityStatus(events.filter(item => item.session_id === sessionId)).waiting;
 }
 
 const FAILURE_MESSAGES: Record<string, string> = {
@@ -125,12 +120,28 @@ const FAILURE_MESSAGES: Record<string, string> = {
   "domain-correction-stopped": "本轮策略校验已停止，系统不会继续重复调用。请核对当前方案和已有结果后，再发起新的请求。",
   "domain-call-reference-unproven": "本轮调用缺少可核验的任务关联，系统已停止执行且不会自动重试。请确认研究对象后，再发起新的请求。",
   "domain-call-retention-bound": "本轮已达到调用记录上限，系统已停止继续调用。请检查已有结果并缩小后续研究范围。",
-  "runtime-no-progress-timeout": "本轮在较长时间内没有形成可展示的结论，系统为避免持续占用已停止。已完成的读取步骤仍保留，可以直接重试。",
-  "runtime-run-timeout": "本轮总处理时间超过运行上限，系统已停止任务。对话内容已保留，可以直接重试或缩小分析范围。",
-  "runtime-subagent-timeout": "本轮专项分析超过等待上限，系统已停止任务。对话内容已保留，可以直接重试。",
+  "runtime-no-progress-timeout": "本轮在较长时间内没有形成可展示的结论，系统为避免持续占用已停止。已完成的读取步骤仍保留。请先核对已提交的任务。",
+  "runtime-run-timeout": "本轮总处理时间超过运行上限，系统已停止任务。对话内容已保留。请先核对已有结果，再缩小分析范围。",
+  "runtime-subagent-timeout": "本轮专项分析超过等待上限，系统已停止任务。对话内容已保留。请先核对已提交的任务。",
   "model-run-failed": "模型服务本轮未能完成回答。对话内容已保留；请新建会话继续，若持续失败请联系管理员。",
   "runtime-transport-failed": "本轮与智能助手的运行连接异常，回答未能完成。对话内容已保留；系统不会自动重发。再次发送前将先核实上一轮状态，未结算的业务操作不会重做。",
   "budget-exhausted": "本轮已达到模型预算上限，系统已停止本轮且不会自动重试。对话仍可继续；请明确重述要执行的具体指令后再次发送。",
+};
+
+const FAILURE_SUMMARIES: Record<string, string> = {
+  "model-service-unavailable": "模型服务暂时不可用，未能回答。请先核对已提交的任务。",
+  "model-service-rate-limited": "模型服务繁忙或额度不足。请先核对已提交的任务。",
+  "model-service-auth-failed": "模型验证未通过，请检查凭据和访问权限。",
+  "model-request-rejected": "本次请求被拒绝，请联系管理员检查模型设置。",
+  "domain-correction-stopped": "策略校验已停止，请核对方案和已有结果。",
+  "domain-call-reference-unproven": "无法确认任务关联，请明确研究对象。",
+  "domain-call-retention-bound": "本轮已停止，请检查已有结果并缩小范围。",
+  "runtime-no-progress-timeout": "长时间没有新进展，本轮已停止。请先核对已提交的任务。",
+  "runtime-run-timeout": "已达到本轮时限，请先核对已提交的任务。",
+  "runtime-subagent-timeout": "专项分析超时，请先核对已提交的任务。",
+  "model-run-failed": "本轮未能回答，请先核对已提交的任务。",
+  "runtime-transport-failed": "连接中断，未自动重发。请先核对已提交的任务。",
+  "budget-exhausted": "已达到模型预算上限。继续研究请明确说明下一步。",
 };
 
 /** Historical outcomes are operational records, never assistant answers or commands. */
@@ -155,6 +166,10 @@ export function workflowOutcomes(events: WorkflowTraceEvent[], sessionId: string
       sequence: event.sequence,
       timestamp: event.timestamp,
       diagnosticId: `${event.trace_id}:${event.sequence}`,
+      summary: event.kind === "session.cancelled" ? "已停止本轮回复，已提交的业务操作不会撤销。"
+        : event.kind === "session.result.discarded" ? "迟到结果未采纳，请核对已提交的任务。"
+        : Object.hasOwn(FAILURE_SUMMARIES, code) ? FAILURE_SUMMARIES[code]!
+        : "本轮未完成，请先核对已提交的任务。",
       message,
       laterTurnStarted: latestStart > event.sequence,
       retryDraftCandidate: event.kind === "session.failed"

@@ -382,7 +382,14 @@ test("failed agent run unlocks the composer and resumes before retry", async ({ 
   }));
 
   await login(page);
-  await expect(page.getByText("本轮在较长时间内没有形成可展示的结论，系统为避免持续占用已停止。已完成的读取步骤仍保留，可以直接重试。")).toBeVisible();
+  const failure = page.getByRole("article", { name: "历史运行记录" });
+  const summary = failure.locator("summary");
+  await expect(summary).toHaveText("长时间没有新进展，本轮已停止。请先核对已提交的任务。");
+  const detail = failure.getByText("已完成的读取步骤仍保留。请先核对已提交的任务。");
+  await expect(detail).toBeHidden();
+  await summary.click();
+  await expect(detail).toBeVisible();
+  expect(requestOrder).toEqual([]);
   await expect(page.locator(".assistant-processing")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "发送", exact: true })).toBeDisabled();
   await page.getByPlaceholder("向小巴描述你的投研问题…").fill("重新尝试");

@@ -105,7 +105,7 @@ from packages.contracts.continuation_request import (
 )
 
 from .contracts import WorkflowTraceEvent, make_workflow_trace_event, validate_workflow_trace_event
-from . import session_isolation
+from . import session_isolation, session_replacement
 from .child_lease import ChildLease
 from .normalization import close_public_activities
 from .compat import (
@@ -1337,8 +1337,10 @@ class RuntimeAdapter:
         with self._lock:
             if session_id in self._sessions:
                 raise SessionConflict(f"BYQ session already exists: {session_id}")
-        if self._acp and self._acp_binding_path(session_id, workspace_id).exists():
-            raise SessionConflict("BYQ session has a persistent ACP recovery binding")
+        if self._acp:
+            path = self._acp_binding_path(session_id, workspace_id)
+            if os.path.lexists(path) or session_replacement.has_proof(path):
+                raise SessionConflict("BYQ session has a persistent ACP recovery binding")
         if self._acp_product_slots and workspace_id:
             self._require_workspace_acp_cleanup_fence(workspace_id)
         context = normalize_conversation_context([] if conversation_context is None else conversation_context)
@@ -4985,7 +4987,8 @@ class RuntimeAdapter:
                 "byq-acp-bindings") / f"{session_id}.json"
             for candidate in configured
         ]
-        existing = [path for path in found if path.exists()]
+        existing = [path for path in found if os.path.lexists(path)
+                    or session_replacement.has_proof(path)]
         if len(existing) > 1:
             raise SessionConflict("ACP recovery binding is ambiguous across groups")
         if existing:
@@ -5125,6 +5128,29 @@ class RuntimeAdapter:
 
     @staticmethod
     def _replace_acp_binding_payload(path: Path, payload: bytes) -> None:
+        # Retire the previous proof before changing any primary binding,
+        # including a new START, operator transition or conversation end.
+        if path.suffix == ".json" and path.parent.name == "byq-acp-bindings":
+            if os.path.lexists(path.with_suffix(".replacement")):
+                path.with_suffix(".replacement").unlink(missing_ok=True)
+                fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        RuntimeAdapter._write_binding_file(path, payload)
+        if path.suffix == ".json" and path.parent.name == "byq-acp-bindings":
+            pending = path.with_suffix(".replacing")
+            if os.path.lexists(pending):
+                pending.unlink()
+                fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+
+    @staticmethod
+    def _write_binding_file(path: Path, payload: bytes) -> None:
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".binding-", delete=False) as stream:
@@ -5280,6 +5306,9 @@ class RuntimeAdapter:
                 if self.require_current_backend_authority() != record.authority_epoch:
                     raise SessionConflict("ACP prepared root writer lost Backend authority")
             self._replace_acp_binding_payload(path, payload)
+            if (self._acp_product_slots and self._root_scoped and not starting_new_root
+                    and not record.pending_terminal_receipts):
+                session_replacement.checkpoint(self, path, value)
             if (expected_previous is not None
                     and self.require_current_backend_authority() != record.authority_epoch):
                 raise SessionConflict("ACP prepared root write lost Backend authority")
@@ -6203,8 +6232,14 @@ class RuntimeAdapter:
             and authority_lineage_matches
         )
 
-    def recovery_binding(self, session_id: str) -> dict[str, Any]:
+    def replace_missing_binding(self, session_id: str, request: dict) -> dict:
+        return session_replacement.restore(self, session_id, request)
+
+    def recovery_binding(self, session_id: str, *, replacement_confirmed: bool = False) -> dict[str, Any]:
         binding = self._read_acp_binding(session_id)
+        if not replacement_confirmed and os.path.lexists(
+                self._acp_binding_path(session_id, binding["workspace_id"]).with_suffix(".replacing")):
+            raise KeyError(session_id)
         if self._acp_product_slots:
             session_isolation.assert_not_isolated(self, session_id, binding["workspace_id"])
         if binding["closed"]:
@@ -6579,6 +6614,9 @@ class RuntimeAdapter:
                 isolated_binding = None
             if isolated_binding is not None:
                 session_isolation.assert_not_isolated(self, session_id, isolated_binding["workspace_id"])
+                if os.path.lexists(self._acp_binding_path(
+                        session_id, isolated_binding["workspace_id"]).with_suffix(".replacing")):
+                    session_replacement.recheck(self, isolated_binding, receipt, trace_tail)
         if isinstance(receipt, dict) and receipt.get("state") in {
                 "operator_interrupted", "operator_failed_terminal", "operator_completed_cleanup",
                 "operator_cleanup_handoff_confirmed", "local_validation_handoff_confirmed"}:

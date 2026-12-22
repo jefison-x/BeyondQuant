@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import main
 from app.trace_store import TraceConflict, TraceStore
@@ -44,6 +45,24 @@ def test_reopened_trace_continues_from_persisted_sequence(tmp_path: Path) -> Non
         restarted.append(event("session-1", "trace-1", 5, "session.progress", {"step": 5}))
     with pytest.raises(TraceConflict, match="reused"):
         restarted.append(event("session-1", "trace-1", 6, "session.progress", {"step": 99}))
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/v1/agent/sessions/conversation_1/resume"),
+    ("GET", "/v1/workflows/conversation_1/events"),
+])
+def test_isolated_history_never_reattaches_or_recovers(monkeypatch, method, path):
+    monkeypatch.setattr(main, "product_sessions", main.ProductSessionRegistry())
+    monkeypatch.setattr(main, "_trusted_request_identity",
+                        lambda _: (main.Principal(subject="alice"), "workspace-a"))
+    monkeypatch.setattr(main, "_catalog_request", lambda *a, **kw: {"conversation": {
+        "conversation_id": "conversation_1", "runtime_session_id": "runtime-private",
+        "trace_id": "trace-1", "status": "active", "execution_state": "isolated",
+    }})
+    monkeypatch.setattr(main, "_adapter_post", lambda *a, **kw: pytest.fail("attempted restore"))
+    blocked = TestClient(main.app).request(method, path)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["code"] == "agent_session_interrupted"
 
 
 def test_restore_attaches_live_session_and_reopens_trace(monkeypatch, tmp_path: Path) -> None:

@@ -1144,7 +1144,8 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
         """,
     ]
 
-    SCHEMA_DDL = SCHEMA_DDL + DOMAIN_CALL_DDL
+    from .session_replacement import SCHEMA_DDL as SESSION_REPLACEMENT_DDL
+    SCHEMA_DDL = SCHEMA_DDL + DOMAIN_CALL_DDL + SESSION_REPLACEMENT_DDL
 
     def __init__(self, database_url: str | None = None) -> None:
         try:

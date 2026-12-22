@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from datetime import datetime, timezone
@@ -310,6 +311,44 @@ class ConversationCatalogStore(PgStoreMixin):
             )
         return {"message_id": message_id, "sequence": sequence, "role": "user", "content": content, "created_at": now}
 
+    @staticmethod
+    def _research_reply_ranges(connection, owner, conversation_id):
+        # Use the same open sequence interval as ADR-0119 answer settlement.
+        # A delayed catalog write has a new row sequence, but its workflow
+        # sequence still belongs to the original dispatch.
+        rows = connection.execute(text("""
+            SELECT r.source_message_id, r.source_message_sequence, r.source_message_sha256,
+                   m.content, t.terminal_sequence, first_receipt.start_sequence
+            FROM research_data_continuations r
+            JOIN product_conversations c ON c.conversation_id=r.conversation_id
+              AND c.owner_principal=r.owner_principal AND c.workspace_id=r.workspace_id
+              AND c.runtime_session_id=r.session_id AND c.trace_id=r.trace_id
+            JOIN product_conversation_messages m ON m.message_id=r.source_message_id
+              AND m.conversation_id=c.conversation_id AND m.owner_principal=c.owner_principal
+              AND m.workspace_id=c.workspace_id AND m.role='user' AND m.sequence=r.source_message_sequence
+            JOIN agent_runtime_turns t ON t.root_run_id=r.dispatch_root_id
+              AND t.owner_principal=r.owner_principal AND t.workspace_id=r.workspace_id
+              AND t.session_id=r.session_id AND t.trace_id=r.trace_id
+              AND t.authority_boot_id=r.dispatch_boot_id
+            CROSS JOIN LATERAL (
+                SELECT min(a.sequence) AS start_sequence FROM agent_runtime_receipts a
+                WHERE a.owner_principal=r.owner_principal AND a.workspace_id=r.workspace_id
+                  AND a.session_id=r.session_id AND a.trace_id=r.trace_id
+                  AND a.receipt_json->>'root_run_id'=r.dispatch_root_id
+            ) first_receipt
+            WHERE r.owner_principal=:owner AND r.conversation_id=:id
+              AND first_receipt.start_sequence IS NOT NULL
+              AND (t.terminal_sequence IS NOT NULL OR (t.status='active' AND t.authority_status='active'))
+        """), {"owner": owner, "id": conversation_id}).mappings()
+        return [row for row in rows if hashlib.sha256(row["content"].encode()).hexdigest()
+                == row["source_message_sha256"]]
+
+    @staticmethod
+    def _research_reply_source(ranges, workflow_sequence):
+        matches = [row for row in ranges if row["start_sequence"] < workflow_sequence
+                   and (row["terminal_sequence"] is None or workflow_sequence < row["terminal_sequence"])]
+        return matches[0] if len(matches) == 1 else None
+
     def append_assistant_message(
         self,
         owner: object,
@@ -358,6 +397,17 @@ class ConversationCatalogStore(PgStoreMixin):
                 return replayed
             if row.get("execution_state") == "isolated":
                 raise ConversationConflict("session isolated after verified interruption")
+            source = self._research_reply_source(
+                self._research_reply_ranges(connection, owner, conversation_id), workflow_sequence)
+            # Serialize with user appends under the conversation lock. Keep
+            # late output auditable without moving the preview backwards.
+            late = connection.execute(text("""SELECT EXISTS (
+                SELECT 1 FROM product_conversation_messages
+                WHERE owner_principal=:owner AND conversation_id=:id AND
+                  ((role='assistant' AND workflow_sequence>:workflow)
+                   OR (role='user' AND sequence>:origin))
+            )"""), {"owner": owner, "id": conversation_id, "workflow": workflow_sequence,
+                    "origin": source["source_message_sequence"] if source else row["message_count"]}).scalar_one()
             sequence = int(row["message_count"]) + 1
             preview = content if len(content) <= 120 else f"{content[:119]}…"
             message_id = f"message_{uuid.uuid4().hex}"
@@ -376,10 +426,11 @@ class ConversationCatalogStore(PgStoreMixin):
             connection.execute(
                 text(
                     """UPDATE product_conversations SET message_count = :sequence,
-                    last_message_preview = :preview, updated_at = :now
+                    last_message_preview = CASE WHEN :late THEN last_message_preview ELSE :preview END,
+                    updated_at = CASE WHEN :late THEN updated_at ELSE :now END
                     WHERE conversation_id = :conversation_id"""
                 ),
-                {"sequence": sequence, "preview": preview, "now": now,
+                {"sequence": sequence, "preview": preview, "now": now, "late": late,
                  "conversation_id": conversation_id},
             )
         return {
@@ -397,12 +448,21 @@ class ConversationCatalogStore(PgStoreMixin):
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
         order = "DESC" if newest_first else "ASC"
-        return self._execute(
+        messages = self._execute(
             f"""SELECT message_id, sequence, role, content, workflow_sequence, created_at
             FROM product_conversation_messages WHERE owner_principal = :owner AND conversation_id = :id
             ORDER BY sequence {order} LIMIT :limit""",
             {"owner": _owner(owner), "id": conversation_id, "limit": limit},
         )
+        answers = [m for m in messages if m["role"] == "assistant" and m["workflow_sequence"] is not None]
+        if answers:
+            with self._transaction() as connection:
+                ranges = self._research_reply_ranges(connection, _owner(owner), conversation_id)
+            for answer in answers:
+                source = self._research_reply_source(ranges, answer["workflow_sequence"])
+                if source:
+                    answer["reply_to_message_id"] = source["source_message_id"]
+        return messages
 
     def update(self, owner: object, conversation_id: object, payload: object) -> dict[str, object]:
         current = self.get(owner, conversation_id)

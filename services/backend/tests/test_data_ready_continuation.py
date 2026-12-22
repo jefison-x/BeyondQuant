@@ -1108,6 +1108,26 @@ def test_v3_reservation_rejects_wrong_scope_and_unvalidated_artifact(monkeypatch
         assert same_entry['reservation']['task_id'] == same_task['task_id']
         assert continuation_budget(store, task) == original_before
         assert continuation_budget(store, same_task['task_id']) == [*(same_before or []), same_entry]
+
+        # A terminal rejection consumes the last slot. Its task has another
+        # completed Job ahead of an eligible sibling in the same conversation.
+        set_continuation_limit(fixture, 1)
+        original_job, original_artifact = add_ready_event(
+            fixture, key='limit-original', content={'synthetic': 'original'})
+        first = reserve_v3(fixture, signal_job_id=original_job)
+        store._execute('UPDATE research_tasks SET continuation_budget=:rows WHERE task_id=:task',
+            {'rows': [{**first, 'status': 'rejected', 'dispatch_attempts': 1}], 'task': task})
+        fixture['jobs']._execute("""UPDATE signal_producer_jobs SET result_artifact_id=:artifact,
+            finished_at=now() WHERE job_id=:job""",
+            {'artifact': original_artifact, 'job': fixture['job_id']})
+        with pytest.raises(ValueError, match='max_continuations'):
+            reserve_v3(fixture)
+        store.cancel_default_continuation_v3(conversation, same_entry['reservation_id'],
+            trusted_context=fixture['context'])
+        sibling_job, _ = create_completed_job(
+            client, same_task, same_version, 'sibling-after-limit', TRACE)
+        intent = store.peek_default_continuation_v3(conversation, trusted_context=fixture['context'])
+        assert intent['status'] == 'eligible' and intent['signal_job_id'] == sibling_job
     finally:
         store.close()
         fixture['backtests'].close()
@@ -1494,6 +1514,7 @@ def test_v3_unknown_dispatch_cannot_be_rejected_without_no_start_evidence(monkey
     fixture = setup_ready(monkeypatch, tmp_path)
     store, task, context = fixture['store'], fixture['payload']['task_id'], fixture['context']
     try:
+        set_continuation_limit(fixture, 1)
         entry = reserve_v3(fixture)
         carrier = entry['reservation']
         assert store.claim_continuation_dispatch(task, entry['reservation_id'],
@@ -1522,6 +1543,15 @@ def test_v3_unknown_dispatch_cannot_be_rejected_without_no_start_evidence(monkey
             outcome='completed')
         assert settled['status'] == 'settled'
         assert settled['run_id'] == root_id
+        next_job, _ = add_ready_event(fixture, key='after-settlement', content={'synthetic': 'next'})
+        with pytest.raises(ValueError, match='max_continuations'):
+            reserve_v3(fixture, signal_job_id=next_job)
+        assert reserve_v3(fixture)['status'] == 'settled'
+        response = default_backend_peek(fixture, monkeypatch)
+        assert response.status_code == 200
+        assert response.json()['status'] == 'waiting' and not response.json()['may_dispatch']
+        assert response.json()['receipt']['reservation_id'] == entry['reservation_id']
+        assert response.json()['background_pending'] is False
     finally:
         store.close()
         fixture['backtests'].close()
@@ -1849,6 +1879,130 @@ def test_backend_claim_uses_owner_binding_route_and_rejects_client_route_fields(
         assert profile['provider'] == OFFICIAL_PROVIDER
         assert profile['model'] == OFFICIAL_MODEL
         assert calls == [(owner, 'byq-product'), (owner, 'byq-product')]
+    finally:
+        store.close()
+        fixture['backtests'].close()
+        fixture['jobs'].close()
+
+
+def set_continuation_limit(fixture, limit, revision=0):
+    update_user_execution_options(fixture, {
+        'schema_version': 'agent-execution-options.v1', 'expected_revision': revision,
+        'options': {'max_continuations': limit},
+    })
+
+
+def test_v3_last_slot_serializes_distinct_jobs_and_survives_restart(monkeypatch, tmp_path):
+    fixture = setup_ready(monkeypatch, tmp_path)
+    store = fixture['store']
+    other = ResearchStore()
+    other.task_ready_model_route_resolver = store.task_ready_model_route_resolver
+    try:
+        set_continuation_limit(fixture, 1)
+        second, _ = add_ready_event(fixture, key='last-slot', content={'synthetic': 'second'})
+        jobs = [fixture['job_id'], second]
+        barrier = threading.Barrier(2, timeout=5)
+
+        def compete(instance, job):
+            barrier.wait()
+            try:
+                return reserve_v3({**fixture, 'store': instance}, signal_job_id=job)
+            except ValueError as exc:
+                assert 'max_continuations' in str(exc)
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(compete, [store, other], jobs))
+        winner, = [row for row in results if row]
+        loser = jobs[results.index(None)]
+        assert continuation_budget(store, fixture['payload']['task_id']) == [winner]
+        restarted = ResearchStore()
+        try:
+            restarted.task_ready_model_route_resolver = store.task_ready_model_route_resolver
+            fresh = {**fixture, 'store': restarted}
+            assert reserve_v3(fresh, signal_job_id=winner['signal_job_id']) == winner
+            with pytest.raises(ValueError, match='max_continuations'):
+                reserve_v3(fresh, signal_job_id=loser)
+            update_user_execution_options(fixture, {
+                'schema_version': 'agent-execution-options.v1', 'expected_revision': 1,
+                'options': {'max_continuations': 1, 'max_tool_calls': 7},
+            })
+            assert reserve_v3(fresh, signal_job_id=winner['signal_job_id']) == winner
+            assert reserve_v3(fresh, signal_job_id=loser)['reservation']['execution_profile']['options_revision'] == 2
+        finally:
+            restarted.close()
+    finally:
+        other.close()
+        store.close()
+        fixture['backtests'].close()
+        fixture['jobs'].close()
+
+
+def test_v3_no_limit_beyond_eight_and_preview_does_not_charge(monkeypatch, tmp_path):
+    fixture = setup_ready(monkeypatch, tmp_path)
+    store, task = fixture['store'], fixture['payload']['task_id']
+    try:
+        for index in range(9):
+            job, _ = add_ready_event(fixture, key=f'unlimited-{index}', content={'synthetic': index})
+            reserve_v3(fixture, signal_job_id=job)
+        set_continuation_limit(fixture, 1)
+        before = continuation_budget(store, task)
+        assert len(before) == 9
+        for _ in range(2):
+            store.reserve_default_continuation_v3(fixture['conversation'], signal_job_id=fixture['job_id'],
+                trusted_context=fixture['context'], _preview=True)
+        assert continuation_budget(store, task) == before
+        assert reserve_v3(fixture)['status'] == 'reserved'
+    finally:
+        store.close()
+        fixture['backtests'].close()
+        fixture['jobs'].close()
+
+
+def test_v3_limit_releases_only_before_dispatch(monkeypatch, tmp_path):
+    fixture = setup_ready(monkeypatch, tmp_path)
+    store, task, context = fixture['store'], fixture['payload']['task_id'], fixture['context']
+    try:
+        set_continuation_limit(fixture, 1)
+        first = reserve_v3(fixture)
+        store.cancel_default_continuation_v3(fixture['conversation'], first['reservation_id'],
+            trusted_context=context)
+        assert reserve_v3(fixture)['status'] == 'cancelled'
+        second, _ = add_ready_event(fixture, key='after-cancel', content={'synthetic': 'second'})
+        entry = reserve_v3(fixture, signal_job_id=second)
+        assert store.claim_continuation_dispatch(task, entry['reservation_id'],
+            trusted_context=context)['dispatch']
+        store.cancel_default_continuation_v3(fixture['conversation'], entry['reservation_id'],
+            trusted_context=context)
+        third, _ = add_ready_event(fixture, key='after-attempt', content={'synthetic': 'third'})
+        set_continuation_limit(fixture, 2, revision=1)
+        with pytest.raises(ValueError, match='unresolved v3 dispatch'):
+            reserve_v3(fixture, signal_job_id=third)
+        replay = reserve_v3(fixture, signal_job_id=second)
+        assert replay['status'] == 'outcome_unknown' and replay['dispatch_attempts'] == 1
+    finally:
+        store.close()
+        fixture['backtests'].close()
+        fixture['jobs'].close()
+
+
+def test_v3_pending_dispatch_takes_priority_over_earlier_reservation(monkeypatch, tmp_path):
+    fixture = setup_ready(monkeypatch, tmp_path)
+    store, task, context = fixture['store'], fixture['payload']['task_id'], fixture['context']
+    try:
+        set_continuation_limit(fixture, 2)
+        first = reserve_v3(fixture)
+        assert reserve_v3(fixture) == first
+        second, _ = add_ready_event(fixture, key='pending-second', content={'synthetic': 'second'})
+        pending = reserve_v3(fixture, signal_job_id=second)
+        assert store.claim_continuation_dispatch(task, pending['reservation_id'],
+            trusted_context=context)['dispatch']
+        intent = store.peek_default_continuation_v3(fixture['conversation'], trusted_context=context)
+        assert intent['receipt']['reservation_id'] == pending['reservation_id']
+        assert not intent['may_dispatch']
+        assert store.claim_continuation_dispatch(task, first['reservation_id'],
+            trusted_context=context) == {'dispatch': False}
+        assert reserve_v3(fixture)['dispatch_attempts'] == 0
     finally:
         store.close()
         fixture['backtests'].close()

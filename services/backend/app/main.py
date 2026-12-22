@@ -805,6 +805,18 @@ def get_runtime_roots_for_session(session_id: str, request: Request) -> dict[str
     ))
 
 
+@app.post("/internal/runtime-authority/sessions/{session_id}/replacement")
+def authorize_runtime_session_replacement(session_id: str, payload: dict[str, Any],
+                                          request: Request) -> dict[str, object]:
+    _require_runtime_authority_bearer(request)
+    from .session_replacement import authorize_session_replacement
+    return _agent_call(lambda: authorize_session_replacement(agent_store, session_id,
+        owner_principal=request.headers.get("x-byq-owner-principal"),
+        workspace_id=request.headers.get("x-byq-workspace-id"),
+        trace_id=request.headers.get("x-byq-trace-id"), payload=payload,
+        readiness_store=market_readiness_store))
+
+
 @app.post("/internal/runtime-authority/roots/{root_run_id}/close")
 def close_runtime_authority_root(root_run_id: str, payload: dict[str, Any], request: Request) -> dict[str, object]:
     _require_runtime_authority_bearer(request)

@@ -786,8 +786,14 @@ def test_reasoning_chunks_refresh_internal_liveness_without_crossing_public_boun
     adapter.cancel_session("s-reasoning-stream", "hard")
 
 
+@pytest.mark.parametrize("late_event", [
+    {"type": "assistant/chunk", "data": {"chunk": {"type": "reasoning-delta", "text": "late-private"}}},
+    {"type": "assistant/message", "data": {"message": {
+        "id": "old-answer", "content": [{"type": "text", "text": "late public answer"}],
+    }}},
+])
 def test_late_notification_from_previous_run_cannot_extend_next_run(
-    adapter: RuntimeAdapter,
+    adapter: RuntimeAdapter, late_event: dict,
 ) -> None:
     adapter.create_session("s-late", "t-late")
     adapter.submit_prompt("s-late", "first")
@@ -813,9 +819,7 @@ def test_late_notification_from_previous_run_cannot_extend_next_run(
             method="session.event",
             payload={
                 "sessionId": record.runtime_session_id,
-                "event": {"type": "assistant/chunk", "data": {
-                    "chunk": {"type": "reasoning-delta", "text": "late-private"},
-                }},
+                "event": late_event,
             },
         ),
         source_run=first_run,

@@ -227,6 +227,22 @@ def recovery_binding(session_id: str) -> dict[str, object]:
         raise HTTPException(status_code=409, detail="ACP recovery binding is unproven") from exc
 
 
+@app.post("/internal/runtime/sessions/{session_id}/replacement-binding",
+          dependencies=[Depends(require_chat_admission)])
+def replace_missing_binding(session_id: str, payload: dict,
+                            authorization: str | None = Header(default=None)) -> dict:
+    expected = os.environ.get("BYQ_RUNTIME_AUTHORITY_TOKEN")
+    if not expected or not authorization or not hmac.compare_digest(
+            authorization.encode(), f"Bearer {expected}".encode()):
+        raise HTTPException(status_code=401, detail="replacement authority required")
+    try:
+        return adapter.replace_missing_binding(session_id, payload)
+    except (KeyError, ValueError, SessionConflict, OSError) as exc:
+        raise HTTPException(status_code=409, detail="session replacement is unproven") from exc
+    except RuntimeAuthorityUnavailable as exc:
+        raise HTTPException(status_code=503, detail="runtime authority unavailable") from exc
+
+
 @app.post("/internal/runtime/sessions/{session_id}/recover",
           dependencies=[Depends(require_chat_admission)])
 def recover_acp_session(session_id: str, request: RecoverAcpRequest) -> dict[str, object]:
