@@ -3,7 +3,7 @@
 Status: current execution policy for the development-period BYQ 0.10 Clean Break.
 This policy refines the evidence required by the [phase plan](fidelity-and-execution-plan.md)
 and [Phase 7 deletion plan](ownership-and-deletion-plan.md). It does not relax the
-Tester → independent Sol Reviewer → Root PASS sequence, the human PR/merge gate,
+Tester → independent Reviewer → Root PASS sequence, the human PR/merge gate,
 required hosted CI, or BYQ authorization and financial safety invariants.
 The [general development gate](../DEVELOPMENT_WORKFLOW.md#通用风险分级验证门禁)
 applies as well; this document specifies the Clean Break phase milestones and
@@ -50,7 +50,7 @@ and checksum-verified; it is never an input to the new schema.
    triggers under [CI policy](../operations/ci-policy.md). A local slice PASS
    without PR CI is explicitly local evidence only; it does not authorize merge.
 4. **Review:** Tester reports commands, results and coverage limits. Independent
-   Sol Reviewer inspects the actual diff, interfaces/schema, focused tests,
+   Reviewer inspects the actual diff, interfaces/schema, focused tests,
    security and Clean Break ownership. Root accepts or rejects the slice and
    records only evidence needed to explain that decision. Design PASS and slice
    PASS never imply overall Phase PASS or functional fidelity PASS.

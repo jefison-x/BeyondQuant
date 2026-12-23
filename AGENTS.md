@@ -169,7 +169,7 @@ tasks directly and coordinates bounded investigation, implementation and tests
 in isolated worktrees when delegation is needed. OpenCode is not required;
 invoke it only if the maintainer explicitly requests it. Codex role use does
 not depend on an OpenCode attempt or failure.
-Keep programming costs bounded and retain independent Sol review and the
+Keep programming costs bounded and retain independent review and the
 existing authorization and merge gates.
 
 ## Clean Break development program
@@ -177,9 +177,13 @@ existing authorization and merge gates.
 The explicitly requested BYQ 0.10 Clean Break is tracked in
 [`docs/clean-break/`](docs/clean-break/README.md). Its project Codex defaults
 and role duties are in [development-agent-mode.md](docs/clean-break/development-agent-mode.md).
-Use Sol medium as Root/architecture owner, configured Codex roles for bounded
-Explorer, Worker, Researcher and Tester tasks, and an independent Sol medium
-Reviewer.
+Use the selected session model for Root/architecture ownership and configured
+Codex roles for bounded Explorer, Worker, Researcher and Tester tasks, with an
+independent Reviewer. The project defines roles and gates without binding their
+models or reasoning effort. Select those at session or delegation time, subject
+to the applicable workflow's independent review requirements. The Reviewer must
+inspect the actual diff and evidence independently of the implementer; Root
+selects review capability appropriate to the task's risk.
 Use at most four subagents, usually one or two; assign one writer per subsystem.
 Each phase ends with Tester, independent Reviewer and Root PASS before the next
 phase. Keep Engineering tools and MCP separate from Product DSH and BYQ MCP.

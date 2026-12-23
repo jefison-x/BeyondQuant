@@ -15,7 +15,9 @@ BYQ 0.9 accumulated BYQ-owned Agent session, generation, child lease, recovery, 
 
 Activate the six Clean Break ADRs as one 0.10 product architecture baseline. DSH alone owns generic Agent runtime; BYQ owns quant business identities, Workspace, ResearchTask, Job, Artifact, Approval and authoritative domain facts; specialized workers execute long deterministic computation. The adapter translates only. Old runtime schema/session/run/child/checkpoint/trace data are disposable and not migration inputs. Old product ADRs remain at their original paths as historical-only architecture records until references and tests can be retired safely; their former `Accepted` labels describe historical product decisions, not current Product Core authority. Five governance/security ADRs remain operative only for their non-product scope as listed below.
 
-Phase 7 removal is permitted only in bounded slices with a version-qualified DSH API or existing BYQ Job/Worker replacement for every live public path, passing contract tests and Tester → independent Sol Reviewer → Root PASS. Phase 8 data/environment deletion additionally requires a verified final old-DB archive and exact resource classification. This decision does not itself claim those gates passed.
+Phase 7 removal is permitted only in bounded slices with a version-qualified DSH API or existing BYQ Job/Worker replacement for every live public path, passing contract tests and Tester → independent Reviewer → Root PASS. Phase 8 data/environment deletion additionally requires a verified final old-DB archive and exact resource classification. This decision does not itself claim those gates passed.
+
+The maintainer's 2026-12-23 amendment removes the Engineering Reviewer model-family restriction. Independent inspection, test evidence and Root acceptance remain required; Root selects review capability according to the task's risk. This does not change Product DSH privileges or any merge or deployment gate.
 
 ### Retained rules and their current owners
 
