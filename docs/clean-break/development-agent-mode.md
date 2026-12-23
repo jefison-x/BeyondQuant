@@ -10,28 +10,36 @@ Reference studied: [GPT6-SolMedium-LunaMax profile](https://github.com/donvito/c
 
 ## Roles and routing
 
-| Role | Model / effort | Work | Output |
-|---|---|---|---|
-| Root | `gpt-6-sol` / `medium` | Architecture owner; scope, risks, boundaries, phase acceptance | Explicit PASS/FAIL and next gate |
-| Explorer | Configured Codex Explorer role | Read-only bounded code/ownership investigation | Findings, evidence, paths, duplication, risks |
-| Worker | Configured Codex Worker role | One assigned subsystem and writer | Diff, tests, risks |
-| Researcher | Configured Codex Researcher role | Necessary DSH/API/dependency facts | Primary sources, versions, implications |
-| Tester | Configured Codex Tester role | Focused test execution | PASS/FAIL, commands, failures |
-| Reviewer | `gpt-6-sol` / `medium` | Independently inspect actual diff, interfaces, schema and tests | Functional, Tests, Architecture PASS/FAIL |
+| Role | Work | Output |
+|---|---|---|
+| Root | Architecture owner; scope, risks, boundaries, phase acceptance | Explicit PASS/FAIL and next gate |
+| Explorer | Read-only bounded code/ownership investigation | Findings, evidence, paths, duplication, risks |
+| Worker | One assigned subsystem and writer | Diff, tests, risks |
+| Researcher | Necessary DSH/API/dependency facts | Primary sources, versions, implications |
+| Tester | Focused test execution | PASS/FAIL, commands, failures |
+| Reviewer | Independently inspect actual diff, interfaces, schema and tests | Functional, Tests, Architecture PASS/FAIL |
+
+Project configuration declares roles and their scope in tracked role files,
+without model or reasoning bindings. Explicit session selection or delegation
+overrides determine models and reasoning effort. Explorer and Researcher do not
+edit; Worker edits only its assigned subsystem; Tester does not change product
+code; Reviewer inspects the actual diff and does not edit. Each role reports
+evidence and risks within its assigned scope.
 
 Engineering tasks use Codex and its configured roles. OpenCode is not required;
 invoke it only if the maintainer explicitly requests it. Codex role use does
 not depend on an OpenCode attempt or failure. Keep programming costs bounded.
 See the routing in [AGENTS.md](../../AGENTS.md).
 
-The configured ceiling is four *subagents* (Root is separate). Normal use is one or two agents; independent read-only investigations can fill the ceiling. This particular hosted session exposes only four total concurrency slots, so it can run Root plus three subagents. A small task stays with Root. One subsystem has one writer, and concurrent writers must have nonoverlapping ownership or isolated worktrees. Reviewer must not rely on Worker summaries. Root issues the final phase acceptance.
+The configured ceiling is four *subagents* (Root is separate). Normal use is one or two agents; independent read-only investigations can fill the ceiling when the active session has capacity. A small task stays with Root. One subsystem has one writer, and concurrent writers must have nonoverlapping ownership or isolated worktrees. Reviewer must not rely on Worker summaries. Root issues the final phase acceptance.
 
-Every delegation states files/subsystem, task, forbidden interfaces, acceptance criteria and tests. Every phase follows investigation or implementation → Tester → independent Sol Reviewer → Root PASS. The reviewer checks security, correctness, regressions and Clean Break violations: duplicate owner, thick adapter, compatibility shim, DSH capability duplication, event as state, Agent-owned long compute, Job/Artifact bypass, old migration burden and development tooling in product code.
+Every delegation states files/subsystem, task, forbidden interfaces, acceptance criteria and tests. Every phase follows investigation or implementation → Tester → independent Reviewer → Root PASS. Root selects review capability appropriate to the task's risk; the Reviewer independently inspects the actual diff and evidence rather than relying on Worker summaries. The Reviewer checks security, correctness, regressions and Clean Break violations: duplicate owner, thick adapter, compatibility shim, DSH capability duplication, event as state, Agent-owned long compute, Job/Artifact bypass, old migration burden and development tooling in product code.
 
 Keep current BYQ worktree, security, test, CI and human merge rules. The user-requested Clean Break is a scoped architecture program; superseding old product ADRs requires a new accepted architecture decision before destructive implementation. Do not mechanically install the external profile or copy product DSH skills into Codex. Project TOML is a default for future trusted sessions; an already running hosted session or explicit launch override may take precedence. Role routing must be verified in a fresh trusted Codex session before claiming end-to-end configuration activation.
 
 ## Validation
 
-- Parse every project TOML; assert root/role models, effort and four-subagent ceiling.
+- Parse every project TOML; assert the role declarations and four-subagent ceiling,
+  and that no project file binds a model or reasoning effort.
 - Verify `scripts/ci/verify-worktree.py` and `git diff --check`.
 - In a fresh trusted session, dispatch bounded Explorer, Worker, Tester and Reviewer probes and inspect actual model/effort and permissions. An agent's instruction to be read-only is behavioral guidance, not a filesystem security boundary.

@@ -7,7 +7,7 @@ and the [phase plan](clean-break/fidelity-and-execution-plan.md) replace the old
 0.9/P4 "Next phase" instructions below. Keep isolated worktrees, tests,
 contract-first boundary changes, security separation and the existing human
 PR/merge/deployment gates. A Clean Break phase advances only after Tester,
-independent Sol Reviewer and Root PASS. Final old-DB backup and exact resource
+independent Reviewer and Root PASS. Final old-DB backup and exact resource
 identity precede Phase 8 data/environment removal. The prior phase-specific
 instructions below are historical where they conflict with this route. The
 general risk-selected gate below applies to Clean Break and later BYQ work;
