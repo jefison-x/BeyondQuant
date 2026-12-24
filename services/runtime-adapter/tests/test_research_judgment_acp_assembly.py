@@ -134,3 +134,35 @@ def test_multi_chunk_utf8_message_over_old_text_limit_preserves_notifications_an
     assert captured[0].method == "byq/turn/start"
     assert captured[-1].method == "byq/turn/end"
     assert captured[-1].params["stopReason"] == "end_turn"
+
+
+def test_acp_only_projects_the_verified_post_tool_answer(monkeypatch):
+    import json
+    from app import normalization
+
+    monkeypatch.setattr(normalization, "render_fund_answer", lambda result: "减少 20 万份")
+    ready = {"service": "beyondquant-mcp", "status": "ok", "state": "ready",
+             "scope_kind": "etf_price_share_research"}
+
+    def tool(kind, seq, **values):
+        return AcpNotification(method="session/update", params={"sessionId": SESSION, "update": {
+            "sessionUpdate": kind, "toolCallId": "read", **values,
+        }}, event_sequence=seq)
+
+    finish, captured, _ = _run_captured([
+        _chunk("guess", "减少 2,000 万份", 1), _chunk("guess2", "增加 20 万份", 2),
+        tool("tool_call", 3, title="mcp__byq__byq_market_fund_research"),
+        tool("tool_call_update", 4, status="completed", content=[
+            {"type": "content", "content": {"type": "text", "text": json.dumps(ready)}}]),
+        _chunk("answer", "减少 2 亿份", 5),
+    ])
+    assert finish == "completed"
+    compatibility = DshAcpCompatibility()
+    state = normalization.NormalizationState()
+    events = []
+    for notification in captured:
+        events.extend(normalization.normalize_runtime_observation(
+            compatibility.observe(notification, root_session_id=SESSION),
+            trace_id="t", session_id="s", sequence=len(events) + 1, state=state,
+        ))
+    assert [e["payload"]["delta"] for e in events if e["kind"] == "agent.output.delta"] == ["减少 20 万份"]

@@ -6,6 +6,7 @@ import re
 
 
 _PRODUCT_TERMS = {
+    "acp_ingress_observation_unavailable": "本次读取状态无法确认",
     "orchestration & governance": "任务管理",
     "backtest analysis": "回测分析",
     "strategy research": "策略研究",

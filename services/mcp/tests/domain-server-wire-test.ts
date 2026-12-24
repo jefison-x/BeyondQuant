@@ -109,6 +109,28 @@ try {
   await assert.rejects(client.readResource({ uri: "byq://nonexistent" }));
   assert.equal(requests.length, 0, "resource discovery must not reach the Backend");
   const listed = await client.listTools();
+  const marketDailyDescription = listed.tools.find((tool) => tool.name === "byq_market_daily")?.description ?? "";
+  assert.match(marketDailyDescription, /closes and price differences in yuan/i);
+  assert.match(marketDailyDescription, /return only the requested fields/i);
+  assert.match(marketDailyDescription, /never label the close as the low/i);
+  for (const name of ["byq_market_session_context", "byq_market_data_capabilities"]) {
+    const description = listed.tools.find((tool) => tool.name === name)?.description ?? "";
+    assert.ok(description.includes("byq_agent_authorize for " + name));
+    assert.match(description, /must immediately follow its exact successful authorization/);
+    assert.match(description, /Backend records the read outcome audit/);
+    assert.match(description, /do not submit a second byq_agent_audit/);
+  }
+  const fundReadDescription = listed.tools.find((tool) => tool.name === "byq_market_fund_research")?.description ?? "";
+  assert.match(fundReadDescription, /drawdown peak precedes the trough/);
+  assert.match(fundReadDescription, /without a prior close/);
+  assert.match(fundReadDescription, /byq_agent_audit/);
+  const agentAuthorize = listed.tools.find((tool) => tool.name === "byq_agent_authorize");
+  assert.ok(agentAuthorize);
+  assert.match(agentAuthorize.description ?? "", /One authorization covers exactly one/);
+  assert.match(agentAuthorize.description ?? "", /After each authorized domain call, call byq_agent_audit once/i);
+  assert.match(agentAuthorize.description ?? "", /Backend writes the verified read outcome audit/);
+  assert.match(agentAuthorize.description ?? "", /For a verified successful call, use outcome='success' \(not 'ok' or 'allowed'\)/i);
+  assert.match(agentAuthorize.description ?? "", /Authorization alone is not a successful domain result/i);
   const webEvidenceTool = listed.tools.find(tool => tool.name === "byq_web_evidence_create");
   const webProperties = webEvidenceTool?.inputSchema?.properties as Record<string, unknown> | undefined;
   const contentSchema = webProperties?.content as { properties?: Record<string, unknown> } | undefined;

@@ -517,6 +517,14 @@ class FundResearchStore(PgStoreMixin):
         complete = bool(sessions) and not missing and len(values) == len(sessions)
         enough = len(values) >= 2
         max_drawdown, peak_date, trough_date = _drawdown(values, eligible_dates)
+        comparison_note = None
+        if complete and enough and peak_date is not None and max_drawdown is not None and max_drawdown < 0:
+            peak_value = values[eligible_dates.index(peak_date)]
+            relation = "高于" if values[-1] > peak_value else "低于" if values[-1] < peak_value else "等于"
+            comparison_note = (
+                f"区间末日 {eligible_dates[-1]} 净值 {values[-1]} {relation}最大回撤起点 "
+                f"{peak_date} 的净值 {peak_value}。回撤起点不一定是全区间最高点。"
+            )
         metrics = {
             "return_ratio": _return(values) if complete and enough else None,
             "maximum_drawdown_ratio": max_drawdown if complete and enough else None,
@@ -547,6 +555,7 @@ class FundResearchStore(PgStoreMixin):
             "unpublished_nav_dates": sorted(unpublished),
             "missing_announcement_dates": sorted(missing_announcements),
             "metrics": metrics,
+            "comparison_note": comparison_note,
             "units": {"nav": "CNY_per_share", "return_ratio": "ratio", "maximum_drawdown_ratio": "ratio"},
             "source": {"provider": "Tushare", "nav_endpoint": "fund_nav"},
         }

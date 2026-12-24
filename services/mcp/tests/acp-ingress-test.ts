@@ -73,6 +73,8 @@ let settlementMode: "valid" | "invalid" = "valid";
 let authorizationDenialMode: "valid" | "missing" | "ok" = "valid";
 let backtestAnalysisMode: "success" | "not_found" = "success";
 let marketReadMode: "error" | "outcome_unknown" = "error";
+let metadataHttpStatus = 422;
+let metadataAuditHttpStatus = 200;
 let rootBound = false;
 let ingressSequence = 0;
 const settlements: Array<Record<string, unknown>> = [];
@@ -242,6 +244,30 @@ const backend = createServer(async (req, res) => {
     return;
   }
 
+  if (req.url === "/internal/acp/market-read-audit") {
+    assert.equal(req.method, "POST");
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    assert.equal(entry.headers.get("x-byq-acp-native-agent-session-id"), claims.native_agent_session_id);
+    assert.equal(entry.headers.get("x-byq-acp-native-root-session-id"), claims.native_root_session_id);
+    assert.equal(entry.headers.get("x-byq-acp-origin"), claims.origin);
+    assert.equal(entry.headers.get("x-byq-acp-depth"), "0");
+    assert.equal(entry.headers.get("x-byq-acp-observation-id"), body?.mcp_request_id,
+      "Backend audit is bound to the exact observed read and native context");
+    assert.equal(body?.schema_version, "byq-acp-market-read-audit.v1");
+    assert.ok(["success", "failed", "unknown"].includes(String(body?.outcome)));
+    const observed = observedIngress.get(String(body?.mcp_request_id));
+    assert.ok(observed);
+    assert.ok(["byq_market_session_context", "byq_market_data_capabilities"].includes(
+      String(observed.receipt.tool_name)));
+    if (metadataAuditHttpStatus !== 200) {
+      send(metadataAuditHttpStatus, { detail: "synthetic metadata audit denial" });
+      return;
+    }
+    send(200, { status: "ok", action: observed.receipt.tool_name,
+      mcp_request_id: body?.mcp_request_id, audit_id: "agent_audit_" + "e".repeat(32) });
+    return;
+  }
+
   if (req.url === "/internal/acp/domain-call-observe") {
     assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
     assert.equal(entry.headers.get("x-byq-owner-principal"), claims.owner_principal);
@@ -288,19 +314,25 @@ const backend = createServer(async (req, res) => {
   }
   if (req.url === "/v1/data/research/daily"
     || req.url === "/v1/data/research/session-context"
+    || req.url === "/v1/data-center/capabilities"
     || req.url === "/v1/data/research/valuation"
     || req.url === "/v1/data/research/fundamentals") {
     if (req.url === "/v1/data/research/daily") {
       assert.equal(req.method, "POST");
       assert.deepEqual(body, { ts_code: "600036.SH" },
         "the regression reproduces the exact one-argument daily query that received Backend 422");
-    } else if (req.url === "/v1/data/research/session-context") {
+    } else if (req.url === "/v1/data/research/session-context"
+      || req.url === "/v1/data-center/capabilities") {
       assert.equal(req.method, "GET");
     } else {
       assert.equal(req.method, "POST");
     }
     if (req.url === "/v1/data/research/daily" && marketReadMode === "outcome_unknown") {
       send(200, { status: "outcome_unknown" });
+      return;
+    }
+    if (req.url === "/v1/data/research/session-context" || req.url === "/v1/data-center/capabilities") {
+      send(metadataHttpStatus, { detail: "synthetic persisted-market metadata read error" });
       return;
     }
     send(422, { detail: "synthetic persisted-market read error" });
@@ -1273,6 +1305,7 @@ try {
   const marketReadCases = [
     { name: "byq_market_daily", args: { ts_code: "600036.SH" }, path: "/v1/data/research/daily" },
     { name: "byq_market_session_context", args: {}, path: "/v1/data/research/session-context" },
+    { name: "byq_market_data_capabilities", args: {}, path: "/v1/data-center/capabilities" },
     { name: "byq_market_valuation", args: {
       symbols: ["600036.SH"], trade_date: "20261106", fields: ["pe_ttm"],
     }, path: "/v1/data/research/valuation" },
@@ -1282,6 +1315,13 @@ try {
   ] as const;
   for (const marketRead of marketReadCases) {
     const before = requests.length;
+    if (marketRead.name === "byq_market_session_context" || marketRead.name === "byq_market_data_capabilities") {
+      authorizationDenialMode = "ok";
+      const authorized = await acp.value.callTool({ name: "byq_agent_authorize", arguments: {
+        run_id: runId, action: marketRead.name, resource_type: "market_data", resource_id: "catalog",
+      } });
+      assert.equal(authorized.isError, false, `${marketRead.name} must have a successful prior authorization`);
+    }
     const readResult = await acp.value.callTool({ name: marketRead.name, arguments: marketRead.args });
     assert.equal(readResult.isError, true, `${marketRead.name} preserves its public read error`);
     const text = readResult.content.find(item => item.type === "text");
@@ -1297,7 +1337,48 @@ try {
     assert.ok(marketRequest, `${marketRead.name} reaches its audited read endpoint`);
     assert.equal(settlements.find(entry => entry.mcp_request_id === ingress.body?.mcp_request_id)?.outcome,
       "settled", `${marketRead.name} read errors settle as known no-write outcomes`);
+    if (marketRead.name === "byq_market_session_context" || marketRead.name === "byq_market_data_capabilities") {
+      const audit = requests.slice(before).find(request => request.path === "/internal/acp/market-read-audit");
+      assert.equal(audit?.body?.mcp_request_id, ingress.body?.mcp_request_id);
+      assert.equal(audit?.body?.outcome, "failed",
+        "an authorized read's actual handler failure is durably audited by MCP");
+      assert.equal(audit?.headers.get("x-byq-acp-observation-id"), ingress.body?.mcp_request_id);
+    }
   }
+
+  const authorizeMetadataRead = async (toolName: "byq_market_session_context" | "byq_market_data_capabilities") => {
+    authorizationDenialMode = "ok";
+    const authorization = await acp.value.callTool({ name: "byq_agent_authorize", arguments: {
+      run_id: runId, action: toolName, resource_type: "market_data", resource_id: "catalog",
+    } });
+    assert.equal(authorization.isError, false,
+      `${toolName} failure case is preceded by exact allowed authorization`);
+  };
+
+  metadataHttpStatus = 503;
+  metadataAuditHttpStatus = 403;
+  await authorizeMetadataRead("byq_market_data_capabilities");
+  const beforeAudit403On503 = requests.length;
+  await acp.value.callTool({ name: "byq_market_data_capabilities", arguments: {} });
+  const ingress403On503 = requests.slice(beforeAudit403On503).find(request =>
+    request.path === "/internal/acp/tool-ingress-observe"
+      && request.body?.tool_name === "byq_market_data_capabilities");
+  assert.ok(ingress403On503?.body);
+  assert.equal(settlements.find(entry => entry.mcp_request_id === ingress403On503.body?.mcp_request_id)?.outcome,
+    "unknown", "an audit 403 cannot turn an unrelated 503 handler failure into a known denial");
+
+  metadataHttpStatus = 403;
+  await authorizeMetadataRead("byq_market_data_capabilities");
+  const beforeExplicitDeny = requests.length;
+  await acp.value.callTool({ name: "byq_market_data_capabilities", arguments: {} });
+  const explicitDenyIngress = requests.slice(beforeExplicitDeny).find(request =>
+    request.path === "/internal/acp/tool-ingress-observe"
+      && request.body?.tool_name === "byq_market_data_capabilities");
+  assert.ok(explicitDenyIngress?.body);
+  assert.equal(settlements.find(entry => entry.mcp_request_id === explicitDenyIngress.body?.mcp_request_id)?.outcome,
+    "settled", "only a matching metadata GET 403 and audit 403 settle as a known denied read");
+  metadataHttpStatus = 422;
+  metadataAuditHttpStatus = 200;
 
   marketReadMode = "outcome_unknown";
   const beforeUnknownRead = requests.length;

@@ -493,6 +493,45 @@ export async function observeAcpToolIngress(
   }
 }
 
+/** Persist the actual result of an authorized market metadata read at Backend. */
+export async function recordAcpMarketReadAudit(
+  backendUrl: string,
+  proofToken: string,
+  claims: AcpAgentClaims,
+  ingress: AcpToolIngressReceipt,
+  outcome: "success" | "failed" | "unknown",
+  fetcher: Fetcher = fetch,
+): Promise<"recorded" | "denied" | "unknown"> {
+  if (claims.aud !== "byq-product-mcp"
+    || !["byq_market_session_context", "byq_market_data_capabilities"].includes(ingress.tool_name)
+    || ingress.root_run_id !== claims.root_run_id
+    || ingress.runtime_boot_id !== claims.runtime_boot_id
+    || ingress.native_root_session_id !== claims.native_root_session_id
+    || ingress.native_agent_session_id !== claims.native_agent_session_id
+    || ingress.native_parent_session_id !== claims.native_parent_session_id
+    || ingress.origin !== claims.origin || ingress.depth !== claims.depth) return "unknown";
+  const headers = scopeHeaders(claims, proofToken);
+  nativeHeaders(claims, headers);
+  headers.set("x-byq-acp-observation-id", ingress.mcp_request_id);
+  const body = { schema_version: "byq-acp-market-read-audit.v1",
+    mcp_request_id: ingress.mcp_request_id, outcome };
+  try {
+    const response = await fetcher(`${backendUrl}/internal/acp/market-read-audit`, {
+      method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
+    });
+    const payload = await jsonObject(response);
+    if (response.status === 403) return "denied";
+    const recorded = response.status === 200 && payload !== undefined
+      && hasExactKeys(payload, ["status", "action", "mcp_request_id", "audit_id"])
+      && payload.status === "ok" && payload.action === ingress.tool_name
+      && payload.mcp_request_id === ingress.mcp_request_id
+      && typeof payload.audit_id === "string" && /^agent_audit_[0-9a-f]{32}$/.test(payload.audit_id);
+    return recorded ? "recorded" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 /** Use the trusted ACP authorization path tied to one already-observed ingress. */
 export async function fetchAcpAgentAuthorize(
   backendUrl: string,

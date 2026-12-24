@@ -1,3 +1,4 @@
+import {matches, matchesFundReport} from './live-answer.mjs';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 
@@ -9,15 +10,6 @@ const cases = process.env.FUND_CASES ? [
   {id:'compare', question:'请查询 600036.SH 在 2024-11-18 和 2024-11-19 的收盘价，计算后一天相对前一天的涨幅。', values:[11.25,12.75,13.33]},
   {id:'compare-symbols', question:'请查询 600036.SH 和 000001.SZ 在 2024-11-18 的收盘价，报告两者差额。', values:[11.25,9.5,1.75]},
 ];
-
-function matches(text, test) {
-  const normalized = text.normalize('NFKC').replace(/(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日/g,
-    (_, y, m, d)=>y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0'))
-    .replace(/(\d{4})\/(\d{2})\/(\d{2})/g,'$1-$2-$3').replaceAll(',','');
-  const nums = [...normalized.matchAll(/(?<![\d.])-?\d+(?:\.\d+)?(?![\d.])/g)].map(m=>Number(m[0]));
-  return test.values.every(v=>nums.some(n=>Math.abs(n-v)<0.011))
-    && (!test.date || normalized.includes(test.date) || normalized.includes(test.date.replaceAll('-','')));
-}
 
 const browser = await chromium.launch({executablePath:'/opt/google/chrome/chrome',
   args:['--no-sandbox','--disable-background-networking']});
@@ -46,6 +38,7 @@ try {
       await page.locator('.composer-input textarea').waitFor({state:'visible'});
       await page.waitForFunction(()=>!document.querySelector('.composer-input textarea')?.disabled,
         null,{timeout:180000});
+      const first = await answer.innerText();
       // A fresh read after reload must contain the final persisted answer.
       await page.reload();
       await answer.waitFor({timeout:60000});
@@ -54,7 +47,9 @@ try {
         assert.equal(await page.locator('.conversation-message.agent .message-body').count(), 1);
         assert.equal(new URL(page.url()).searchParams.get('session'), conversation);
         assert.ok(await page.locator('.composer-input textarea').isEnabled());
-        correct &&= /版本 [a-f0-9]{64}/.test(await answer.innerText());
+        assert.equal(await answer.innerText(), first);
+        assert.doesNotMatch(first, /回撤 80%|末值低于期初|ETF 是沪深300成分|资金净流出 2 亿元/);
+        correct &&= matchesFundReport(first, test.id);
       }
       if (!correct) failure = 'answer-mismatch';
     } catch (error) {

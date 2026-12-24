@@ -39,11 +39,30 @@ test('ordinary roots and recovery roots use distinct tool catalogs', () => {
 test('child tool guard confines direct registrations to the selected preset', () => {
   const hooks = new Map();
   let guard;
-  const ctx = { tools: { guard: fn => { guard = fn; } }, on: (name, fn) => hooks.set(name, fn),
+  let guidance;
+  const ctx = { systemPrompt: { context: entry => { guidance = entry.text(); } },
+    tools: { guard: fn => { guard = fn; } }, on: (name, fn) => hooks.set(name, fn),
     agentPresets: { composedPreset: ctx => ctx.preset } };
   apply(ctx, { rootTools: ['byq_delegate_market_research'],
     roleIds: { 'delegate-market-research': 'market_researcher' },
     permissions: { 'delegate-market-research': ['mcp__byq__byq_agent_run_start', 'mcp__byq__byq_market_daily'] } });
+  assert.match(guidance, /官方接口页.*独立权限表/);
+  assert.match(guidance, /专项份额与规模.*实时行情/);
+  assert.match(guidance, /fund_share.*etf_share_size/);
+  assert.match(guidance, /当前正文.*未核实/);
+  assert.match(guidance, /未证实项/);
+  assert.match(guidance, /仅问供应商公开套餐.*web_search.*无需启动内部业务研究/);
+  assert.match(guidance, /单独调用 byq_agent_run_start.*不与业务工具并发/);
+  for (const [api, doc] of [['fund_daily', 127], ['etf_basic', 385], ['etf_share_size', 408]]) {
+    assert.ok(guidance.includes(api + ' https://tushare.pro/document/2?doc_id=' + doc));
+  }
+  assert.match(guidance, /2026-12-24.*不代表用户权限.*优先新条款/);
+  assert.match(guidance, /etf_basic .*doc_id=385 最低 5000 积分.*8000 是提高频次/);
+  assert.match(guidance, /fund_daily .*doc_id=127 最低 5000 积分/);
+  assert.match(guidance, /etf_share_size .*doc_id=408 最低 8000 积分/);
+  assert.match(guidance, /最低积分.*该接口页.*单次行数.*频次升级档.*省略猜测数字/);
+  assert.match(guidance, /byq_agent_authorize.*byq_agent_audit.*各需单独授权后立即读取.*系统自动审计.*不再自行补报/);
+  assert.match(guidance, /etf_price_share_research.*不要另查.*不为已有对照数据申请补数/);
   const root = { id: 'root', ctx: {}, session: { header: { id: 'root' } } };
   hooks.get('agent/created')({ agent: root, source: 'startup' });
   assert.equal(guard({ agent: root, name: 'web_fetch' }), 'BYQ_ROLE_DENIED');

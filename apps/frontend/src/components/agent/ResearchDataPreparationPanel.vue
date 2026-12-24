@@ -61,8 +61,10 @@ let preparationGeneration = 0;
 let automaticStatusTimer: ReturnType<typeof setTimeout> | null = null;
 let componentMounted = false;
 let pollingAutomaticStatus = false;
+let resultRefreshUntil = 0;
 
 const AUTO_STATUS_POLL_MS = 30_000;
+const BOUND_STATUS_POLL_MS = 3_000;
 const AUTO_CONTINUATION_STATUSES = ["waiting", "dispatching", "bound", "succeeded", "failed", "cancelled"] as const;
 type AutoContinuationStatus = typeof AUTO_CONTINUATION_STATUSES[number];
 
@@ -117,7 +119,16 @@ function openManualTools() {
   return true;
 }
 
-defineExpose({ manualToolsAvailable, openManualTools });
+function refreshAfterAgentResult() {
+  if (!props.observe || (!showAutomaticStatus.value && !visibleOtherPreparations.value.length)) return;
+  // A result can precede its durable receipt or belong to another task.
+  // Confirm each active request independently, then resume normal polling.
+  resultRefreshUntil = Date.now() + 3 * BOUND_STATUS_POLL_MS;
+  if (showAutomaticStatus.value) scheduleAutomaticStatusPoll(0);
+  if (visibleOtherPreparations.value.length) scheduleOtherPoll(0);
+}
+
+defineExpose({ manualToolsAvailable, openManualTools, refreshAfterAgentResult });
 const canPrepare = computed(() => Boolean(currentReadiness.value && checkedScope.value
   && currentReadiness.value.verdict !== "usable" && !emptyTradingScope.value
   && !preparationUncertain.value && !preparing.value
@@ -308,6 +319,7 @@ function consolidateReceipts(receipts: ConversationResearchPreparationReceipt[])
 
 watch(storageKey, restoreScope, { immediate: true });
 watch([storageKey, () => props.observe], ([key, observe]) => {
+  resultRefreshUntil = 0;
   otherGeneration++;
   observedStatuses.clear();
   reportedCompletions.clear();
@@ -534,10 +546,12 @@ function clearOtherTimer() {
   otherTimer = null;
 }
 
-function scheduleOtherPoll(delay = AUTO_STATUS_POLL_MS) {
+function scheduleOtherPoll(delay?: number) {
   clearOtherTimer();
   if (!componentMounted || !props.observe || !pageIsVisible() || !props.conversationId) return;
-  otherTimer = setTimeout(() => { void pollOtherPreparations(); }, delay);
+  const refreshPending = visibleOtherPreparations.value.length && Date.now() < resultRefreshUntil;
+  otherTimer = setTimeout(() => { void pollOtherPreparations(); },
+    delay ?? (refreshPending ? BOUND_STATUS_POLL_MS : AUTO_STATUS_POLL_MS));
 }
 
 async function pollOtherPreparations() {
@@ -616,11 +630,13 @@ function pageIsVisible(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "visible";
 }
 
-function scheduleAutomaticStatusPoll(delay = AUTO_STATUS_POLL_MS) {
+function scheduleAutomaticStatusPoll(delay?: number) {
   clearAutomaticStatusTimer();
   const current = preparation.value;
   if (!componentMounted || !props.observe || !pageIsVisible() || !shouldObservePreparation.value || !current?.request_id) return;
-  automaticStatusTimer = setTimeout(() => { void pollAutomaticStatus(); }, delay);
+  const pollDelay = delay ?? (autoContinuationStatus.value === "bound"
+    || Date.now() < resultRefreshUntil ? BOUND_STATUS_POLL_MS : AUTO_STATUS_POLL_MS);
+  automaticStatusTimer = setTimeout(() => { void pollAutomaticStatus(); }, pollDelay);
 }
 
 async function pollAutomaticStatus() {

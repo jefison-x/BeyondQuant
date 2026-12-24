@@ -330,7 +330,9 @@ to copy internal IDs.
 The trusted runtime clock is authoritative for natural date and time, but it is
 not market evidence. When the user asks whether today is a trading day, which
 session is the latest complete one, or what date persisted market data reaches,
-authorize `byq_market_session_context`, call it once, and audit that read. Treat
+authorize `byq_market_session_context` and immediately call it once. For that
+read and `byq_market_data_capabilities`, authorize each read separately and
+let the service audit its actual outcome. Do not submit a second audit. Treat
 an unverified current session or missing cutoff as unknown; never infer it from
 weekday, wall-clock time, or model knowledge.
 

@@ -30,6 +30,7 @@ import {
   getAcpAgentBindingStatus,
   observeAcpDomainCall,
   observeAcpToolIngress,
+  recordAcpMarketReadAudit,
   settleAcpToolIngress,
   type AcpAuthorizationDenialReceipt,
   type AcpAuditValidationRefusalReceipt,
@@ -765,6 +766,26 @@ function classifyAcpToolCompletion(toolName: string, value: unknown): AcpToolIng
   return "unknown";
 }
 
+function backendHttpStatusFromToolResult(value: unknown): number | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const content = (value as { content?: unknown }).content;
+  if (!Array.isArray(content)) return undefined;
+  const text = content.find((item): item is { type: "text"; text: string } =>
+    Boolean(item && typeof item === "object" && (item as { type?: unknown }).type === "text"
+      && typeof (item as { text?: unknown }).text === "string"));
+  if (!text) return undefined;
+  try {
+    const payload = JSON.parse(text.text) as unknown;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+    const backend = (payload as Record<string, unknown>).backend;
+    if (!backend || typeof backend !== "object" || Array.isArray(backend)) return undefined;
+    const status = (backend as Record<string, unknown>).http_status;
+    return typeof status === "number" && Number.isInteger(status) ? status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function byqAgentAuthorize(args: Record<string, unknown>, extra: unknown) {
   const context = completeAgentContext(extra);
   return context ? fetchByqAgentAuthorize(BACKEND_URL, args, context) : agentContextUnavailable();
@@ -1027,16 +1048,18 @@ async function byqMarketFundResearch(args: MarketFundResearchRequest, extra: unk
 
 async function byqMarketSessionContext(_args: Record<string, never>, extra: unknown) {
   const context = completeAgentContext(extra);
-  return context
-    ? fetchByqMarketSessionContext(BACKEND_URL, trustedBackendFetcher(context))
-    : agentContextUnavailable();
+  if (!context) return agentContextUnavailable();
+  const fetcher = context[privateAuth]?.kind === "acp-agent"
+    ? acpBackendProofFetcher(context) : trustedBackendFetcher(context);
+  return fetcher ? fetchByqMarketSessionContext(BACKEND_URL, fetcher) : agentContextUnavailable();
 }
 
 async function byqMarketDataCapabilities(_args: Record<string, never>, extra: unknown) {
   const context = completeAgentContext(extra);
-  return context
-    ? fetchByqMarketDataCapabilities(BACKEND_URL, trustedBackendFetcher(context))
-    : agentContextUnavailable();
+  if (!context) return agentContextUnavailable();
+  const fetcher = context[privateAuth]?.kind === "acp-agent"
+    ? acpBackendProofFetcher(context) : trustedBackendFetcher(context);
+  return fetcher ? fetchByqMarketDataCapabilities(BACKEND_URL, fetcher) : agentContextUnavailable();
 }
 
 async function byqMarketValuation(args: MarketValuationRequest, extra: unknown) {
@@ -1252,6 +1275,8 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               }
               let handlerResult: unknown;
               let refusalReceipt: AcpAuthorizationDenialReceipt | AcpAuditValidationRefusalReceipt | undefined;
+              let marketReadAuditUnknown = false;
+              let marketReadDenied = false;
               try {
                 if (judgmentCall) {
                   const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
@@ -1267,6 +1292,13 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                     handlerResult = await (callback as (...args: unknown[]) => unknown)(
                       toolArgs, callContext, ...callArgs.slice(2));
                   }
+                } else if (auth.kind === "acp-agent"
+                  && (name === "byq_market_session_context" || name === "byq_market_data_capabilities")) {
+                  // Backend requires the same durable observation ID that MCP
+                  // recorded before it will return either metadata read.
+                  const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
+                  handlerResult = await (callback as (...args: unknown[]) => unknown)(
+                    toolArgs, callContext, ...callArgs.slice(2));
                 } else if (auth.kind === "acp-agent" && ((auth.claims.origin === "subagent"
                     && ["byq_research_get", "byq_factor_job_get", "byq_optimization_get",
                       "byq_market_daily", "byq_ml_training_get"].includes(name))
@@ -1308,8 +1340,25 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               } catch {
                 handlerResult = acpBridgeUnavailable("acp_handler_outcome_unknown");
               }
-              const outcome: AcpToolIngressOutcome = refusalReceipt
-                ? "denied" : classifyAcpToolCompletion(name, handlerResult);
+              if (auth.kind === "acp-agent"
+                && (name === "byq_market_session_context" || name === "byq_market_data_capabilities")
+                && typeof handlerResult === "object" && handlerResult !== null
+                && typeof (handlerResult as { isError?: unknown }).isError === "boolean") {
+                const isError = (handlerResult as { isError: boolean }).isError;
+                const readOutcome = isError ? "failed"
+                  : classifyAcpToolCompletion(name, handlerResult) === "settled" ? "success" : "unknown";
+                const persisted = await recordAcpMarketReadAudit(BACKEND_URL, ingressProof, auth.claims,
+                  ingress, readOutcome, fetch);
+                if (persisted === "denied" && isError
+                  && backendHttpStatusFromToolResult(handlerResult) === 403) {
+                  marketReadDenied = true;
+                } else if (persisted !== "recorded") {
+                  marketReadAuditUnknown = true;
+                  handlerResult = acpBridgeUnavailable("acp_market_read_audit_unknown");
+                }
+              }
+              const outcome: AcpToolIngressOutcome = marketReadAuditUnknown ? "unknown" : refusalReceipt
+                ? "denied" : marketReadDenied ? "settled" : classifyAcpToolCompletion(name, handlerResult);
               const pinnedMarketRead = name === "byq_market_index_daily"
                 || (name === "byq_market_macro_releases" && typeof ingressArgs.data_version === "string")
                 || (name === "byq_market_fund_research" && typeof ingressArgs.data_version === "string"
@@ -1548,7 +1597,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_agent_authorize",
     {
-      description: "Ask BYQ whether the active role may invoke a domain action; approval-required actions never auto-authorize.",
+      description: "Ask BYQ whether the active role may invoke a domain action; approval-required actions never auto-authorize. One authorization covers exactly one immediately following call. For multiple reads, even of the same tool on different symbols, repeat authorize → read → audit separately, never in parallel. After each authorized domain call, call byq_agent_audit once with the same run_id, action, resource_type, and resource_id and that call's actual bounded outcome. For byq_market_session_context and byq_market_data_capabilities, Backend writes the verified read outcome audit from the exact MCP callback; do not submit a duplicate audit for either metadata read. For a verified successful call, use outcome='success' (not 'ok' or 'allowed'). Authorization alone is not a successful domain result.",
       inputSchema: {
         run_id: z.string().regex(/^agent_run_[0-9a-f]{32}$/),
         action: z.string(),
@@ -1619,18 +1668,18 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_session_context",
     {
-      description: "Read the verified SSE trading calendar and latest complete persisted BYQ market-data session. current_session.state describes the calendar date: open means a scheduled trading date. Use current_session.pre_open for the scheduled pre-open period and evaluated_at for its clock. This never calls a live provider.",
+      description: "Requires a registered AgentRun. First call byq_agent_authorize for byq_market_session_context. The call must immediately follow its exact successful authorization. Backend records the read outcome audit from this MCP callback; do not submit a second byq_agent_audit for this read. Read the verified SSE trading calendar and latest complete persisted BYQ market-data session. current_session.state describes the calendar date: open means a scheduled trading date. Use current_session.pre_open for the scheduled pre-open period and evaluated_at for its clock. This never calls a live provider.",
       inputSchema: {},
     },
-    (args) => byqMarketSessionContext(args, trustedContext),
+    (args, extra) => byqMarketSessionContext(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_market_data_capabilities",
     {
-      description: "Discover BYQ's currently registered market-data datasets, fields, units, query modes and observed storage dates before planning a data request. Date bounds do not prove complete coverage or provider permission. This read does not prepare data or call Tushare.",
+      description: "Requires a registered AgentRun. First call byq_agent_authorize for byq_market_data_capabilities. The call must immediately follow its exact successful authorization. Backend records the read outcome audit from this MCP callback; do not submit a second byq_agent_audit for this read. Discover BYQ's currently registered market-data datasets, fields, units, query modes and observed storage dates before planning a data request. Date bounds do not prove complete coverage or provider permission. This read does not prepare data or call Tushare.",
       inputSchema: {},
     },
-    (args) => byqMarketDataCapabilities(args, trustedContext),
+    (args, extra) => byqMarketDataCapabilities(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_data_demand_create",
@@ -1787,7 +1836,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_daily",
     {
-      description: "Read BYQ-synchronized durable A-share daily bars with explicit cutoff and completeness; never calls a live provider.",
+      description: "Read BYQ-synchronized durable A-share daily bars with explicit cutoff and completeness; never calls a live provider. Report Shanghai/Shenzhen A-share closes and price differences in yuan. For a close-price question, return only the requested fields; do not add open, high, low or unrelated figures, and never label the close as the low.",
       inputSchema: {
         ts_code: z.string().optional().describe("One A-share code such as 000001.SZ."),
         trade_date: z.string().optional().describe("Exact YYYYMMDD trade date."),
@@ -1866,10 +1915,13 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     {
       description: [
         "Read a verified fund research window of up to 60 calendar days and 40 trading sessions.",
+        "Authorize this exact read before calling it, then record its actual outcome with byq_agent_audit before answering (success for a verified read).",
+        "Answer only the requested metrics. Check narrative against the dated rows. The drawdown peak precedes the trough and need not be the window high. Use comparison_note when available. Report the signed drawdown ratio as a percentage and its magnitude. Omit unrequested commentary about subsequent highs or recovery.",
+        "For ETF comparisons use the same endpoints for both series. Do not invent a first-day change without a prior close. Only describe daily direction when asked, comparing the signs of both changes. Report the ETF minus benchmark spread in percentage points.",
         "For fund_too_many_sessions do not submit that window for preparation. Preserve explicit user dates or choose a shorter window if the dates were discretionary.",
         "fund_nav_research is 015915.OF A shares. Use an explicit end-of-day as_of_date and optional unit_nav or adj_nav basis.",
         "Report the NAV visibility_note. Announcement dates alone cannot establish availability at market close or an unrevised first release.",
-        "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Do not convert those changes to cash flows.",
+        "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Keep share changes in 万份 exactly as reported, without converting units or inferring cash flows.",
         "fund_holdings_research reads the verified 512480.SH quarterly disclosure. Use 2024-12-31 for both dates and an explicit end-of-day as_of_date.",
         "fund_dividend_research reads the verified 510880.SH dividend. Use 2026-01-16 for both dates and an explicit end-of-day as_of_date.",
         "etf_split_research reads 512480.SH over 2026-06-29 through 2026-07-08. It distinguishes raw closes, split-adjusted returns and raw share units.",

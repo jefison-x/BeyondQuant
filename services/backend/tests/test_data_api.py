@@ -1,10 +1,67 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
 from app.data_provider import DailyBar, DailyResult, Provenance
+
+
+def test_market_metadata_identity_ignores_ordinary_boot_context_but_rejects_partial_acp(monkeypatch) -> None:
+    monkeypatch.setattr(main, "MCP_BACKEND_PROOF_TOKEN", "backend-proof-fixture")
+    monkeypatch.setattr(main.workspace_tenancy_store, "resolve_context",
+        lambda owner, workspace: {"owner_principal": owner, "workspace_id": workspace})
+
+    ordinary = SimpleNamespace(headers={
+        "x-byq-actor-principal": "user-fixture",
+        "x-byq-runtime-boot-id": "a" * 32,
+        "x-byq-root-run-id": "b" * 32,
+    })
+    assert main._acp_market_read_identity(ordinary) is None
+
+    partial_native = SimpleNamespace(headers={"x-byq-acp-native-agent-session-id": "native-fixture"})
+    with pytest.raises(main.HTTPException) as missing_proof:
+        main._acp_market_read_identity(partial_native)
+    assert missing_proof.value.status_code == 401
+
+    partial_proof = SimpleNamespace(headers={
+        "authorization": "Bearer backend-proof-fixture",
+        "x-byq-runtime-boot-id": "a" * 32,
+    })
+    with pytest.raises(main.HTTPException) as missing_native:
+        main._acp_market_read_identity(partial_proof)
+    assert missing_native.value.status_code == 401
+
+    complete_headers = {
+        "authorization": "Bearer backend-proof-fixture",
+        "x-byq-owner-principal": "owner-fixture",
+        "x-byq-workspace-id": "workspace-fixture",
+        "x-byq-actor-principal": "byq-product-agent-session-fixture",
+        "x-byq-trace-id": "trace-fixture",
+        "x-byq-session-id": "session-fixture",
+        "x-byq-dsh-run-id": "generation-fixture",
+        "x-byq-runtime-boot-id": "a" * 32,
+        "x-byq-root-run-id": "b" * 32,
+        "x-byq-acp-observation-id": "c" * 32,
+        "x-byq-acp-native-agent-session-id": "native-agent-fixture",
+        "x-byq-acp-native-root-session-id": "native-root-fixture",
+        "x-byq-acp-native-parent-session-id": "",
+        "x-byq-acp-origin": "root",
+        "x-byq-acp-depth": "0",
+    }
+    complete = main._acp_market_read_identity(SimpleNamespace(headers=complete_headers))
+    assert complete is not None
+    assert complete[0]["owner"] == "owner-fixture"
+    assert complete[1]["native_agent_session_id"] == "native-agent-fixture"
+    assert complete[2] == "c" * 32
+
+    missing_native_header = dict(complete_headers)
+    missing_native_header.pop("x-byq-acp-native-root-session-id")
+    with pytest.raises(main.HTTPException) as incomplete_native:
+        main._acp_market_read_identity(SimpleNamespace(headers=missing_native_header))
+    assert incomplete_native.value.status_code == 401
 
 
 class FakeProvider:

@@ -216,9 +216,11 @@ fi
 chrome=$(docker run -d --pull never --shm-size=512m --network "container:$web" \
   -v /usr/share/fonts:/usr/share/fonts:ro -v /etc/fonts:/etc/fonts:ro \
   -v /opt/google/chrome:/opt/google/chrome:ro -v /usr/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:ro \
+  -v "$dir/a3/live-answer.mjs:/app/live-answer.mjs:ro" \
   -e FUND_CASES="$funds" -v "$dir/a3/live-browser.mjs:/app/probe.mjs:ro" --entrypoint node "$qa" /app/probe.mjs)
 containers+=("$chrome")
 status=$(docker wait "$chrome")
 [[ $status == 0 ]] || { echo 'Browser failed before reporting all cases' >&2; exit 1; }
 results=$(docker logs "$chrome" 2>&1 | sed -n 's/^LIVE_RESULT //p' | python3 -c 'import json,sys; print(json.dumps([json.loads(x) for x in sys.stdin]))')
-docker exec "$api" python /probe/a3/live_verify.py "$results" "$funds"
+docker exec -e BYQ_TEST_CATALOG_GAP="${BYQ_TEST_CATALOG_GAP:-}" -e BYQ_TEST_METADATA="${BYQ_TEST_METADATA:-}" \
+  "$api" python /probe/a3/live_verify.py "$results" "$funds"

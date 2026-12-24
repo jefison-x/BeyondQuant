@@ -150,6 +150,7 @@ def test_nav_end_of_day_visibility_and_metrics_are_versioned(byq_test_engine) ->
         assert cutoff_read["missing_nav_dates"] == ["20261202"]
         assert cutoff_read["unpublished_nav_dates"] == ["20261202"]
         assert cutoff_read["visible_nav_count"] == 1
+        assert cutoff_read["comparison_note"] is None
         assert cutoff_read["visibility"] == "end_of_day"
         assert "公告时刻和历史修订链未核验" in cutoff_read["visibility_note"]
 
@@ -160,6 +161,7 @@ def test_nav_end_of_day_visibility_and_metrics_are_versioned(byq_test_engine) ->
         assert ready["metrics"]["maximum_drawdown_peak_date"] == "20261201"
         assert ready["metrics"]["maximum_drawdown_trough_date"] == "20261202"
         assert ready["visible_nav_count"] == 3
+        assert "净值 1.1 高于最大回撤起点 20261201 的净值 1.0" in ready["comparison_note"]
         assessed = research.assess_conversation(requirement, calendar=calendar)
         assert assessed["state"] == "ready" and assessed["ready_input_sha256"] == ready["data_version"]
         assert research.read(

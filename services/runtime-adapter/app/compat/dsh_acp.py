@@ -1812,6 +1812,7 @@ class DshAcpCompatibility:
                 event_sequence=sequence,
                 message_id=message_id if isinstance(message_id, str) and message_id else None,
                 answer_text=text if valid else None,
+                assembled_message=True,
             )
         if notification.method != "session/update":
             return RuntimeObservation(kind="ignored", session_id=session_id, root_session=is_root,
@@ -1841,11 +1842,14 @@ class DshAcpCompatibility:
             call_id, name = update.get("toolCallId"), update.get("title")
             valid = isinstance(call_id, str) and bool(call_id) and isinstance(name, str) and bool(name)
             arguments = update.get("rawInput")
+            scope = (arguments.get("scope_kind") if isinstance(arguments, dict)
+                     and name == "mcp__byq__byq_market_fund_research" else None)
             return RuntimeObservation(
                 kind="tool.call" if valid else "ignored", session_id=session_id,
                 root_session=is_root, runtime_activity=valid, event_sequence=sequence,
                 call_id=call_id if isinstance(call_id, str) else None,
                 tool_name=name if isinstance(name, str) else None,
+                fund_scope=scope if isinstance(scope, str) and len(scope) <= 64 else None,
                 registration_key=_registration_key(name, arguments) if valid else None,
                 domain_arguments=_domain_arguments(name, arguments) if valid else None,
             )
