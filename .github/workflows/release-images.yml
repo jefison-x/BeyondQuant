@@ -145,8 +145,37 @@ jobs:
           compression-level: 3
           overwrite: true
 
+  scanner:
+    if: github.ref == 'refs/heads/main' && github.repository == 'jefison-x/BeyondQuant'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install verified SBOM tool
+        run: |
+          curl --fail --silent --show-error --location --retry 3 https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/syft.tar.gz"
+          echo "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  $RUNNER_TEMP/syft.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/official"
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/official" syft
+      - name: Build scanner and compare against the official release
+        id: build
+        run: bash scripts/release/scanner/build.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: verified-scanner
+          path: ${{ runner.temp }}/syft
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   publish:
-    needs: qualify
+    needs: [qualify, scanner]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -171,12 +200,19 @@ jobs:
           python3 -m pip install --disable-pip-version-check --no-deps \
             --only-binary=:all: --require-hashes \
             -r scripts/release/requirements.release-runner.lock
-      - name: Install verified SBOM tool
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: verified-scanner
+          path: ${{ runner.temp }}/scanner
+      - name: Verify scanner from this run before registry login
+        env:
+          EXPECTED: ${{ needs.scanner.outputs.digest }}
         run: |
-          curl --fail --silent --show-error --location --retry 3 https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/syft.tar.gz"
-          echo "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  $RUNNER_TEMP/syft.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP" syft
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP/scanner"
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          echo "$EXPECTED  syft" | sha256sum --check
+          chmod 0755 syft
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Log in to GHCR
         env:
           REGISTRY_TOKEN: ${{ github.token }}
