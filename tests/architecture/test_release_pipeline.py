@@ -379,20 +379,28 @@ def repository_image_ids(receipt):
 
 
 class ReleasePipelineTests(unittest.TestCase):
-    def test_unified_runtime_tree_is_copied_once_after_small_layers(self):
+    def test_unified_image_packages_complete_verified_root_in_one_layer(self):
         dockerfile = (ROOT / 'services/acp_unified/Dockerfile').read_text()
         runtime = 'COPY --from=official-dsh /opt/dsh-runtime /opt/dsh-runtime'
         self.assertEqual(dockerfile.count(runtime), 1)
         before, after = dockerfile.split(runtime)
         self.assertIn('chmod -R a-w /opt/dsh-runtime', before)
         self.assertIn('chmod -R a-w /app /opt/byq', before)
-        # The scanner merges each subsequent filesystem layer. Only allow the
-        # final root-mode correction and identity readback after the large COPY.
-        self.assertEqual(re.findall(r'^(COPY|ADD|RUN|FROM) ', after, re.M), ['RUN'])
-        self.assertIn('chmod a-w /opt/dsh-runtime', after)
-        self.assertIn('cat /opt/dsh-runtime/.byq-source-commit', after)
-        self.assertIn('sha256sum /opt/dsh-runtime/pnpm-lock.yaml', after)
-        self.assertIn('USER byq', after)
+        self.assertIn('git rev-parse HEAD > .byq-source-commit && rm -rf .git', before)
+        verified, final = after.split('FROM scratch\n')
+        self.assertIn(' AS assembled\n', before)
+        self.assertEqual(re.findall(r'^(?:COPY|ADD|RUN|FROM) .*', final, re.M),
+                         ['COPY --from=assembled / /'])
+        self.assertIn('ARG BYQ_DSH_BUILD_COMPATIBILITY_FAMILY\n', final)
+        for setting in ('NODE_VERSION=24.24.0', 'YARN_VERSION=1.22.22',
+                        'DSH_PERMISSION_MODE=read-only', 'DSH_TELEMETRY_DISABLED=1',
+                        'BYQ_DSH_COMPATIBILITY_RELEASE=${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY}',
+                        'PATH=/opt/byq-venv/bin:', 'USER byq', 'WORKDIR /',
+                        'ENTRYPOINT ["/usr/local/bin/byq-acp-entrypoint.sh"]'):
+            self.assertIn(setting, final)
+        self.assertIn('chmod a-w /opt/dsh-runtime', verified)
+        self.assertIn('cat /opt/dsh-runtime/.byq-source-commit', verified)
+        self.assertIn('sha256sum /opt/dsh-runtime/pnpm-lock.yaml', verified)
 
     def test_oci_handoff_binds_store_ids_config_layers_and_all_role_aliases(self):
         import tempfile
@@ -1364,6 +1372,9 @@ class ReleasePipelineTests(unittest.TestCase):
         def run(args, **kwargs):
             calls.append(args)
             if args[0] == 'syft':
+                self.assertTrue(kwargs['check'])
+                self.assertEqual(kwargs['env'], {**os.environ, 'GOMEMLIMIT': '4GiB',
+                                                 'SYFT_LOG_LEVEL': 'info'})
                 output = args[args.index('-o') + 1].removeprefix('spdx-json=')
                 Path(output).write_text('{"spdxVersion":"SPDX-2.3"}')
 
