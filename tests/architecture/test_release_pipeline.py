@@ -1700,6 +1700,23 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertIn('--release-artifacts', qualify)
         self.assertIn('cancel-in-progress: false', source)
 
+    def test_cloud_scanner_pin_and_fail_closed_timeout(self):
+        workflow = (ROOT / '.github/workflows/release-images.yml').read_text()
+        publish = workflow.split('\n  publish:', 1)[1]
+        download = publish.index('https://github.com/anchore/syft/releases/download/'
+                                 'v1.58.0/syft_1.58.0_linux_amd64.tar.gz')
+        verify = publish.index('8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8'
+                               '  $RUNNER_TEMP/syft.tar.gz" | sha256sum --check')
+        extract = publish.index('tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP" syft')
+        run = publish.index('timeout --signal=QUIT --kill-after=30s 75m '
+                            'python3 scripts/release/images.py publish')
+        self.assertLess(download, verify)
+        self.assertLess(verify, extract)
+        self.assertLess(extract, run)
+        self.assertLess(run, publish.index('uses: actions/attest-build-provenance'))
+        self.assertIn('timeout-minutes: 90', publish)
+        self.assertNotIn('continue-on-error', publish)
+
     def test_release_runner_installs_pinned_offline_compose_parser_before_export(self):
         # A fresh ubuntu-24.04 runner supplies Python 3.13 but no PyYAML.
         # images.py export derives the ACP topology through the Compose route
