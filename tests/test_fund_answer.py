@@ -1,8 +1,7 @@
 from __future__ import annotations
 
+import unittest
 from copy import deepcopy
-
-import pytest
 
 from packages.contracts.fund_answer import render_fund_answer
 
@@ -95,163 +94,159 @@ def etf_result() -> dict[str, object]:
     }
 
 
-def test_nav_answer_uses_verified_rows_and_recomputes_all_metrics() -> None:
-    answer = render_fund_answer(nav_result())
+class FundAnswerTests(unittest.TestCase):
+    def test_nav_answer_uses_verified_rows_and_recomputes_all_metrics(self) -> None:
+        answer = render_fund_answer(nav_result())
 
-    assert answer is not None
-    assert "015915.OF" in answer
-    assert "2026-12-01 | 2026-12-01 | 1.0" in answer
-    assert "2026-12-02 | 2026-12-03 | 0.9" in answer
-    assert "收益率 10.0000%" in answer
-    assert "最大回撤：-10.0000%" in answer
-    assert "峰值日 2026-12-01" in answer
-    assert "谷底日 2026-12-02" in answer
-    assert "期末净值相对回撤起点：高于" in answer
-    assert f"版本 {DATA_VERSION}" in answer
-    assert SNAPSHOT_VERSION not in answer
-    assert "任意模型输入不会显示" not in answer
-    assert "UNTRUSTED NOTE" not in answer
+        self.assertIsNotNone(answer)
+        self.assertIn("015915.OF", answer)
+        self.assertIn("2026-12-01 | 2026-12-01 | 1.0", answer)
+        self.assertIn("2026-12-02 | 2026-12-03 | 0.9", answer)
+        self.assertIn("收益率 10.0000%", answer)
+        self.assertIn("最大回撤：-10.0000%", answer)
+        self.assertIn("峰值日 2026-12-01", answer)
+        self.assertIn("谷底日 2026-12-02", answer)
+        self.assertIn("期末净值相对回撤起点：高于", answer)
+        self.assertIn(f"版本 {DATA_VERSION}", answer)
+        self.assertNotIn(SNAPSHOT_VERSION, answer)
+        self.assertNotIn("任意模型输入不会显示", answer)
+        self.assertNotIn("UNTRUSTED NOTE", answer)
 
+    def test_nav_can_render_explicit_adjusted_basis_but_never_substitutes_it(self) -> None:
+        result = nav_result()
+        result["nav_basis"] = "adj_nav"
+        result["rows"][2]["adj_nav"] = 1.2
+        result["rows"][2]["value"] = 1.2
+        result["metrics"]["return_ratio"] = 0.2
+        result["metrics"]["maximum_drawdown_ratio"] = -0.1
+        result["metrics"]["maximum_drawdown_peak_date"] = "20261201"
+        result["metrics"]["maximum_drawdown_trough_date"] = "20261202"
 
-def test_nav_can_render_explicit_adjusted_basis_but_never_substitutes_it() -> None:
-    result = nav_result()
-    result["nav_basis"] = "adj_nav"
-    result["rows"][2]["adj_nav"] = 1.2
-    result["rows"][2]["value"] = 1.2
-    result["metrics"]["return_ratio"] = 0.2
-    result["metrics"]["maximum_drawdown_ratio"] = -0.1
-    result["metrics"]["maximum_drawdown_peak_date"] = "20261201"
-    result["metrics"]["maximum_drawdown_trough_date"] = "20261202"
+        answer = render_fund_answer(result)
 
-    answer = render_fund_answer(result)
+        self.assertIsNotNone(answer)
+        self.assertIn("复权单位净值", answer)
+        self.assertIn("收益率 20.0000%", answer)
+        self.assertIn("最大回撤：-10.0000%", answer)
 
-    assert answer is not None
-    assert "复权单位净值" in answer
-    assert "收益率 20.0000%" in answer
-    assert "最大回撤：-10.0000%" in answer
+    def test_etf_answer_derives_signed_changes_and_keeps_share_units(self) -> None:
+        answer = render_fund_answer(etf_result())
 
+        self.assertIsNotNone(answer)
+        self.assertIn("ETF -1.0000%", answer)
+        self.assertIn("指数 2.0000%", answer)
+        self.assertIn("ETF 减指数 -3.0000 个百分点", answer)
+        self.assertIn("净变化 -20.0 万份", answer)
+        self.assertLess(answer.index("核心结论"), answer.index("| 交易日 |"))
+        self.assertIn("变化率 -4.0000%", answer)
+        self.assertIn("不表示 ETF 是指数成分", answer)
+        self.assertIn("不代表资金流入或流出", answer)
+        self.assertIn("收盘价收益不含分红再投资", answer)
+        self.assertNotIn("model supplied name", answer)
+        self.assertIn(f"版本 {DATA_VERSION}", answer)
+        self.assertNotIn(SNAPSHOT_VERSION, answer)
 
-def test_etf_answer_derives_signed_changes_and_keeps_share_units() -> None:
-    answer = render_fund_answer(etf_result())
+    def test_nav_accepts_cutoff_after_requested_window(self) -> None:
+        result = nav_result()
+        result["as_of_date"] = "2027-01-05"
 
-    assert answer is not None
-    assert "ETF -1.0000%" in answer
-    assert "指数 2.0000%" in answer
-    assert "ETF 减指数 -3.0000 个百分点" in answer
-    assert "净变化 -20.0 万份" in answer
-    assert answer.index("核心结论") < answer.index("| 交易日 |")
-    assert "变化率 -4.0000%" in answer
-    assert "不表示 ETF 是指数成分" in answer
-    assert "不代表资金流入或流出" in answer
-    assert "收盘价收益不含分红再投资" in answer
-    assert "model supplied name" not in answer
-    assert f"版本 {DATA_VERSION}" in answer
-    assert SNAPSHOT_VERSION not in answer
+        answer = render_fund_answer(result)
 
+        self.assertIsNotNone(answer)
+        self.assertIn("数据截止：2027-01-05 日终", answer)
 
-def test_nav_accepts_cutoff_after_requested_window() -> None:
-    result = nav_result()
-    result["as_of_date"] = "2027-01-05"
+    def test_nav_rejects_more_than_60_calendar_days(self) -> None:
+        result = nav_result()
+        result["end_date"] = "2027-02-01"
 
-    answer = render_fund_answer(result)
+        self.assertIsNone(render_fund_answer(result))
 
-    assert answer is not None
-    assert "数据截止：2027-01-05 日终" in answer
+    def test_private_renderer_none_is_returned_safely(self) -> None:
+        malformed_ready = {"state": "ready", "scope_kind": "fund_nav_research"}
 
+        self.assertIsNone(render_fund_answer(malformed_ready))
 
-def test_nav_rejects_more_than_60_calendar_days() -> None:
-    result = nav_result()
-    result["end_date"] = "2027-02-01"
+    def test_etf_values_retain_backend_precision(self) -> None:
+        result = etf_result()
+        result["rows"][0]["etf_close"] = 100.123456
+        result["rows"][0]["benchmark_close"] = 1000.12345
+        result["rows"][0]["share_ten_thousand"] = 500.123456
+        result["share_rows"][0]["share_ten_thousand"] = 500.123456
+        result["rows"][2]["etf_close"] = 99.111111
+        result["rows"][2]["benchmark_close"] = 1020.2469
+        result["rows"][2]["share_ten_thousand"] = 480.123456
+        result["share_rows"][2]["share_ten_thousand"] = 480.123456
+        result["metrics"].update({
+            "etf_price_return_ratio": 99.111111 / 100.123456 - 1,
+            "benchmark_price_return_ratio": 1020.2469 / 1000.12345 - 1,
+            "share_change_ten_thousand": 480.123456 - 500.123456,
+            "share_change_ratio": 480.123456 / 500.123456 - 1,
+        })
 
-    assert render_fund_answer(result) is None
+        answer = render_fund_answer(result)
 
+        self.assertIsNotNone(answer)
+        self.assertIn("100.123456", answer)
+        self.assertIn("1000.12345", answer)
+        self.assertIn("500.123456", answer)
 
-def test_private_renderer_none_is_returned_safely() -> None:
-    malformed_ready = {"state": "ready", "scope_kind": "fund_nav_research"}
+    def test_nav_rejects_partial_or_inconsistent_result(self) -> None:
+        cases = [
+            lambda value: value.update(state="partial"),
+            lambda value: value.update(symbol="000001.SZ"),
+            lambda value: value.update(data_version="not-a-version"),
+            lambda value: value["units"].update(nav="index_point"),
+            lambda value: value["metrics"].update(return_ratio=0.2),
+            lambda value: value["metrics"].update(maximum_drawdown_peak_date="20261203"),
+            lambda value: value["rows"][2].update(value=0.95),
+            lambda value: value["rows"][1].update(ann_date="2026-12-01"),
+            lambda value: value.update(missing_nav_dates=["20261202"]),
+            lambda value: value.update(visible_value_count=2),
+        ]
+        for index, mutate in enumerate(cases):
+            with self.subTest(case=index):
+                result = nav_result()
+                mutate(result)
 
-    assert render_fund_answer(malformed_ready) is None
+                self.assertIsNone(render_fund_answer(result))
 
+    def test_etf_rejects_wrong_scope_units_or_inconsistent_metrics(self) -> None:
+        cases = [
+            lambda value: value.update(benchmark_symbol="512480.SH"),
+            lambda value: value.update(data_version="bad"),
+            lambda value: value["units"].update(share_ten_thousand="shares"),
+            lambda value: value["metrics"].update(share_change_ten_thousand=-2000.0),
+            lambda value: value["metrics"].update(etf_price_return_ratio=0.01),
+            lambda value: value["rows"][2].update(share_ten_thousand=470.0),
+            lambda value: value["share_rows"][2].update(share_ten_thousand=470.0),
+            lambda value: value.update(price_return_includes_dividend_reinvestment=True),
+            lambda value: value.update(share_change_is_cash_flow=True),
+            lambda value: value["missing"].update(share_dates=["20261202"]),
+        ]
+        for index, mutate in enumerate(cases):
+            with self.subTest(case=index):
+                result = etf_result()
+                mutate(result)
 
-def test_etf_values_retain_backend_precision() -> None:
-    result = etf_result()
-    result["rows"][0]["etf_close"] = 100.123456
-    result["rows"][0]["benchmark_close"] = 1000.12345
-    result["rows"][0]["share_ten_thousand"] = 500.123456
-    result["share_rows"][0]["share_ten_thousand"] = 500.123456
-    result["rows"][2]["etf_close"] = 99.111111
-    result["rows"][2]["benchmark_close"] = 1020.2469
-    result["rows"][2]["share_ten_thousand"] = 480.123456
-    result["share_rows"][2]["share_ten_thousand"] = 480.123456
-    result["metrics"].update({
-        "etf_price_return_ratio": 99.111111 / 100.123456 - 1,
-        "benchmark_price_return_ratio": 1020.2469 / 1000.12345 - 1,
-        "share_change_ten_thousand": 480.123456 - 500.123456,
-        "share_change_ratio": 480.123456 / 500.123456 - 1,
-    })
+                self.assertIsNone(render_fund_answer(result))
 
-    answer = render_fund_answer(result)
+    def test_unsupported_and_malformed_results_fail_closed(self) -> None:
+        cases = [None, [], {"state": "ready"}, {"state": "ready", "scope_kind": "other"}]
+        for index, value in enumerate(cases):
+            with self.subTest(case=index):
+                self.assertIsNone(render_fund_answer(value))
 
-    assert answer is not None
-    assert "100.123456" in answer
-    assert "1000.12345" in answer
-    assert "500.123456" in answer
+    def test_renderer_does_not_mutate_backend_result(self) -> None:
+        result = etf_result()
+        original = deepcopy(result)
 
+        self.assertIsNotNone(render_fund_answer(result))
+        self.assertEqual(result, original)
 
-@pytest.mark.parametrize("mutate", [
-    lambda value: value.update(state="partial"),
-    lambda value: value.update(symbol="000001.SZ"),
-    lambda value: value.update(data_version="not-a-version"),
-    lambda value: value["units"].update(nav="index_point"),
-    lambda value: value["metrics"].update(return_ratio=0.2),
-    lambda value: value["metrics"].update(maximum_drawdown_peak_date="20261203"),
-    lambda value: value["rows"][2].update(value=0.95),
-    lambda value: value["rows"][1].update(ann_date="2026-12-01"),
-    lambda value: value.update(missing_nav_dates=["20261202"]),
-    lambda value: value.update(visible_value_count=2),
-])
-def test_nav_rejects_partial_or_inconsistent_result(mutate) -> None:
-    result = nav_result()
-    mutate(result)
-
-    assert render_fund_answer(result) is None
-
-
-@pytest.mark.parametrize("mutate", [
-    lambda value: value.update(benchmark_symbol="512480.SH"),
-    lambda value: value.update(data_version="bad"),
-    lambda value: value["units"].update(share_ten_thousand="shares"),
-    lambda value: value["metrics"].update(share_change_ten_thousand=-2000.0),
-    lambda value: value["metrics"].update(etf_price_return_ratio=0.01),
-    lambda value: value["rows"][2].update(share_ten_thousand=470.0),
-    lambda value: value["share_rows"][2].update(share_ten_thousand=470.0),
-    lambda value: value.update(price_return_includes_dividend_reinvestment=True),
-    lambda value: value.update(share_change_is_cash_flow=True),
-    lambda value: value["missing"].update(share_dates=["20261202"]),
-])
-def test_etf_rejects_wrong_scope_units_or_inconsistent_metrics(mutate) -> None:
-    result = etf_result()
-    mutate(result)
-
-    assert render_fund_answer(result) is None
-
-
-@pytest.mark.parametrize("value", [None, [], {"state": "ready"}, {"state": "ready", "scope_kind": "other"}])
-def test_unsupported_and_malformed_results_fail_closed(value) -> None:
-    assert render_fund_answer(value) is None
-
-
-def test_renderer_does_not_mutate_backend_result() -> None:
-    result = etf_result()
-    original = deepcopy(result)
-
-    assert render_fund_answer(result) is not None
-    assert result == original
-
-
-def test_rejects_out_of_window_rows_and_overlong_etf_window():
-    nav = nav_result()
-    nav.update(end_date="20261202", as_of_date="20261210")
-    assert render_fund_answer(nav) is None
-    etf = etf_result()
-    etf.update(start_date="20260101")
-    assert render_fund_answer(etf) is None
+    def test_rejects_out_of_window_rows_and_overlong_etf_window(self):
+        nav = nav_result()
+        nav.update(end_date="20261202", as_of_date="20261210")
+        self.assertIsNone(render_fund_answer(nav))
+        etf = etf_result()
+        etf.update(start_date="20260101")
+        self.assertIsNone(render_fund_answer(etf))

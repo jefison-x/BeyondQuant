@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { select, apply } from './byq-product-policy.mjs';
@@ -46,6 +47,9 @@ test('child tool guard confines direct registrations to the selected preset', ()
   apply(ctx, { rootTools: ['byq_delegate_market_research'],
     roleIds: { 'delegate-market-research': 'market_researcher' },
     permissions: { 'delegate-market-research': ['mcp__byq__byq_agent_run_start', 'mcp__byq__byq_market_daily'] } });
+  // Keep the F6 synthetic provider pinned to this exact session context.
+  assert.equal(createHash('sha256').update(guidance).digest('hex'),
+    '1fda8cb5afe2001a38c2c117b02b4c30d6d9b3e25e39f63209cf3bb5e8b46bcf');
   assert.match(guidance, /官方接口页.*独立权限表/);
   assert.match(guidance, /专项份额与规模.*实时行情/);
   assert.match(guidance, /fund_share.*etf_share_size/);

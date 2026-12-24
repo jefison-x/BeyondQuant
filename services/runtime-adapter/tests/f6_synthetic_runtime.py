@@ -349,6 +349,19 @@ def _is_skill_catalog(text: str) -> bool:
     return bool(names)
 
 
+# Ordinary roots include the Product public-provider guidance after the clock.
+# Recovery roots omit it. Pin the exact UTF-8 block from byq-product-policy.mjs
+# so arbitrary user text cannot be dropped when selecting the current turn.
+_PUBLIC_GUIDANCE_SHA256 = "1fda8cb5afe2001a38c2c117b02b4c30d6d9b3e25e39f63209cf3bb5e8b46bcf"
+
+
+def _is_rc4_session(text: str) -> bool:
+    parts = text.split("\n\n", 3)
+    if len(parts) == 4 and hashlib.sha256(parts[2].encode("utf-8")).hexdigest() == _PUBLIC_GUIDANCE_SHA256:
+        text = "\n\n".join((parts[0], parts[1], parts[3]))
+    return _RC4_SESSION.fullmatch(text) is not None
+
+
 def _is_supplemental_user_context(text: str) -> bool:
     runtime_candidate = text.startswith(_RUNTIME_SNAPSHOT_PREFIX)
     catalog_candidate = text.startswith("<system-reminder>")
@@ -358,7 +371,7 @@ def _is_supplemental_user_context(text: str) -> bool:
         raise F6FixtureRejected("provider_supplemental_context_marker_rejected")
     if runtime_candidate:
         return bool(text[len(_RUNTIME_SNAPSHOT_PREFIX):].strip())
-    return _RC4_SESSION.fullmatch(text) is not None or _is_skill_catalog(text)
+    return _is_rc4_session(text) or _is_skill_catalog(text)
 
 
 def _extract_current_user_prompt(text: str) -> str | None:
