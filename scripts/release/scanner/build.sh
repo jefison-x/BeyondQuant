@@ -14,9 +14,10 @@ target=syft/internal/fileresolver/container_image_squash.go
 echo "677932a37b2f9488eb61f9c2a931d1b7fade52132901451c76f2a93951a4c538  $target" | sha256sum --check
 # Upstream v1.58.0, Apache-2.0. Keep this local change isolated to the
 # squashed image lookup until upstream has a literal-directory fast path.
-sed -i '/^import ($/a\	"path"\n	"slices"\n	"strings"' "$target"
-sed -i "/^func (r \\*ContainerImageSquash) FilesByGlob(/r $here/direct-children.go.inc" "$target"
-grep -q 'BYQ: resolve a literal directory' "$target"
+sed -i '/^import ($/a\	"path"\n	"sort"\n	"strings"' "$target"
+sed -i 's/results, err := r.img.SquashedSearchContext.SearchByGlob(pattern, filetree.FollowBasenameLinks)/results, err := r.byqGlob(pattern)/' "$target"
+grep -q 'results, err := r.byqGlob(pattern)' "$target"
+cat "$here/direct-children.go.inc" >> "$target"
 export CGO_ENABLED=0 GOTOOLCHAIN=go1.26.8
 go build -mod=readonly -trimpath -tags containers_image_openpgp,exclude_graphdriver_btrfs \
   -ldflags '-s -w -X main.version=1.58.0+byq.1' -o "$RUNNER_TEMP/syft" ./cmd/syft
@@ -30,6 +31,7 @@ for pkg in first second; do
   ln -s ".pnpm/$pkg/node_modules/$pkg" "fixture/opt/dsh-runtime/node_modules/$pkg"
 done
 cp /usr/share/common-licenses/Apache-2.0 fixture/opt/dsh-runtime/node_modules/first/esm/LICENSE
+ln -s LICENSE fixture/opt/dsh-runtime/node_modules/first/esm/A.txt
 cp /usr/share/common-licenses/GPL-3 fixture/opt/dsh-runtime/node_modules/second/COPYING
 ln -s ../COPYING fixture/opt/dsh-runtime/node_modules/second/esm/LICENSE
 tar -C fixture -cf - . | docker import - byq-license-parity:tested
