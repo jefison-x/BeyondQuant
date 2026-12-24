@@ -39,6 +39,40 @@ _REHYDRATION_SCHEMA_VERSION = "conversation-rehydration.v1"
 _RUNTIME_SNAPSHOT_PREFIX = (
     "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\n"
 )
+# Both the initial and refreshed rc.4 snapshots arrive with the user role.
+# Match the whole Product reminder so an extra question never selects stale work.
+_RC4_SESSION_TEMPLATE = """<system-reminder>
+{header}
+
+可信运行时钟（由部署环境提供，每轮模型调用前重新读取）：
+- 当前 UTC 时间：{utc}
+- 当前时区：Asia/Shanghai
+- 当前当地时间：{local}
+- 当前当地日期：{day}
+公开资料研究：仅当用户明确要求以某日为研究截止，才使用历史截止日；报告期、观察区间本身不算该要求。用户未明确指定历史截止日时，以上述当前日期和时间为研究截止；用户明确指定历史截止日时，保留该日期。市场日历验证截止日、最后一根行情日期或缺失的数据截止日只描述数据覆盖，不能代替公开资料研究截止日，也不能据此排除其后已公开的财报、分红批准或实施公告。
+相对自然日必须以上述当地日期为基准。这里仅表示墙上时钟；不得据此推断交易日、市场是否开盘、最新完整行情或数据截止日。涉及这些问题时必须读取 BYQ 交易会话上下文。
+
+Current working directory: "{cwd}".
+
+Current DSH file policy: read-only. Any available operation enforced by the DSH file sandbox cannot modify files in the standing mode. Do not refuse a required modification from this policy alone: try an available tool normally and follow any denial and escalation guidance it returns.
+
+Approval prompts are enabled in this session: operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.
+
+Delegation depth for `byq_research_judgment_turn`: current 0, maximum 0, remaining levels 0. Do not call `byq_research_judgment_turn` at this depth; carry out the work directly.
+</system-reminder>"""
+_RC4_INITIAL = "The following information describes your current session:"
+_RC4_REFRESH = ("The following information describes your current session. It replaces earlier versions "
+                "of this context, including any retained in conversation summaries.")
+_RC4_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+_RC4_TIMESTAMP = _RC4_DATE + r"T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+_RC4_SESSION = re.compile(re.escape(_RC4_SESSION_TEMPLATE).replace(
+    r"\{", "{").replace(r"\}", "}").format(
+    header=f"(?:{re.escape(_RC4_INITIAL)}|{re.escape(_RC4_REFRESH)})",
+    utc=_RC4_TIMESTAMP + r"\.[0-9]{3}Z",
+    local=_RC4_TIMESTAMP + r"\+08:00",
+    day=_RC4_DATE,
+    cwd=r"/var/lib/byq/dsh-sessions/dsh-v0\.3\.0-rc\.4-acp/workspace_[0-9a-f]{32}/session-[0-9a-f]{32}",
+))
 _SKILL_CATALOG_HEADER = (
     "<system-reminder>\n"
     "A skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n"
@@ -324,7 +358,7 @@ def _is_supplemental_user_context(text: str) -> bool:
         raise F6FixtureRejected("provider_supplemental_context_marker_rejected")
     if runtime_candidate:
         return bool(text[len(_RUNTIME_SNAPSHOT_PREFIX):].strip())
-    return _is_skill_catalog(text)
+    return _RC4_SESSION.fullmatch(text) is not None or _is_skill_catalog(text)
 
 
 def _extract_current_user_prompt(text: str) -> str | None:
