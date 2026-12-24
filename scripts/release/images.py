@@ -1370,7 +1370,11 @@ def publish(directory, migration):
             continue
         sbom = output / release_sbom_filename(service, topology)
         with _publish_step(service, 'sbom'):
-            subprocess.run(['syft', 'docker:' + item['tag'], '-o', f'spdx-json={sbom}'], check=True)
+            # Leave room for Docker and its page cache on the hosted runner.
+            # Go's soft heap target affects GC only, never cataloger selection.
+            subprocess.run(['syft', 'docker:' + item['tag'], '-o', f'spdx-json={sbom}'],
+                           check=True, env={**os.environ, 'GOMEMLIMIT': '4GiB',
+                                            'SYFT_LOG_LEVEL': 'info'})
         sbom_receipt = {'file': sbom.name, 'sha256': checksum(sbom)}
         tag = repository + f':candidate-{sha[:12]}-{run}'
         subprocess.run(['docker', 'tag', item['tag'], tag], check=True)

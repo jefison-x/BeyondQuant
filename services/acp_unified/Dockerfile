@@ -123,7 +123,7 @@ RUN node -e 'if (process.version !== "v24.24.0") process.exit(1)' \
         test -e "$base/dsh-typert-loader" || ln -s /opt/dsh-runtime/packages/typert/loader "$base/dsh-typert-loader"; \
        done
 RUN test -f apps/cli/lib/bin.js \
-    && git rev-parse HEAD > .byq-source-commit
+    && git rev-parse HEAD > .byq-source-commit && rm -rf .git
 COPY tests/dsh_upgrade/search_abort_gc.test.mjs /tmp/search_abort_gc.test.mjs
 RUN node --expose-gc --test /tmp/search_abort_gc.test.mjs
 # Remove the write bit in the discarded builder so the final stage inherits
@@ -132,7 +132,7 @@ RUN node --expose-gc --test /tmp/search_abort_gc.test.mjs
 RUN chown -R root:root /opt/dsh-runtime \
     && chmod -R a-w /opt/dsh-runtime
 
-FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS assembled
 
 ARG BYQ_DSH_BUILD_RELEASE_ID
 ARG BYQ_DSH_BUILD_SOURCE_COMMIT
@@ -155,18 +155,7 @@ ARG BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_SHA256
 ARG BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_IDENTITY_PATH
 ARG BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_IDENTITY_SHA256
 
-# Common, role-neutral image environment only. Role-specific process ownership,
-# transport, composition/profile selection and DSH_MAX_TOKENS_AS_SUCCESS are
-# supplied per service by Compose so one image cannot force one role's settings
-# onto another.
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PATH=/opt/byq-venv/bin:$PATH \
-    BYQ_DSH_RUNTIME_ROOT=/opt/dsh-runtime \
-    BYQ_DSH_COMPATIBILITY_RELEASE=${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY} \
-    NARB_DISABLE_NATIVE_CACHE=1 \
-    DSH_TELEMETRY_DISABLED=1 \
-    DSH_PERMISSION_MODE=read-only
+ENV PATH=/opt/byq-venv/bin:$PATH
 
 # Adapter runtime (venv). Product/judgment use the system python3 explicitly in
 # the dispatcher, so the venv cannot change their interpreter behavior.
@@ -253,8 +242,6 @@ RUN groupadd --system --gid 10002 byq \
     && chown -R root:root /app /opt/byq \
     && chmod -R a-w /app /opt/byq
 
-# Keep the largest tree last. Layer-aware SBOM tools can otherwise copy the
-# entire pnpm file index for every small application layer above this one.
 COPY --from=official-dsh /opt/dsh-runtime /opt/dsh-runtime
 # Fixed official DSH source/lock and profile/identity readback for all roles.
 RUN chmod a-w /opt/dsh-runtime && test -x /usr/local/bin/node \
@@ -266,6 +253,30 @@ RUN chmod a-w /opt/dsh-runtime && test -x /usr/local/bin/node \
     && test "$(sha256sum /opt/byq/releases/deployment.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_RELEASE_IDENTITY_SHA256" \
     && test "$(sha256sum /opt/byq/profiles/byq-research-judgment.patch.yml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_SHA256" \
     && test "$(sha256sum /opt/byq/profiles/byq-research-judgment.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_IDENTITY_SHA256"
+
+# The final stage inherits files only. Fail if the pinned base changes its
+# runtime metadata without the matching update below.
+RUN test "$NODE_VERSION" = 24.24.0 && test "$YARN_VERSION" = 1.22.22 && test "$PATH" = /opt/byq-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Deliver the entire verified filesystem as one layer. Stereoscope can use
+# its index directly without copying or merging trees for successive layers.
+FROM scratch
+COPY --from=assembled / /
+ARG BYQ_DSH_BUILD_COMPATIBILITY_FAMILY
+# Common, role-neutral image environment only. Role-specific process ownership,
+# transport, composition/profile selection and DSH_MAX_TOKENS_AS_SUCCESS are
+# supplied per service by Compose so one image cannot force one role's settings
+# onto another.
+ENV NODE_VERSION=24.24.0 \
+    YARN_VERSION=1.22.22 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH=/opt/byq-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    BYQ_DSH_RUNTIME_ROOT=/opt/dsh-runtime \
+    BYQ_DSH_COMPATIBILITY_RELEASE=${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY} \
+    NARB_DISABLE_NATIVE_CACHE=1 \
+    DSH_TELEMETRY_DISABLED=1 \
+    DSH_PERMISSION_MODE=read-only
 
 # Default to the unprivileged byq identity, matching the accepted per-role
 # adapter Dockerfile (USER byq, uid/gid 10002). The product/judgment root PID-1
