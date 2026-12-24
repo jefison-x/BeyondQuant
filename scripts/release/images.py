@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -1278,6 +1280,18 @@ def export(directory, compose_files=None):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+@contextmanager
+def _publish_step(service, step):
+    start = time.monotonic()
+    print(f'[publish] service={service} step={step} started', flush=True)
+    try:
+        yield
+    except Exception:
+        print(f'[publish] service={service} step={step} failed seconds={time.monotonic() - start:.1f}', flush=True)
+        raise
+    print(f'[publish] service={service} step={step} completed seconds={time.monotonic() - start:.1f}', flush=True)
+
+
 def publish(directory, migration):
     sha = trusted_main()
     run = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
@@ -1355,16 +1369,19 @@ def publish(directory, migration):
                                          'sha256': sbom_receipt['sha256']}
             continue
         sbom = output / release_sbom_filename(service, topology)
-        subprocess.run(['syft', 'docker:' + item['tag'], '-o', f'spdx-json={sbom}'], check=True)
+        with _publish_step(service, 'sbom'):
+            subprocess.run(['syft', 'docker:' + item['tag'], '-o', f'spdx-json={sbom}'], check=True)
         sbom_receipt = {'file': sbom.name, 'sha256': checksum(sbom)}
         tag = repository + f':candidate-{sha[:12]}-{run}'
         subprocess.run(['docker', 'tag', item['tag'], tag], check=True)
-        subprocess.run(['docker', 'push', tag], check=True)
+        with _publish_step(service, 'push'):
+            subprocess.run(['docker', 'push', tag], check=True)
         # The registry digest is read back from the pushed candidate tag through
         # the remote ``docker manifest inspect --verbose`` read-back; it is
         # never derived from a build arg, the local image id or the local
         # daemon's RepoDigests.
-        digest = read_remote_manifest(tag, item['image_id'])
+        with _publish_step(service, 'readback'):
+            digest = read_remote_manifest(tag, item['image_id'])
         ref = repository + '@' + digest
         published[key] = (ref, sbom_receipt)
         manifest['images'][service] = {'ref': ref, 'image_id': item['image_id']}
