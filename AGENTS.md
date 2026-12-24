@@ -175,13 +175,15 @@ existing authorization and merge gates.
 ## Clean Break development program
 
 The explicitly requested BYQ 0.10 Clean Break is tracked in
-[`docs/clean-break/`](docs/clean-break/README.md). Its project Codex defaults
+[`docs/clean-break/`](docs/clean-break/README.md). Its Codex workflow
 and role duties are in [development-agent-mode.md](docs/clean-break/development-agent-mode.md).
 Use the selected session model for Root/architecture ownership and configured
 Codex roles for bounded Explorer, Worker, Researcher and Tester tasks, with an
-independent Reviewer. The project defines roles and gates without binding their
-models or reasoning effort. Select those at session or delegation time, subject
-to the applicable workflow's independent review requirements. The Reviewer must
+independent Reviewer. Keep BYQ-specific Codex settings and role files local
+to each trusted checkout under the ignored `.codex/` directory. Do not commit
+personal configuration. The project defines duties and review gates without
+binding models or reasoning effort. Select those at session or delegation time
+subject to the applicable independent review requirements. The Reviewer must
 inspect the actual diff and evidence independently of the implementer; Root
 selects review capability appropriate to the task's risk.
 Use at most four subagents, usually one or two; assign one writer per subsystem.

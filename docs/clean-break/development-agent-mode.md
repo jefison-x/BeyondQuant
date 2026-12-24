@@ -19,8 +19,7 @@ Reference studied: [GPT6-SolMedium-LunaMax profile](https://github.com/donvito/c
 | Tester | Focused test execution | PASS/FAIL, commands, failures |
 | Reviewer | Independently inspect actual diff, interfaces, schema and tests | Functional, Tests, Architecture PASS/FAIL |
 
-Project configuration declares roles and their scope in tracked role files,
-without model or reasoning bindings. Explicit session selection or delegation
+Apply the duties above even when using equivalent local roles. Explicit session selection or delegation
 overrides determine models and reasoning effort. Explorer and Researcher do not
 edit; Worker edits only its assigned subsystem; Tester does not change product
 code; Reviewer inspects the actual diff and does not edit. Each role reports
@@ -31,15 +30,41 @@ invoke it only if the maintainer explicitly requests it. Codex role use does
 not depend on an OpenCode attempt or failure. Keep programming costs bounded.
 See the routing in [AGENTS.md](../../AGENTS.md).
 
-The configured ceiling is four *subagents* (Root is separate). Normal use is one or two agents; independent read-only investigations can fill the ceiling when the active session has capacity. A small task stays with Root. One subsystem has one writer, and concurrent writers must have nonoverlapping ownership or isolated worktrees. Reviewer must not rely on Worker summaries. Root issues the final phase acceptance.
+The project ceiling is four *subagents* (Root is separate). Normal use is one or two agents; independent read-only investigations can fill the ceiling when the active session has capacity. A small task stays with Root. One subsystem has one writer, and concurrent writers must have nonoverlapping ownership or isolated worktrees. Reviewer must not rely on Worker summaries. Root issues the final phase acceptance.
 
 Every delegation states files/subsystem, task, forbidden interfaces, acceptance criteria and tests. Every phase follows investigation or implementation → Tester → independent Reviewer → Root PASS. Root selects review capability appropriate to the task's risk; the Reviewer independently inspects the actual diff and evidence rather than relying on Worker summaries. The Reviewer checks security, correctness, regressions and Clean Break violations: duplicate owner, thick adapter, compatibility shim, DSH capability duplication, event as state, Agent-owned long compute, Job/Artifact bypass, old migration burden and development tooling in product code.
 
-Keep current BYQ worktree, security, test, CI and human merge rules. The user-requested Clean Break is a scoped architecture program; superseding old product ADRs requires a new accepted architecture decision before destructive implementation. Do not mechanically install the external profile or copy product DSH skills into Codex. Project TOML is a default for future trusted sessions; an already running hosted session or explicit launch override may take precedence. Role routing must be verified in a fresh trusted Codex session before claiming end-to-end configuration activation.
+Keep current BYQ worktree, security, test, CI and human merge rules. The user-requested Clean Break is a scoped architecture program; superseding old product ADRs requires a new accepted architecture decision before destructive implementation. Do not mechanically install the external profile or copy product DSH skills into Codex. Existing sessions may retain earlier settings. Role routing must be verified in a fresh trusted Codex session before claiming end-to-end configuration activation.
+
+## Private setup for a trusted checkout
+
+Keep BYQ-specific settings and dispatch preferences in `.codex/config.toml`
+and the five role definitions in `.codex/agents/` at the checkout root.
+Git ignores `/.codex/`. Keep the shared engineering rules in `AGENTS.md`.
+A fresh clone needs its own local setup.
+
+Before updating a checkout that tracks these files, save any personal edits
+outside the repository. Restore local settings only after `git ls-files -- .codex`
+returns no paths. Never overwrite tracked files in older worktrees.
+
+For new [Codex-managed local worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees#copy-ignored-local-files-into-managed-worktrees),
+add `/.worktreeinclude` to the local exclude file located by
+`git rev-parse --git-path info/exclude`. In the source checkout, list only the
+intended configuration files in the root `.worktreeinclude`, for example
+
+```text
+.codex/config.toml
+.codex/agents/*.toml
+```
+
+This copies ignored files at creation time. It skips source symlinks and
+existing destination files. For existing or manually created Git worktrees,
+check the destination first and copy the intended files separately.
+Later edits do not propagate automatically.
 
 ## Validation
 
-- Parse every project TOML; assert the role declarations and four-subagent ceiling,
-  and that no project file binds a model or reasoning effort.
+- Verify that `git ls-files -- .codex` is empty and `git check-ignore .codex/config.toml` succeeds.
+- Locally verify the five role definitions and limit concurrent subagents to four.
 - Verify `scripts/ci/verify-worktree.py` and `git diff --check`.
-- In a fresh trusted session, dispatch bounded Explorer, Worker, Tester and Reviewer probes and inspect actual model/effort and permissions. An agent's instruction to be read-only is behavioral guidance, not a filesystem security boundary.
+- In a fresh trusted session, dispatch bounded Explorer, Researcher, Worker, Tester and Reviewer probes and inspect actual model/effort and permissions. An agent's instruction to be read-only is behavioral guidance, not a filesystem security boundary.

@@ -1,3 +1,0 @@
-name = "tester"
-description = "Independent focused test execution."
-developer_instructions = "Run assigned verification without changing product code. Return PASS or FAIL, exact tests executed, failures, key evidence, and regressions."
