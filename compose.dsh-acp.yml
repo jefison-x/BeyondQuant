@@ -45,13 +45,14 @@ services:
       - "10006"
     environment:
       # ADR-0110: fail-closed runtime role dispatch for the shared image.
+      BYQ_APPROVAL_RECEIPT_ROOT: /var/lib/byq/approval-prompt-receipts
       BYQ_ACP_ROLE: adapter
       # ADR-0100 group admission: the trusted Adapter must authenticate its
       # Backend agent-admission read so an unresolved root keeps the group
       # fenced across Adapter restarts. Without this the Adapter refuses every
       # ACP product prompt before the execution slot is contacted.
       BYQ_RUNTIME_AUTHORITY_TOKEN: ${BYQ_RUNTIME_AUTHORITY_TOKEN:?BYQ_RUNTIME_AUTHORITY_TOKEN must be set for ACP}
-      # Base Compose explicitly injects these values, so the candidate overlay
+      # Base Compose explicitly injects these values, so the ACP overlay
       # must replace them with the authoritative resolver output as well.
       BYQ_DSH_COMPATIBILITY_RELEASE: ${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY:?ACP resolver compatibility family is required}
       DSH_SESSION_ROOT: ${BYQ_DSH_BUILD_SESSION_ROOT:?ACP resolver session root is required}
@@ -81,10 +82,18 @@ services:
       BYQ_ACP_JUDGMENT_RUNNER_SOCKET: /run/byq-acp-runner/control.sock
       BYQ_ACP_JUDGMENT_RUNNER_CONTROL_SECRET: ${BYQ_ACP_JUDGMENT_RUNNER_CONTROL_SECRET:?a separate runner control secret is required}
     volumes:
+      - byq_acp_approval_receipts:/var/lib/byq/approval-prompt-receipts
       - byq_acp_runner_control:/run/byq-acp-runner
       - byq_acp_product_control:/run/byq-acp-product-runner
+      # ADR-0133. Only the Adapter can inspect the retired workspace.
       - type: volume
         source: byq_acp_product_sessions
+        target: /var/lib/byq/dsh-sessions/dsh-v0.2.0-rc.2-acp/${BYQ_ACP_PRODUCT_WORKSPACE_ID:?a trusted personal workspace binding is required}
+        read_only: true
+        volume:
+          nocopy: true
+      - type: volume
+        source: byq_acp_product_sessions_rc4
         target: ${BYQ_DSH_BUILD_SESSION_ROOT:?ACP resolver session root is required}/${BYQ_ACP_PRODUCT_WORKSPACE_ID:?a trusted personal workspace binding is required}
     networks:
       - byq_product
@@ -97,7 +106,7 @@ services:
       mcp-acp-judgment:
         condition: service_healthy
 
-  # First candidate statically binds ONE personal workspace. Further groups
+  # This deployment statically binds ONE personal workspace. Further groups
   # require distinct services, sockets, secrets and volumes; no auto allocator.
   acp-product-runner:
     image: ${COMPOSE_PROJECT_NAME:-beyondquant}-acp-unified
@@ -123,7 +132,7 @@ services:
       BYQ_ACP_PRODUCT_RUNNER_CONTROL_SECRET: ${BYQ_ACP_PRODUCT_RUNNER_CONTROL_SECRET:?a distinct Product runner secret is required}
     volumes:
       - type: volume
-        source: byq_acp_product_sessions
+        source: byq_acp_product_sessions_rc4
         target: ${BYQ_DSH_BUILD_SESSION_ROOT:?ACP resolver session root is required}/${BYQ_ACP_PRODUCT_WORKSPACE_ID:?a trusted personal workspace binding is required}
       - byq_acp_product_state:/var/lib/byq/acp-product-runner-state
       - byq_acp_product_control:/run/byq-acp-product-runner
@@ -283,8 +292,13 @@ networks:
     internal: true
 
 volumes:
+  byq_acp_approval_receipts:
+    name: ${BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME:-${COMPOSE_PROJECT_NAME:-beyondquant}-acp-approval-receipts}
+  # Keep the original Compose volume label as well as its physical name.
   byq_acp_product_sessions:
     name: ${BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME:-${COMPOSE_PROJECT_NAME:-beyondquant}-acp-product-sessions}
+  byq_acp_product_sessions_rc4:
+    name: ${BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME:-${COMPOSE_PROJECT_NAME:-beyondquant}-acp-product-sessions}-rc4
   byq_acp_product_state:
     name: ${BYQ_ACP_PRODUCT_STATE_VOLUME_NAME:-${COMPOSE_PROJECT_NAME:-beyondquant}-acp-product-state}
   byq_acp_product_control:

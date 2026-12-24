@@ -1,0 +1,150 @@
+[check]
+PASS installed release, Node, lock, runner pins and BYQ module hashes
+PASS installed rc4 continuation guard
+PASS installed ACP product valid
+PASS installed ACP product invalid
+PASS installed ACP product presets
+PASS installed ACP judgment valid
+PASS installed ACP judgment invalid
+PASS installed PDF registration, address guard and skills directory
+PASS isolated ACP recipe delegate-market-research
+PASS isolated ACP recipe delegate-factor-research
+PASS isolated ACP recipe delegate-strategy-research
+PASS isolated ACP recipe delegate-backtest-analysis
+PASS isolated ACP recipe delegate-ml-research
+
+[shards]
+PASS long ACP=end_turn answer=True calls=18 tools=17 in/cache/out=351/36/225 gate=settled_ok block=-
+PASS mixed ACP=end_turn answer=True calls=2 tools=0 in/cache/out=23/4/9 gate=settled_ok block=-
+PASS acp-cancel ACP=cancelled answer=False calls=1 tools=0 in/cache/out=11/2/4 gate=settled_ok block=-
+PASS baseline ACP=error answer=False calls=1 tools=0 in/cache/out=11/2/4 gate=settled_ok block=-
+PASS recover ACP=end_turn answer=True calls=2 tools=0 in/cache/out=23/4/9 gate=settled_ok block=-
+PASS exhaust ACP=error answer=False calls=4 tools=0 in/cache/out=50/8/22 gate=settled_ok block=-
+PASS cancel ACP=error answer=False calls=1 tools=0 in/cache/out=11/2/4 gate=known_blocked block=cancelled
+PASS unknown ACP=error answer=False calls=1 tools=0 in/cache/out=unknown gate=unknown_or_unpaired block=-
+PASS calls ACP=error answer=False calls=1 tools=0 in/cache/out=11/2/4 gate=known_blocked block=product_provider_call_limit
+PASS attempts ACP=error answer=False calls=1 tools=0 in/cache/out=11/2/4 gate=known_blocked block=product_attempt_limit
+PASS input ACP=error answer=False calls=0 tools=0 in/cache/out=0/0/0 gate=known_blocked block=input_bytes_limit
+PASS output ACP=error answer=False calls=1 tools=0 in/cache/out=11/2/4 gate=known_blocked block=product_total_output_tokens_limit
+PASS payload ACP=error answer=False calls=0 tools=0 in/cache/out=0/0/0 gate=known_blocked block=product_tool_payload_limit
+PASS steps ACP=end_turn answer=True calls=9 tools=2 in/cache/out=135/18/72 gate=settled_ok block=-
+PASS step-limit ACP=error answer=False calls=5 tools=1 in/cache/out=65/10/30 gate=known_blocked block=product_provider_call_limit
+PASS tool-limit ACP=end_turn answer=False calls=8 tools=1 in/cache/out=116/16/60 gate=settled_ok block=BYQ_PRODUCT_TOOL_LIMIT
+
+[signed]
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS rejected predecessor mismatches 15
+PASS unchanged old cwd rejected
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 2
+model {'turn': 2, 'requests': 1, 'priorPairs': 1}
+PASS 2 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 4
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 4
+model {'turn': 3, 'requests': 1, 'priorPairs': 2}
+PASS 3 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 6
+
+[multi-final]
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS existing primary, marker and public trace without handoff file
+PASS rejected predecessor mismatches 15
+PASS rejected incomplete, shifted, duplicate, ended and forged terminal traces
+PASS repeated migration did not rewrite the binding
+PASS stopping staged Adapter before recovery ACK
+PASS separate Gateway restored 2 registered session(s) via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original conversation while job pending
+PASS sibling retained S22 with neither R17 nor R18
+BROWSER PASS: automatic answer, no new turn, reload retained both; data hint not observed
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[active-manual]
+model {'failures': 1}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 1
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS existing primary, marker and public trace without handoff file
+PASS rejected predecessor mismatches 15
+PASS rejected incomplete, shifted, duplicate, ended and forged terminal traces
+PASS repeated migration did not rewrite the binding
+PASS stopping staged Adapter before recovery ACK
+PASS separate Gateway restored 2 registered session(s) via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original conversation while job pending
+PASS failed sibling retained question without replay or answer
+POST 202
+PASS explicit new question in failed conversation answered once after reload
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[iso-final]
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS existing primary, marker and public trace without handoff file
+PASS rejected predecessor mismatches 15
+PASS rejected incomplete, shifted, duplicate, ended and forged terminal traces
+PASS repeated migration did not rewrite the binding
+PASS quarantined sibling remains isolated without rc4 binding
+PASS stopping staged Adapter before recovery ACK
+PASS existing primary, marker and public trace without handoff file
+PASS fresh Adapter boot reconfirmed staged binding
+PASS repeated migration did not rewrite the binding
+PASS quarantined sibling remains isolated without rc4 binding
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 2
+PASS Gateway v3 dispatch
+PASS Gateway v3 task settled once
+model {'turn': 2, 'requests': 5, 'priorPairs': 1}
+PASS 2 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 3
+PASS quarantined sibling remains isolated without rc4 binding
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 3
+PASS no second dispatch after restart
+model {'turn': 3, 'requests': 1, 'priorPairs': 2}
+PASS 3 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 5
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[fi-final]
+model {'failures': 1}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 1
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS existing primary, marker and public trace without handoff file
+PASS rejected predecessor mismatches 15
+PASS rejected incomplete, shifted, duplicate, ended and forged terminal traces
+PASS repeated migration did not rewrite the binding
+PASS quarantined sibling remains isolated without rc4 binding
+PASS stopping staged Adapter before recovery ACK
+PASS existing primary, marker and public trace without handoff file
+PASS fresh Adapter boot reconfirmed staged binding
+PASS repeated migration did not rewrite the binding
+PASS quarantined sibling remains isolated without rc4 binding
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 2
+PASS Gateway v3 dispatch
+PASS Gateway v3 task settled once
+model {'turn': 2, 'requests': 5, 'priorPairs': 1}
+PASS 2 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 3
+PASS quarantined sibling remains isolated without rc4 binding
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 3
+PASS no second dispatch after restart
+model {'turn': 3, 'requests': 1, 'priorPairs': 2}
+PASS 3 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 5
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[gateway]
+11 passed, 77 deselected, 1 warning in 0.24s

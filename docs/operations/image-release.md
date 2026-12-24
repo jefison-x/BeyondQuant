@@ -42,7 +42,7 @@ export 校验原受测镜像与归档内容；publish 在 load 前校验收据�
 经典存储加载后 ID 必须等于 config hash；containerd ID 必须绑定已验证的归档
 manifest 和 Descriptor。纯传统归档不能仅凭 RootFS 相等认定未知 manifest ID。
 默认路由（`compose.yml` + `compose.override.yml`，含
-`compose.dsh-acp-rc2-candidate.yml`）现按 ADR-0110 声明单镜像：三个 ACP 角色
+`compose.dsh-acp.yml`）现按 ADR-0110 声明单镜像：三个 ACP 角色
 共用 `services/acp_unified/Dockerfile` 与同一个 run-scoped 项目镜像 tag，运行期由
 `BYQ_ACP_ROLE` fail-closed 派发；发布/CI 只构建该 ACP 镜像一次，并把它 alias 到三个
 角色的 run-scoped tag，使各 service 的 capture 仍精确。拓扑由唯一 checked-in
@@ -192,3 +192,9 @@ python3 scripts/dsh/release_secrets.py verify \
 Docker classic store 的 `Id` 是 config digest，containerd store 的 `Id` 是 manifest digest。
 配置生成同时检查注册表 config、拉取后的精确 RepoDigest、平台及 store 对应的 ID/Descriptor；
 不因 Docker 29 的默认 store 改变而误报，也不能仅接受任意一种 SHA 字符串。
+
+### BYQ 0.9.7 会话卷
+
+按 [ADR-0133](../architecture/adr/ADR-0133-dsh-030-qualification.md) 解析统一的 rc4 镜像。升级前保持原 Compose 项目、用户工作区、会话隔离密钥、业务库及追踪存储绑定不变，核对旧会话卷实际存在并停用旧写入者。不要将旧卷改名或复用为新卷。
+
+`BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME` 仍指定 rc2 卷，只有 Adapter 可只读挂载。rc4 会话卷名在此基础上追加 `-rc4`。审批回执持久卷可用 `BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME` 单独指定。保留这三个独立卷，禁止在升级时执行清卷操作。旧会话首次接续时按需核验业务授权、终态和历史绑定，使用新实例，不复制旧运行目录。未通过校验的会话不得手工伪造凭据绕过。

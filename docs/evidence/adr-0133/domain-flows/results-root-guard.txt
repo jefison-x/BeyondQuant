@@ -1,0 +1,6 @@
+{"required":5,"missing":[],"loopbackModel":false}
+{"action":"byq_agent_authorize","listed":true,"rootGuard":"not-denied"}
+{"action":"byq_factor_compute","listed":false,"rootGuard":"BYQ_ROLE_DENIED"}
+{"action":"byq_strategy_validate","listed":false,"rootGuard":"BYQ_ROLE_DENIED"}
+{"action":"byq_backtest_task_create","listed":false,"rootGuard":"BYQ_ROLE_DENIED"}
+{"action":"byq_ml_training_create","listed":false,"rootGuard":"BYQ_ROLE_DENIED"}

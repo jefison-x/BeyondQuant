@@ -1,0 +1,21 @@
+PASS exact resource market_researcher byq_market_daily
+PASS exact resource factor_researcher byq_factor_job_get
+PASS exact resource strategy_researcher byq_research_get
+PASS exact resource backtest_analyst byq_optimization_get
+PASS exact resource ml_researcher byq_ml_training_get
+PASS five signed children auto-assigned one fresh task, never rebound to second task
+PASS ambiguous task denied, explicit validation creates one draft, replay stable, cross-task and withdrawal denied
+PASS historical task and exact factor job, pre/post-bind, ambiguous receipts and no rebinding
+PASS historical strategy receipt confers task read only
+PASS explicit task-only permission never expands to late training job
+PASS native ACP signed MCP assigned read and withdrawal market_researcher
+PASS native ACP signed MCP assigned read and withdrawal factor_researcher
+PASS native ACP signed MCP assigned read and withdrawal strategy_researcher
+PASS native ACP signed MCP assigned read and withdrawal backtest_analyst
+PASS native ACP signed MCP assigned read and withdrawal ml_researcher
+[byq-timing] pytest_setup=13.84 (n=110) pytest_call=210.38 (n=110) pytest_teardown=0.03 (n=110) session_wall=228.30
+[byq-timing] schema_resets=92 schema_reset_seconds=149.83 store_bootstraps=439 store_bootstrap_seconds=16.45
+110 passed, 6 deselected, 1 warning in 228.27s (0:03:48)
+[byq-timing] pytest_setup=0.01 (n=41) pytest_call=178.86 (n=41) pytest_teardown=0.01 (n=41) session_wall=179.49
+[byq-timing] schema_resets=33 schema_reset_seconds=52.26 store_bootstraps=182 store_bootstrap_seconds=6.50
+41 passed, 1 warning in 179.43s (0:02:59)

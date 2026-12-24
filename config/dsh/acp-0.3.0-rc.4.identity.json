@@ -1,0 +1,6 @@
+{
+  "schema_version": "dsh-acp-deployment-identity.v1",
+  "release_id": "dsh-v0.3.0-rc.4",
+  "source_commit": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+  "pnpm_lock_sha256": "e2566702685d96e83685703a4f8e2fc0c28c812199432428169f238a97335f62"
+}

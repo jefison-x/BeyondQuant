@@ -32,7 +32,7 @@ def _context(label: str) -> dict[str, str]:
 
 def _open_root(store: AgentResearchStore, ctx: dict[str, str], key: str,
                native_root_session_id: str, *, sequence: int = 1,
-               root_run_id: str | None = None) -> tuple[str, dict[str, object]]:
+               root_run_id: str | None = None, role_id: str = "quant_orchestrator") -> tuple[str, dict[str, object]]:
     root = root_run_id or uuid4().hex
     fingerprint = registration_fingerprint(*[
         ctx[f"x-byq-{field}"] for field in (
@@ -53,7 +53,7 @@ def _open_root(store: AgentResearchStore, ctx: dict[str, str], key: str,
         "native_agent_session_id": native_root_session_id,
         "native_parent_session_id": None, "origin": "root", "depth": 0,
     }
-    payload = {"role_id": "quant_orchestrator", "trace_id": ctx["x-byq-trace-id"],
+    payload = {"role_id": role_id, "trace_id": ctx["x-byq-trace-id"],
         "session_id": ctx["x-byq-session-id"], "dsh_run_id": ctx["x-byq-dsh-run-id"],
         "idempotency_key": key}
     run = store.start_run(payload, trusted_owner=ctx["x-byq-owner-principal"],
@@ -108,6 +108,14 @@ def _bind(store: AgentResearchStore, ctx: dict[str, str], identity: dict[str, ob
         {"root": identity["root_run_id"], "native": identity["native_parent_session_id"]}) if identity["origin"] == "subagent" else None
     body = {**identity, "parent_run_id": parent["agent_run_id"] if parent else None}
     return store.bind_acp_agent(_bind_payload(body), trusted_scope=_scope(ctx, identity["root_run_id"]))
+
+
+def _assign_validation(store, ctx, child, task_id):
+    from app.acp_task_access import change_assignment
+    return change_assignment(store, child["agent_run_id"], {
+        "action": "assign", "boot_id": ctx["x-byq-runtime-boot-id"],
+        "task_id": task_id, "role_id": "strategy_researcher",
+        "resource": ["byq_strategy_validate", {"task_id": task_id}]}, ctx)
 
 
 def _observe_tool(store: AgentResearchStore, ctx: dict[str, str], identity: dict[str, object],
@@ -719,16 +727,18 @@ def test_acp_native_binding_requires_exact_observation_before_unknown_safe_claim
             store.bind_acp_agent(wrong_parent, trusted_scope=_scope(ctx, root))
         child_receipt = _bind(store, ctx, child)
         assert child_receipt["parent_run_id"] == root_identity["agent_run_id"]
+        task = _create_task(ctx, catalog, research, "proof")
+        _assign_validation(store, ctx, child, task["task_id"])
         child_ingress = _observe_tool(store, ctx, child, "byq_strategy_validate",
-            {"agent_run_id": child["agent_run_id"], "task_id": "task_placeholder", "strategy": {}})
+            {"agent_run_id": child["agent_run_id"], "task_id": task["task_id"], "strategy": {}})
         assert child_ingress["agent_run_id"] == child["agent_run_id"]
         assert child_ingress["sequence"] == 3
         assert _observe_tool(store, ctx, child, "byq_strategy_validate",
-            {"agent_run_id": child["agent_run_id"], "task_id": "task_placeholder", "strategy": {}},
+            {"agent_run_id": child["agent_run_id"], "task_id": task["task_id"], "strategy": {}},
             child_ingress["mcp_request_id"]) == child_ingress
         with pytest.raises(AgentConflict, match="request id was reused"):
             _observe_tool(store, ctx, child, "byq_strategy_validate",
-                {"agent_run_id": child["agent_run_id"], "task_id": "task_placeholder", "strategy": {"changed": True}},
+                {"agent_run_id": child["agent_run_id"], "task_id": task["task_id"], "strategy": {"changed": True}},
                 child_ingress["mcp_request_id"])
         with pytest.raises(AgentForbidden, match="role is not authorized"):
             _observe_tool(store, ctx, child, "byq_ml_training_create", {"payload": "not persisted"})
@@ -746,7 +756,6 @@ def test_acp_native_binding_requires_exact_observation_before_unknown_safe_claim
             "native_agent_session_id": child["native_agent_session_id"],
             "status": "bound", "receipt": child_receipt}
 
-        task = _create_task(ctx, catalog, research, "proof")
         args = {"task_id": task["task_id"], "agent_run_id": child["agent_run_id"],
             "idempotency_key": "acp-domain-call-proof", "strategy": {"code": "DO_NOT_PERSIST_RAW_ARGS"}}
         observation = {"schema_version": "byq-acp-domain-call-observe.v1",
@@ -819,6 +828,7 @@ def test_acp_domain_claims_allow_1025th_call_after_settled_root_history(caplog):
         child = _child(store, ctx, root, root_native, f"child-{uuid4().hex}")
         _bind(store, ctx, child)
         task = _create_task(ctx, catalog, research, f"claim-history-{uuid4().hex}")
+        _assign_validation(store, ctx, child, task["task_id"])
         conversation_id = store._fetch_one(
             "SELECT conversation_id FROM research_tasks WHERE task_id=:task",
             {"task": task["task_id"]},
@@ -1073,6 +1083,7 @@ def test_acp_terminal_unknown_claim_projection_includes_all_4098_claims_and_bloc
                 "strategy": {"code": "SYNTHETIC_UNRESOLVED_PROJECTION"},
             }
 
+        _assign_validation(store, ctx, child, task_ids[0])
         first_arguments = arguments_for(task_ids[0], 1)
         first_observation = {
             "schema_version": "byq-acp-domain-call-observe.v1",
@@ -1404,6 +1415,7 @@ def test_acp_same_root_transfer_rebinds_native_identity_but_preserves_unknown_cl
         child = _child(store, ctx, root, root_native, f"acp-child-{uuid4().hex}")
         old_binding_receipt = _bind(store, ctx, child)
         task = _create_task(ctx, catalog, research, "transfer")
+        _assign_validation(store, ctx, child, task["task_id"])
         args = {"task_id": task["task_id"], "agent_run_id": child["agent_run_id"],
             "idempotency_key": "transfer-call", "strategy": {"code": "UNKNOWN_BUSINESS_RESULT"}}
         old_observation = {"schema_version": "byq-acp-domain-call-observe.v1",
@@ -1605,8 +1617,7 @@ def test_completed_roots_rebind_one_native_session_without_admitting_late_old_ca
         _bind(store, first, old_agent)
         old_child = _child(store, first, old_root, native, f"reuse-child-old-{uuid4().hex}")
         _bind(store, first, old_child)
-        old_call = _observe_tool(store, first, old_child, "byq_strategy_validate",
-            {"agent_run_id": old_child["agent_run_id"], "task_id": "old-task", "strategy": {}})
+        old_call = _observe_tool(store, first, old_child, "byq_agent_context", {})
         _settle_tool(store, first, old_child, old_call)
         closed = store.consume_runtime_lifecycle_event({
             "schema_version": "agent-run-lifecycle.v1", "root_run_id": old_root,
@@ -1628,8 +1639,7 @@ def test_completed_roots_rebind_one_native_session_without_admitting_late_old_ca
         new_child = _child(store, second, new_root, native, f"reuse-child-new-{uuid4().hex}")
         child_receipt = _bind(store, second, new_child)
         assert child_receipt["parent_run_id"] == new_agent["agent_run_id"]
-        new_call = _observe_tool(store, second, new_child, "byq_strategy_validate",
-            {"agent_run_id": new_child["agent_run_id"], "task_id": "new-task", "strategy": {}})
+        new_call = _observe_tool(store, second, new_child, "byq_agent_context", {})
         assert new_call["root_run_id"] == new_root
         assert new_call["agent_run_id"] == new_child["agent_run_id"]
         _settle_tool(store, second, new_child, new_call)
@@ -1697,6 +1707,7 @@ def test_acp_root_ingress_producers_continue_past_4096_and_freeze_complete_curso
             task = _create_task(ctx, catalog, research, f"large-cursor-{uuid4().hex}")
             dispatch_identity = _child(store, ctx, root, root_native, f"large-child-{uuid4().hex}")
             _bind(store, ctx, dispatch_identity)
+            _assign_validation(store, ctx, dispatch_identity, task["task_id"])
 
         template_receipt = _observe_tool(store, ctx, root_identity, "byq_agent_context",
             {"fixture": "real-template"})
@@ -1832,6 +1843,7 @@ def test_acp_observation_uses_session_evidence_sequence_after_closed_root_histor
         child = _child(store, next_ctx, new_root, root_identity["native_root_session_id"],
             f"child-{uuid4().hex}")
         _bind(store, next_ctx, child)
+        _assign_validation(store, next_ctx, child, task["task_id"])
         arguments = {"task_id": task["task_id"], "agent_run_id": child["agent_run_id"],
             "idempotency_key": f"new-root-{uuid4().hex}", "strategy": {"code": "VALID_NEW_ROOT"}}
         observation = {"schema_version": "byq-acp-domain-call-observe.v1",
@@ -2210,3 +2222,268 @@ def test_industry_continuation_pins_mode_fields_code_window_and_version(kind, se
             check(scope, other, {}, data_version=version)
     with pytest.raises(AgentUnauthorized):
         check(scope, "byq_agent_authorize", {**auth, "resource_id": "801020.SI"}, data_version=version)
+
+
+def test_assignment_revocation_between_observation_and_business_dispatch(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.acp_task_access import change_assignment
+
+    store = main.agent_store
+    monkeypatch.setattr(main, "MCP_BACKEND_PROOF_TOKEN", "test-private-acp-proof")
+    ctx = _context("assignment-withdraw")
+    boot = store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+    ctx["x-byq-runtime-boot-id"] = boot
+    native = str(uuid4())
+    root, parent = _open_root(store, ctx, uuid4().hex, native)
+    _bind(store, ctx, parent)
+    child = _child(store, ctx, root, native, uuid4().hex)
+    _bind(store, ctx, child)
+    catalog = ConversationCatalogStore()
+    try:
+        task = _create_task(ctx, catalog, main.research_store, uuid4().hex)["task_id"]
+    finally:
+        catalog.close()
+    run = child["agent_run_id"]
+    args = {"agent_run_id": run, "task_id": task, "strategy": {}, "idempotency_key": uuid4().hex}
+    proof = {"schema_version": "byq-acp-domain-call-observe.v1", "mcp_request_id": uuid4().hex,
+             "root_run_id": root, "runtime_boot_id": boot, "action": "byq_strategy_validate",
+             "native_agent_session_id": child["native_agent_session_id"], "arguments": args}
+    with pytest.raises(AgentUnauthorized):
+        store.observe_acp_domain_call(proof, trusted_scope=_scope(ctx, root))
+    _assign_validation(store, ctx, child, task)
+    receipt = store.observe_acp_domain_call(proof, trusted_scope=_scope(ctx, root))
+    claim = store.claim_domain_call("byq_strategy_validate", args,
+        trusted_owner=ctx["x-byq-owner-principal"], trusted_workspace=ctx["x-byq-workspace-id"],
+        trusted_session_id=ctx["x-byq-session-id"], trusted_trace_id=ctx["x-byq-trace-id"],
+        trusted_generation=ctx["x-byq-dsh-run-id"], trusted_root=root, trusted_boot_id=boot,
+        trusted_acp_observation_id=receipt["mcp_request_id"])
+    assert claim["state"] == "claimed"
+    read = _observe_tool(store, ctx, child, "byq_research_get", {"entity_type": "research_task", "entity_id": task})
+    headers = {**ctx, "authorization": "Bearer test-private-acp-proof", "x-byq-root-run-id": root,
+               "x-byq-acp-native-root-session-id": native, "x-byq-acp-native-parent-session-id": native,
+               "x-byq-acp-native-agent-session-id": child["native_agent_session_id"],
+               "x-byq-acp-origin": "subagent", "x-byq-acp-depth": "1",
+               "x-byq-acp-observation-id": read["mcp_request_id"]}
+    client = TestClient(main.app)
+    url = "/internal/acp/assigned/v1/research/tasks/" + task
+    assert client.get(url, headers=headers).status_code == 200
+    authorization = {"run_id": run, "action": "byq_research_get",
+                     "resource_type": "research_task", "resource_id": task}
+    pending = _observe_tool(store, ctx, child, "byq_agent_authorize", authorization)
+    change_assignment(store, run, {"action": "withdraw", "boot_id": boot, "task_id": task,
+        "role_id": "strategy_researcher", "resource": ["byq_strategy_validate", {"task_id": task}]}, ctx)
+    assert client.get(url, headers=headers).status_code == 403
+    with pytest.raises(AgentUnauthorized):
+        _authorize_tool(store, ctx, child, pending, authorization)
+    with pytest.raises(AgentUnauthorized):
+        store.execute_domain_call(claim, lambda _: pytest.fail("withdrawn write executed"))
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_historical_strategy_receipt_requires_fresh_parent_write(replay):
+    from app import main
+    from app.acp_task_access import require_task
+    from tests.test_strategy_artifact import strategy_payload
+
+    store = main.agent_store
+    ctx = _context("receipt-" + uuid4().hex[:8])
+    boot = store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+    ctx["x-byq-runtime-boot-id"] = boot
+    catalog = ConversationCatalogStore()
+    try:
+        task = _create_task(ctx, catalog, main.research_store, uuid4().hex)["task_id"]
+    finally:
+        catalog.close()
+    native = str(uuid4())
+    root, parent = _open_root(store, ctx, uuid4().hex, native)
+    _bind(store, ctx, parent)
+    key = uuid4().hex
+    args = {"agent_run_id": parent["agent_run_id"], "task_id": task,
+            "strategy": strategy_payload(), "idempotency_key": key}
+
+    def write(connection):
+        draft = main.research_store.create_artifact({
+            "task_id": task, "kind": "strategy_draft", "trace_id": ctx["x-byq-trace-id"],
+            "content": main.strategy_draft_content(main.prepare_strategy(args["strategy"])),
+            "lineage": [], "idempotency_key": key,
+        }, _connection=connection)
+        if draft["status"] == "draft":
+            draft = main.research_store.transition("artifact", draft["artifact_id"], "validated",
+                "validate-" + key, _connection=connection)
+        return {"artifact": draft, "validation": {"success": True}}
+
+    if replay:
+        write(None)
+    proof = {"schema_version": "byq-acp-domain-call-observe.v1", "mcp_request_id": uuid4().hex,
+             "root_run_id": root, "runtime_boot_id": boot, "action": "byq_strategy_validate",
+             "native_agent_session_id": native, "arguments": args}
+    receipt = store.observe_acp_domain_call(proof, trusted_scope=_scope(ctx, root))
+    claim = store.claim_domain_call("byq_strategy_validate", args,
+        trusted_owner=ctx["x-byq-owner-principal"], trusted_workspace=ctx["x-byq-workspace-id"],
+        trusted_session_id=ctx["x-byq-session-id"], trusted_trace_id=ctx["x-byq-trace-id"],
+        trusted_generation=ctx["x-byq-dsh-run-id"], trusted_root=root, trusted_boot_id=boot,
+        trusted_acp_observation_id=receipt["mcp_request_id"])
+    assert store.execute_domain_call(claim, write)["state"] == "succeeded"
+    child = _child(store, ctx, root, native, uuid4().hex)
+    _bind(store, ctx, child)
+    with store._transaction() as connection:
+        read = (connection, child["agent_run_id"], boot, "byq_research_get",
+                {"entity_type": "research_task", "entity_id": task})
+        if replay:
+            with pytest.raises(AgentUnauthorized):
+                require_task(*read)
+        else:
+            require_task(*read)
+        with pytest.raises(AgentUnauthorized):
+            require_task(connection, child["agent_run_id"], boot, "byq_strategy_validate",
+                         {**args, "agent_run_id": child["agent_run_id"]})
+
+
+def test_ml_native_root_can_only_request_exact_conversation_training_approval():
+    from app import main
+    from app.db import execute
+
+    store = main.agent_store
+    ctx = _context("ml-grant-" + uuid4().hex[:8])
+    boot = store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+    ctx["x-byq-runtime-boot-id"] = boot
+    catalog = ConversationCatalogStore()
+    try:
+        task = _create_task(ctx, catalog, main.research_store, uuid4().hex)["task_id"]
+    finally:
+        catalog.close()
+    root, parent = _open_root(store, ctx, uuid4().hex, str(uuid4()), role_id="ml_researcher")
+    _bind(store, ctx, parent)
+    watch = "mlwatch_" + uuid4().hex
+    args = {"run_id": parent["agent_run_id"], "action": "byq_ml_training_create",
+            "resource_type": "ml_training_submission", "resource_id": watch,
+            "reason": "Exact synthetic submission", "idempotency_key": uuid4().hex}
+    request = "byq_agent_approval_request"
+    with pytest.raises(AgentForbidden):
+        _observe_tool(store, ctx, parent, request, args)
+    prepared = {"task_id":task, "ml_strategy_artifact_id":"artifact_"+uuid4().hex,
+                "stock_pool_snapshot_id":"snapshot_"+uuid4().hex}
+    def prepare(watch_id, key, identity):
+        ingress = _observe_tool(store, ctx, parent, "byq_ml_training_create",
+            {**identity, "prepare_only":True, "idempotency_key":key})
+        with store._transaction() as connection:
+            execute(connection, """INSERT INTO ml_training_receipt_watches
+                (watch_id,workspace_id,owner_principal,idempotency_key,request_hash,identity_json,state)
+                VALUES (:watch,:workspace,:owner,:key,:hash,CAST(:identity AS jsonb),'prepared')""",
+                {"watch":watch_id, "workspace":ctx["x-byq-workspace-id"], "owner":ctx["x-byq-owner-principal"],
+                 "key":key, "hash":"1"*64, "identity":json.dumps(identity)})
+        _settle_tool(store,ctx,parent,ingress)
+    training_key = uuid4().hex
+    prepare(watch,training_key,prepared)
+    for change in ({"action":"byq_ml_training_cancel"}, {"run_id":root},
+                   {"resource_type":"artifact"}, {"resource_id":"mlwatch_"+uuid4().hex}):
+        with pytest.raises(AgentForbidden):
+            _observe_tool(store, ctx, parent, request, {**args, **change})
+    with pytest.raises(AgentForbidden):
+        _observe_tool(store, ctx, parent, "byq_agent_approval_decide", {})
+    assert _observe_tool(store, ctx, parent, request, args)["mcp_request_id"]
+    with pytest.raises(AgentForbidden):
+        _observe_tool(store, ctx, parent, request, {**args, "idempotency_key":uuid4().hex})
+    assert _observe_tool(store, ctx, parent, request, args)["mcp_request_id"]
+    approval = store.create_approval(args, trusted_owner=ctx["x-byq-owner-principal"],
+        trusted_actor=ctx["x-byq-actor-principal"], trusted_session_id=ctx["x-byq-session-id"],
+        trusted_dsh_run_id=ctx["x-byq-dsh-run-id"], trusted_boot_id=boot)
+    assert approval["status"] == "pending"
+    assert _observe_tool(store, ctx, parent, "byq_agent_approval_get",
+                         {"approval_id":approval["approval_id"]})["mcp_request_id"]
+
+    other = "mlwatch_"+uuid4().hex
+    sibling = main.research_store.create_task({"owner_principal":ctx["x-byq-owner-principal"],
+        "title":"Unrelated task","objective":"Scope test","trace_id":ctx["x-byq-trace-id"],
+        "idempotency_key":uuid4().hex},trusted_context={k[6:].replace("-","_"):v for k,v in ctx.items()})
+    prepare(other, uuid4().hex, {**prepared,"task_id":sibling["task_id"]})
+    with pytest.raises(AgentForbidden):
+        _observe_tool(store,ctx,parent,request,{**args,"resource_id":other})
+
+    from app.acp_task_access import require_training_approval_scope
+    from app.db import fetch_one
+    with store._transaction() as connection:
+        run = fetch_one(connection, "SELECT * FROM agent_runs WHERE run_id=:id", {"id": parent["agent_run_id"]})
+        other_run = {**run, "root_run_id":uuid4().hex, "run_id":"agent_run_"+uuid4().hex}
+        query = {"approval_id":approval["approval_id"]}
+        execute_args = {**prepared,"agent_approval_id":approval["approval_id"],"idempotency_key":training_key}
+        with pytest.raises(AgentForbidden):
+            require_training_approval_scope(connection, other_run, "byq_agent_approval_get", query)
+        with pytest.raises(AgentForbidden):
+            require_training_approval_scope(connection, run, "byq_ml_training_create", execute_args)
+        cid = fetch_one(connection, "SELECT conversation_id FROM research_tasks WHERE task_id=:id",
+                        {"id": task})["conversation_id"]
+        execute(connection, """UPDATE agent_approvals SET status='approved',execution_outcome='authorized',
+            continuation_status='queued',continuation_attempt=0 WHERE approval_id=:id""",
+            {"id":approval["approval_id"]})
+    context = {k[6:].replace("-", "_"):v for k,v in ctx.items()}
+    def pending(**overrides):
+        return store.pending_training_receipts(cid, trusted_context={**context, **overrides})
+    assert pending() == [{"approval_id": approval["approval_id"], "continuation_attempt": 0}]
+    assert not store.pending_training_receipts(cid, trusted_context=context,
+                                               approval_id="agent_approval_" + uuid4().hex)
+    scope = {**context, "conversation_id": cid, "approval_id": approval["approval_id"]}
+    def forbidden_submit(*_):
+        pytest.fail("unexpected training submission")
+
+    with pytest.raises(AgentForbidden):
+        store.dispatch_approved_training(scope, forbidden_submit, main.user_policy_store)
+    # Simulate an existing task assignment and test the ordering with a
+    # separate connection attempting withdrawal during business acceptance.
+    from sqlalchemy.exc import OperationalError
+    from app.db import create_db_engine
+    params = {"id": approval["approval_id"], "run": parent["agent_run_id"], "task": task, "boot": boot}
+    with store._transaction() as connection:
+        execute(connection, "UPDATE agent_approvals SET decision_by=owner_principal WHERE approval_id=:id", params)
+        execute(connection, """INSERT INTO agent_acp_task_assignments
+            (owner_principal,workspace_id,run_id,task_id,role_id,role_version,resource,assigned_boot)
+            SELECT owner_principal,workspace_id,run_id,:task,role_id,role_version,'[]',:boot
+            FROM agent_runs WHERE run_id=:run""", params)
+
+    engine = create_db_engine()
+    class StopBeforeCommit(Exception):
+        pass
+
+    def inspect_locks(payload, trusted):
+        assert payload["idempotency_key"] == training_key and payload["task_id"] == task
+        with pytest.raises(OperationalError) as error, engine.begin() as second:
+            execute(second, "SELECT run_id FROM agent_acp_task_assignments WHERE run_id=:run FOR UPDATE NOWAIT", params)
+        assert error.value.orig.sqlstate == "55P03"
+        raise StopBeforeCommit()
+
+    try:
+        with pytest.raises(StopBeforeCommit):
+            store.dispatch_approved_training(scope, inspect_locks, main.user_policy_store)
+    finally:
+        engine.dispose()
+    with store._transaction() as connection:
+        execute(connection, "UPDATE agent_acp_task_assignments SET withdrawn_at=now() WHERE run_id=:run", params)
+    with pytest.raises(AgentForbidden):
+        store.dispatch_approved_training(scope, forbidden_submit, main.user_policy_store)
+    with store._transaction() as connection:
+        execute(connection, "DELETE FROM agent_acp_task_assignments WHERE run_id=:run", params)
+    claim = store.set_continuation_status(approval["approval_id"],"submitting",
+                                          trusted_owner=context["owner_principal"])
+    assert claim["continuation_changed"] and claim["continuation_attempt"] == 1
+    assert pending() == [{"approval_id": approval["approval_id"], "continuation_attempt": 1}]
+    for field in ("workspace_id", "owner_principal", "trace_id", "session_id"):
+        assert not pending(**{field:uuid4().hex})
+    def mark(status, attempt, root=None):
+        return store.set_continuation_status(approval["approval_id"],status,
+            trusted_owner=context["owner_principal"],expected_attempt=attempt,continuation_root_id=root)
+    assert mark("outcome_unknown",1)["continuation_changed"]
+    assert store.dispatch_approved_training(scope, forbidden_submit, main.user_policy_store) == {"state": "uncertain"}
+    assert pending()
+    assert not mark("submitted",2,uuid4().hex)["continuation_changed"]
+    assert mark("submitted",1,other_run["root_run_id"])["continuation_changed"]
+    assert not pending()
+    assert not mark("submitted",1,uuid4().hex)["continuation_changed"]
+    with store._transaction() as connection:
+        require_training_approval_scope(connection, other_run, "byq_agent_approval_get", query)
+        require_training_approval_scope(connection, other_run, "byq_ml_training_create", execute_args)
+        with pytest.raises(AgentForbidden):
+            require_training_approval_scope(connection, run, "byq_ml_training_create", execute_args)
+        with pytest.raises(AgentForbidden):
+            require_training_approval_scope(connection, other_run, "byq_ml_training_create",
+                                            {**execute_args,"task_id":sibling["task_id"]})

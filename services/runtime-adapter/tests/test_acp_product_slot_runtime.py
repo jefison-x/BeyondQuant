@@ -72,7 +72,7 @@ def _registry(workspaces: tuple[str, ...]) -> ProductSlotRegistry:
 
 
 class SlotFakeCompatibility(FakeAcpCompatibility):
-    family = "dsh-v0.2.0-rc.2-acp"
+    family = "dsh-v0.3.0-rc.4-acp"
 
     def __init__(self, registry: ProductSlotRegistry) -> None:
         super().__init__()
@@ -186,6 +186,7 @@ class SlotFakeCompatibility(FakeAcpCompatibility):
             )
             harness.slot_cleanup_proven = True
         harness.closed = True
+        harness.clean_process_exit = True
         self.closed_processes.append(harness)
 
 
@@ -3465,3 +3466,79 @@ def test_pending_next_root_invalidates_prior_replacement_proof(slot_runtime):
     assert path.exists()
     _run_to_idle(runtime, session, "second")
     assert not path.exists()
+
+
+@pytest.mark.parametrize("missing_usage", [False, True])
+def test_acp_provider_accounting_includes_retries_once_and_marks_missing_usage(slot_runtime, monkeypatch, missing_usage):
+    runtime, compatibility, _ = slot_runtime
+    session = "usage-retry"
+    original = compatibility.run_prepared_prompt
+
+    def with_requests(prepared, content, notify):
+        gate = runtime._get(session).continuation_request_gate
+        for number in (1, 2):
+            request = gate.before_request(json.dumps({
+                "model": "deepseek-v4.1-flash", "max_tokens": 64,
+                "messages": [{"role": "user", "content": "synthetic"}],
+            }).encode())
+            body = {} if missing_usage and number == 2 else {"usage": {
+                "prompt_tokens": 10 + number, "completion_tokens": 3 + number,
+                "prompt_tokens_details": {"cached_tokens": 2},
+            }}
+            gate.complete(request, status=200, body=json.dumps(body).encode())
+        return original(prepared, content, notify)
+
+    monkeypatch.setattr(compatibility, "run_prepared_prompt", with_requests)
+    _create(runtime, session, "workspace_slot_a")
+    _run_to_idle(runtime, session, "test accounting")
+    record = runtime._get(session)
+    runtime._close_continuation_proxy(record, record.runtime_generation, record.harness)
+    usage = runtime.operations_snapshot()["usage"]
+    assert usage["source"] == "sealed_provider_receipts"
+    assert usage["model_calls"] == 2
+    assert usage["unknown_usage_calls"] == int(missing_usage)
+    assert usage["completeness"] == ("partial" if missing_usage else "known")
+    assert usage["input_tokens"] == (9 if missing_usage else 19)
+    assert usage["cache_read_tokens"] == (2 if missing_usage else 4)
+    assert usage["output_tokens"] == (4 if missing_usage else 9)
+    assert usage["total_tokens"] == (15 if missing_usage else 32)
+
+
+@pytest.mark.parametrize("cache_read", [None, 3])
+def test_messages_accounting_preserves_known_usage_even_when_not_forwarded(cache_read):
+    from app.acp_usage import provider_totals
+    from app.research_request_gate import parse_response_usage
+
+    start = {"input_tokens": 12, "cache_creation_input_tokens": 4}
+    if cache_read is not None:
+        start["cache_read_input_tokens"] = cache_read
+    body = "".join("data: " + json.dumps(event) + "\n\n" for event in [
+        {"type": "message_start", "message": {"usage": start}},
+        {"type": "message_delta", "usage": {"output_tokens": 9}},
+        {"type": "message_stop"},
+    ])
+    actual = parse_response_usage(body.encode(), official_messages=True)
+    totals = provider_totals([
+        dict(phase="admitted", call=1, attempt=1),
+        dict(phase="completed", call=1, attempt=1, forwarded=False, **actual),
+    ], messages=True)
+    assert totals == dict(model_calls=1, input_tokens=12, cache_read_tokens=cache_read or 0,
+                          cache_write_tokens=4, unclassified_input_tokens=0, output_tokens=9, unknown_usage_calls=int(cache_read is None))
+
+
+@pytest.mark.parametrize("cache", [None, 16])
+def test_chat_inclusive_prompt_with_unknown_split_stays_unclassified(cache):
+    from app.acp_usage import provider_totals
+    from app.research_request_gate import parse_response_usage
+
+    actual = parse_response_usage(json.dumps({"usage": {
+        "prompt_tokens": 13, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": cache}
+    }}).encode())
+    totals = provider_totals([
+        dict(phase="admitted", call=1, attempt=1),
+        dict(phase="completed", call=1, attempt=1, **actual),
+    ], messages=False)
+    assert totals["unknown_usage_calls"] == 1
+    assert totals["input_tokens"] == totals["cache_read_tokens"] == 0
+    assert totals["unclassified_input_tokens"] == 13
+    assert totals["output_tokens"] == 5

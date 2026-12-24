@@ -11,6 +11,7 @@ from app.research_judgment_acp_provider_profile import (
     build_provider_profile, require_current_model_resolution,
 )
 from app.research_judgment_boundary import derive_call_identity
+from packages.contracts.agent_execution_options import default_agent_execution_options
 
 
 TASK = "task_" + "a" * 32
@@ -34,6 +35,53 @@ RESOLUTION = {
     "source": "environment", "provider": "deepseek-official",
     "model": "selected-model", "api_key": "synthetic-upstream-secret",
 }
+
+
+def settings(**options):
+    return {"schema_version": "agent-execution-options.v1", "scope": "user",
+            "owner_principal": "owner-1", "revision": 3, "updated_at": None,
+            "options": {**default_agent_execution_options(), **options}}
+
+
+def test_live_profile_defaults_are_unbounded_and_snapshot_is_immutable():
+    begin = {**BEGIN, "model_call_limit": None, "call_index": 100}
+    selected = build_provider_profile(begin, RESOLUTION, request_started_at_ms=int(time.time()*1000),
+                                      execution_settings=settings())
+    public = selected.public
+    assert public["schema_version"].endswith(".v2")
+    assert public["model_call_limit"] is None
+    assert all(value is None for value in public["limits"].values())
+    public["execution_settings"]["options"]["max_tool_calls"] = 1
+    assert selected.public["execution_settings"]["options"]["max_tool_calls"] is None
+
+
+def test_live_profile_uses_only_explicit_account_limits():
+    started = int(time.time()*1000) - 1000
+    selected = build_provider_profile(
+        {**BEGIN, "model_call_limit": None}, RESOLUTION, request_started_at_ms=started,
+        execution_settings=settings(max_provider_calls=7, max_provider_attempts=5,
+            max_concurrent_provider_calls=2, max_runtime_seconds=30,
+            max_input_bytes_per_call=1234, max_output_tokens_total=999,
+            max_tool_calls=4))
+    limits = selected.public["limits"]
+    assert limits["max_calls"] == 5
+    assert limits["max_concurrent"] == 2
+    assert limits["deadline_at_ms"] == started + 30_000
+    assert limits["max_input_bytes"] == 1234
+    assert limits["max_total_output_tokens"] == 999
+    assert selected.public["execution_settings"]["options"]["max_tool_calls"] == 4
+
+
+def test_live_profile_rejects_wrong_account_and_finite_stage_limit():
+    begin = {**BEGIN, "model_call_limit": None}
+    for projection in ({**settings(), "owner_principal": "another-owner"},
+                       {**settings(), "revision": True}, settings(max_tool_calls=0)):
+        with pytest.raises(ValueError):
+            build_provider_profile(begin, RESOLUTION, request_started_at_ms=int(time.time()*1000),
+                                   execution_settings=projection)
+    with pytest.raises(ValueError, match="stage admission"):
+        build_provider_profile(BEGIN, RESOLUTION, request_started_at_ms=int(time.time()*1000),
+                               execution_settings=settings())
 
 
 def select(begin=BEGIN, resolution=RESOLUTION, *, started_at_ms=None):

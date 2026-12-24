@@ -892,7 +892,7 @@ class ReleasePipelineTests(unittest.TestCase):
         # The adopted default checked-in route declares one unified build/image.
         self.assertEqual(
             images.acp_image_topology_from_compose(), images.ACP_SINGLE_IMAGE)
-        self.assertIn('compose.dsh-acp-rc2-candidate.yml',
+        self.assertIn('compose.dsh-acp.yml',
                       (ROOT / 'compose.override.yml').read_text())
         # The additive candidate overlay is also single-image.
         self.assertEqual(

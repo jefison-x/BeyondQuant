@@ -6,7 +6,7 @@ const valid = {
   schema_version: "research-stage-input.v1", task_id: taskId, plan_version: 1, task_version: 3,
   stage: "backtest_analysis", iteration: 1, status: "active", objective: "研究", stage_instruction: "analyse",
   proposal_kinds: ["backtest_analysis", "escalate"], evidence: [], allowed_tools: ["byq_research_get"],
-  model_call_limit: 2, escalation_allowed: true,
+  model_call_limit: null, escalation_allowed: true,
 };
 
 let calls = 0;
@@ -27,6 +27,8 @@ for (const body of [
   { ...valid, stage: "waiting_for_data" },
   { ...valid, evidence: Array.from({ length: 65 }, () => ({})) },
   { ...valid, plan_version: "1" },
+  { ...valid, model_call_limit: 2 },
+  { ...valid, model_call_limit: undefined },
   { raw_signal_snapshot: {} },
 ]) {
   const result = await fetchByqResearchStageInput(

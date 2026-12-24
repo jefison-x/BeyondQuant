@@ -338,6 +338,9 @@ class SignalJobStore(PgStoreMixin):
         """ALTER TABLE signal_producer_jobs ADD COLUMN IF NOT EXISTS ready_input_sha256 TEXT""",
         """ALTER TABLE signal_producer_jobs ADD COLUMN IF NOT EXISTS submission_hash TEXT""",
         """ALTER TABLE signal_producer_jobs ADD COLUMN IF NOT EXISTS submission_origin JSONB""",
+        """ALTER TABLE signal_producer_jobs ADD COLUMN IF NOT EXISTS auto_execution_authorization JSONB""",
+        """ALTER TABLE signal_producer_jobs ADD COLUMN IF NOT EXISTS auto_execution_finished BOOLEAN NOT NULL DEFAULT FALSE""",
+        """ALTER TABLE signal_producer_jobs ADD COLUMN IF NOT EXISTS auto_execution_checked_at TIMESTAMPTZ""",
         """CREATE UNIQUE INDEX IF NOT EXISTS signal_producer_jobs_agent_request
             ON signal_producer_jobs ((submission_origin->>'mcp_request_id'))
             WHERE submission_origin->>'kind'='authorized_agent'""",
@@ -436,6 +439,7 @@ class SignalJobStore(PgStoreMixin):
         trace_id: str, idempotency_key: object, prepare: Callable[[], dict[str, object]],
         record_reference: Callable[..., object], submission_origin: object | None = None,
         submission_origin_factory: Callable[[Any, dict[str, object] | None, dict[str, Any] | None], object] | None = None,
+        auto_execution_authorization: Callable[[], dict] | None = None,
     ) -> dict[str, object]:
         """Serialize one original command; accept job and reference atomically."""
         owner = _text(trusted_owner, "owner_principal", 128)
@@ -497,8 +501,18 @@ class SignalJobStore(PgStoreMixin):
             )
             record_reference(connection, prepared["pool_snapshot"]["snapshot_id"], domain="signal_producer",
                              reference_id=job["job_id"], trusted_owner=owner)
-            execute(connection, "UPDATE signal_producer_jobs SET submission_hash=:hash WHERE job_id=:id",
-                    {"hash": submission_hash, "id": job["job_id"]})
+            if auto_execution_authorization is not None:
+                authorization = auto_execution_authorization()
+                if not origin or origin.get("kind") != "authorized_agent" or not authorization:
+                    raise ValueError("explicit backtest execution requires signed Agent authorization")
+                execute(connection, """UPDATE signal_producer_jobs SET submission_hash=:hash,
+                    status='waiting_for_approval', auto_execution_authorization=CAST(:authorization AS JSONB)
+                    WHERE job_id=:id""", {"hash": submission_hash, "id": job["job_id"],
+                    "authorization": json.dumps(authorization)})
+                job["status"] = "waiting_for_approval"
+            else:
+                execute(connection, "UPDATE signal_producer_jobs SET submission_hash=:hash WHERE job_id=:id",
+                        {"hash": submission_hash, "id": job["job_id"]})
             return job
 
     def create_waiting(
@@ -749,24 +763,29 @@ class SignalJobStore(PgStoreMixin):
         with self._transaction() as connection:
             row = fetch_one(
                 connection,
-                """SELECT owner_principal, status FROM signal_producer_jobs
-                   WHERE job_id = :job_id FOR UPDATE""",
+                """SELECT owner_principal, status, auto_execution_authorization, auto_execution_finished
+                   FROM signal_producer_jobs WHERE job_id = :job_id FOR UPDATE""",
                 {"job_id": identity},
             )
             if row is None or row["owner_principal"] != trusted_owner:
                 raise SignalProducerNotFound("signal producer job not found")
-            if row["status"] in {"waiting_for_data", "queued"}:
+            pending_execution = row["auto_execution_authorization"] is not None and not row["auto_execution_finished"]
+            if row["status"] in {"waiting_for_approval", "waiting_for_data", "queued"} or (
+                    row["status"] == "completed" and pending_execution):
                 now = _now()
                 execute(
                     connection,
                     """UPDATE signal_producer_jobs
                        SET status='cancelled', error_code='cancelled',
-                           error_detail='cancelled by owner', finished_at=:now, updated_at=:now
+                           error_detail='cancelled by owner', finished_at=:now, updated_at=:now,
+                           auto_execution_finished=TRUE
                        WHERE job_id=:job_id""",
                     {"job_id": identity, "now": now},
                 )
             elif row["status"] == "running":
                 raise SignalProducerConflict("running signal job cannot be cancelled safely")
+            elif row["status"] == "completed" and row["auto_execution_authorization"] is not None:
+                raise SignalProducerConflict("backtest was already dispatched; cancel the backtest job")
         return self.get(identity, trusted_owner=trusted_owner)
 
     @staticmethod
@@ -782,6 +801,9 @@ class SignalJobStore(PgStoreMixin):
             bar_count = len(bars) if isinstance(bars, list) else 0
         value.pop("request_hash", None)
         value.pop("submission_hash", None)
+        value.pop("auto_execution_authorization", None)
+        value.pop("auto_execution_finished", None)
+        value.pop("auto_execution_checked_at", None)
         # A newer schema may retain this private provenance after rollback.
         value.pop("submission_origin", None)
         value.pop("preparation_json", None)
@@ -802,6 +824,9 @@ class SignalJobStore(PgStoreMixin):
         value = dict(row)
         value.pop("request_hash", None)
         value.pop("submission_hash", None)
+        value.pop("auto_execution_authorization", None)
+        value.pop("auto_execution_finished", None)
+        value.pop("auto_execution_checked_at", None)
         value.pop("submission_origin", None)
         value["input"] = value.pop("input_json")
         return value

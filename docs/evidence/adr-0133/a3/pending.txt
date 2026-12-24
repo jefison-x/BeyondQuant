@@ -1,0 +1,15 @@
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS rejected predecessor mismatches 15
+PASS unchanged old cwd rejected
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 2
+PASS Gateway v3 dispatch
+PASS Gateway v3 task settled once
+model {'turn': 2, 'requests': 1, 'priorPairs': 1}
+PASS 2 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 3
+PASS Gateway persisted release and reattachment before ACK
+PASS Gateway attested history 3
+PASS no second dispatch after restart
+model {'turn': 3, 'requests': 1, 'priorPairs': 2}
+PASS 3 dsh-v0.3.0-rc.4-acp byq-acp-root-binding.v1 messages 5

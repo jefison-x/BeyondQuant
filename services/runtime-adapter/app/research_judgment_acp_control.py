@@ -26,6 +26,14 @@ class AcpJudgmentOutcomeUnknown(ResearchJudgmentError):
     """The exact Backend result or terminal outcome has not been proven."""
 
 
+class JudgmentResultRevoked(ResearchJudgmentError):
+    """The exact admitted root was revoked before its result was committed."""
+
+    def __init__(self, cancellation_receipt):
+        super().__init__("judgment result was revoked")
+        self.cancellation_receipt = cancellation_receipt
+
+
 _SETTLEMENT_REQUEST_SCHEMA = "byq-research-judgment-acp-settlement-request.v1"
 _SETTLEMENT_EVIDENCE_SCHEMA = "byq-research-judgment-acp-settlement-evidence.v1"
 _SETTLEMENT_RECEIPT_SCHEMA = "byq-research-judgment-acp-settlement-receipt.v1"
@@ -102,8 +110,9 @@ def _validate_settlement_begin(task_id: str, begin: dict) -> dict:
     call_index = begin.get("call_index")
     model_call_limit = begin.get("model_call_limit")
     if (any(type(value) is not int or value < 1 for value in (
-                plan_version, task_version, iteration, call_index, model_call_limit))
-            or call_index > model_call_limit
+                plan_version, task_version, iteration, call_index))
+            or (model_call_limit is not None and (
+                type(model_call_limit) is not int or model_call_limit < 1 or call_index > model_call_limit))
             or begin.get("stage") != stage_input.get("stage")
             or stage_input.get("task_id") != task_id
             or stage_input.get("plan_version") != plan_version
@@ -344,7 +353,7 @@ def close_settled_root_once(*, backend_url: str, task_id: str, begin: dict,
     if before.get("root_status") == "active" and before.get("root_authority_status") == "active":
         _post_once(post, f"{backend_url}/internal/runtime-authority/roots/{root_id}/close",
                    {"schema_version": "byq-runtime-root-close.v1",
-                    "boot_id": begin["root"]["runtime_boot_id"],
+                    "boot_id": headers.get("x-byq-runtime-boot-id", begin["root"]["runtime_boot_id"]),
                     "sequence": receipt["sequence"], "outcome": outcome,
                     "event_sha256": receipt["event_sha256"]}, headers, timeout)
     elif before.get("root_status") != outcome or before.get("root_authority_status") != "closed":
@@ -655,6 +664,17 @@ def submit_result_once(*, backend_url: str, task_id: str, request: dict,
                           runtime_boot_id=request["runtime_boot_id"],
                           transport=post, timeout=timeout)
     receipt = status.get("result_receipt")
+    # A late answer must not strand an admitted root when cancellation won
+    # the Backend transaction. Never infer revocation from an HTTP error alone.
+    cancel = status.get("cancellation_intent_receipt")
+    if (response is None and status.get("stage_call_status") == "admitted"
+            and status.get("root_status") == "active" and status.get("root_authority_status") == "active"
+            and all(status.get(key) == request[key] for key in (
+                "authority_epoch", "dsh_run_id", "agent_run_id", "native_root_session_id"))
+            and all(key in status and status[key] is None for key in (
+                "result_receipt", "result_request_sha256", "settlement_receipt", "settlement_digest"))
+            and (isinstance(cancel, dict) or status.get("task_revoked") is True)):
+        raise JudgmentResultRevoked(cancel)
     if (not _status_matches_result_request(status, request)
             or not isinstance(receipt, dict)
             or receipt.get("schema_version") != "research-judgment-result-receipt.v1"
@@ -685,7 +705,7 @@ def close_result_root_once(*, backend_url: str, task_id: str, result_request: di
     if before.get("root_status") == "active":
         _post_once(post, f"{backend_url}/internal/runtime-authority/roots/{root_id}/close",
                    {"schema_version": "byq-runtime-root-close.v1",
-                    "boot_id": result_request["runtime_boot_id"],
+                    "boot_id": headers.get("x-byq-runtime-boot-id", result_request["runtime_boot_id"]),
                     "sequence": receipt["sequence"], "outcome": "completed",
                     "event_sha256": receipt["event_sha256"]}, headers, timeout)
     after = exact_status(**status_fields)
@@ -704,3 +724,84 @@ def close_result_root_once(*, backend_url: str, task_id: str, result_request: di
             or re.fullmatch(r"[0-9a-f]{64}", after["terminal_unknown_claims_sha256"]) is None):
         raise AcpJudgmentOutcomeUnknown("exact ACP judgment terminal ACK is unavailable")
     return receipt
+
+
+def recover_authority(*, backend_url, task_id, begin, headers, cleanup_receipt, timeout, journal, snapshot):
+    """Only reconcile a prior boot after the Runner has proven exact cleanup."""
+    root = _validate_settlement_begin(task_id, begin)
+    boot = headers["x-byq-runtime-boot-id"]
+    if (headers.get("x-byq-owner-principal") != root["owner_principal"]
+            or headers.get("x-byq-workspace-id") != root["workspace_id"]):
+        raise AcpJudgmentOutcomeUnknown("judgment recovery scope changed")
+    status = exact_status(
+        backend_url=backend_url, task_id=task_id, call_identity=begin["call_identity"],
+        attempt=begin["attempt_binding"], root_run_id=root["root_run_id"],
+        runtime_boot_id=root["runtime_boot_id"], headers=headers, timeout=timeout)
+    state = status.get("stage_call_status")
+    if (status.get("authority_epoch") != root["authority_epoch"]
+            or status.get("dsh_run_id") != root["dsh_run_id"]):
+        raise AcpJudgmentOutcomeUnknown("recovered judgment scope changed")
+    if state == "settled":
+        request = settlement_request(
+            task_id, begin, settlement_kind=status["settlement_kind"],
+            terminal_outcome=status["terminal_outcome"], durably_recorded_evidence=status["settlement_evidence"])
+        if not _status_matches_settlement(status, task_id=task_id, begin=begin, request=request,
+                                          expected_digest=settlement_digest(begin, request)):
+            raise AcpJudgmentOutcomeUnknown("recovered judgment settlement differs")
+    elif state == "completed":
+        request = snapshot.get("result_request")
+        if not isinstance(request, dict) or not _status_matches_result_request(status, request):
+            raise AcpJudgmentOutcomeUnknown("recovered judgment result differs")
+        journal.record_result_receipt(status["result_receipt"])
+    elif (state != "admitted" or status.get("root_status") != "active"
+          or snapshot["phase"] != "prompt_may_have_dispatched"
+          or status.get("result_receipt") is not None or status.get("settlement_receipt") is not None):
+        raise AcpJudgmentOutcomeUnknown("judgment result requires exact Backend reconciliation")
+    if status.get("root_authority_status") != "closed" and boot != root["runtime_boot_id"]:
+        if (not isinstance(cleanup_receipt, dict) or cleanup_receipt.get("cleanup") != "proven"
+                or any(cleanup_receipt.get(k) != begin[k] for k in ("task_id", "call_identity"))
+                or any(cleanup_receipt.get(k) != root[k] for k in (
+                    "root_run_id", "runtime_boot_id", "authority_epoch"))
+                or status.get("root_status") != "active"):
+            raise AcpJudgmentOutcomeUnknown("prior judgment authority cannot be safely transferred")
+        prior = status.get("root_authority_boot_id", root["runtime_boot_id"])
+        epoch = status.get("root_authority_epoch", root["authority_epoch"])
+        if prior != boot:
+            _transfer_judgment_root(backend_url, root, headers, prior, epoch, timeout)
+    if state == "admitted":
+        return None
+    if state == "settled":
+        terminal = close_settled_root_once(
+            backend_url=backend_url, task_id=task_id, begin=begin, settlement=request,
+            headers=headers, timeout=timeout)
+    else:
+        terminal = close_result_root_once(
+            backend_url=backend_url, task_id=task_id, result_request=request, headers=headers, timeout=timeout)
+        journal.record_terminal_receipt(terminal)
+    return {"status": "already_terminal", "phase": state, "terminal": terminal}
+
+
+def _transfer_judgment_root(backend_url, root, headers, prior, epoch, timeout):
+    import httpx
+
+    boot = headers["x-byq-runtime-boot-id"]
+    private = {"authorization": headers["authorization"]}
+    private.update({"x-byq-" + key.replace("_", "-"): root[key]
+                    for key in ("owner_principal", "workspace_id", "session_id", "trace_id")})
+    authority = backend_url.rstrip("/") + "/internal/runtime-authority"
+    current = httpx.get(authority + "/current", timeout=timeout, follow_redirects=False).raise_for_status().json()
+    if (current.get("schema_version") != "byq-runtime-authority-current.v1"
+            or current.get("status") != "current" or current.get("boot_id") != boot
+            or type(current.get("authority_epoch")) is not int
+            or not _matches(_ROOT_ID, prior) or type(epoch) is not int
+            or not root["authority_epoch"] <= epoch < current["authority_epoch"]):
+        raise AcpJudgmentOutcomeUnknown("recovery boot is not current")
+    transfer = dict(previous_boot_id=prior, previous_authority_epoch=epoch,
+                    boot_id=boot, authority_epoch=current["authority_epoch"])
+    response = _post_once(_http_post, authority + "/roots/" + root["root_run_id"] + "/transfer",
+                          dict(transfer, schema_version="byq-runtime-root-authority-transfer.v1"), private, timeout)
+    expected = dict(transfer, schema_version="byq-runtime-root-authority-transfer-receipt.v1",
+                    root_run_id=root["root_run_id"], status="transferred")
+    if response != {"receipt": expected}:
+        raise AcpJudgmentOutcomeUnknown("exact judgment root transfer was not confirmed")
+    return None

@@ -21,13 +21,13 @@ def cleanup_script_sandbox(root):
     shutil.copy2(ROOT / "scripts/dsh/authoritative_version.py",
                   root / "scripts/dsh/authoritative_version.py")
     shutil.copy2(ROOT / "scripts/dsh/acp_build.py", root / "scripts/dsh/acp_build.py")
-    for relative in ("config/dsh/acp/authoritative.json", "config/dsh/acp-0.2.0-rc.2.identity.json"):
+    for relative in ("config/dsh/acp/authoritative.json", "config/dsh/acp-0.3.0-rc.4.identity.json"):
         destination = root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
-    profiles = root / "plugins/dsh-byq/profiles/acp-0.2.0-rc.2"
+    profiles = root / "plugins/dsh-byq/profiles/acp-0.3.0-rc.4"
     profiles.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(ROOT / "plugins/dsh-byq/profiles/acp-0.2.0-rc.2", profiles)
+    shutil.copytree(ROOT / "plugins/dsh-byq/profiles/acp-0.3.0-rc.4", profiles)
     return root / "scripts/ci/cleanup-resources.sh"
 
 
@@ -395,6 +395,10 @@ raise SystemExit(0)
                     f"byq-ci-dsh-sessions-{scope}": "project",
                     f"byq-ci-workflow-traces-{scope}": "project",
                     f"{project}-acp-product-sessions": "project",
+                    f"{project}-acp-product-sessions-rc4": "project",
+                    f"{project}-acp-approval-receipts": "project",
+                    f"{project}-f6-acp-product-sessions-rc4": "project",
+                    f"{project}-f6-acp-approval-receipts": "project",
                     f"{project}-acp-product-state": "project",
                     f"{project}-acp-product-control": "project",
                     f"{project}-acp-judgment-sessions": "project",
@@ -417,8 +421,10 @@ raise SystemExit(0)
                 acp_network = f"{project}-acp-judgment"
                 acp_volumes = {f"{project}-acp-{name}" for name in (
                     "product-sessions", "product-state", "product-control",
+                    "product-sessions-rc4", "approval-receipts",
                     "judgment-sessions", "runner-control", "runner-state",
                 )}
+                acp_volumes.update({f"{project}-f6-acp-product-sessions-rc4", f"{project}-f6-acp-approval-receipts"})
                 self.assertNotIn(acp_network, remaining["network"])
                 self.assertTrue(acp_volumes.isdisjoint(remaining["volume"]))
                 if keep_postgres:
@@ -540,6 +546,8 @@ test "$COMPOSE_FILE" = "sentinel"
             command = '''source scripts/ci/local-ci.sh
 export COMPOSE_PROJECT_NAME="byq-ci-stack-$BYQ_CI_SCOPE"
 CI_IMAGE_IDS[runtime-adapter]=sha256:captured-acp-image
+# Missing-manifest validation is offline and must not install browser packages.
+CI_BROWSER_READY=1
 run_interruptible() {
   printf '%q ' "$@" >> "$FAKE_COMMANDS"
   printf '\\n' >> "$FAKE_COMMANDS"

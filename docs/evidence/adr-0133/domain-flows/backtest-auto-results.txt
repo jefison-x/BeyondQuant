@@ -1,0 +1,6 @@
+Command: bash docs/evidence/adr-0133/domain-flows/backtest-auto-run.sh
+Isolated PostgreSQL, real signal sandbox and signal/backtest workers. Synthetic data only.
+PASS signed explicit intent, approval wake, real signal and backtest workers, restart, one job
+.PASS create allowed, execute denied and later revoked, no backtest
+....
+5 passed, 1 warning in 18.90s

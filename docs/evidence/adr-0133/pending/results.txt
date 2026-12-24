@@ -1,0 +1,20 @@
+PostgreSQL-backed authority and ACP fencing
+.........................                                                [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.13/site-packages/starlette/testclient.py:51
+  /usr/local/lib/python3.13/site-packages/starlette/testclient.py:51: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+[byq-timing] pytest_setup=0.01 (n=25) pytest_call=50.11 (n=25) pytest_teardown=0.01 (n=25) session_wall=52.34
+[byq-timing] schema_resets=25 schema_reset_seconds=29.41 store_bootstraps=156 store_bootstrap_seconds=4.09
+25 passed, 1 warning in 52.32s
+Gateway recovery and no-replay tests
+....................                                                     [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.13/site-packages/starlette/testclient.py:51
+  /usr/local/lib/python3.13/site-packages/starlette/testclient.py:51: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+20 passed, 226 deselected, 1 warning in 0.41s

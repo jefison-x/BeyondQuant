@@ -13,6 +13,8 @@ import urllib.request
 from app.research import ResearchStore
 from app.market_readiness import MarketReadinessStore
 from app.market_automation import MarketAutomationStore
+from app.backtest_auto import advance_backtest_intents
+from app.user_policy import UserPolicyStore
 from app.signal_producer import SignalJobStore, SignalProducerCoordinator, promote_waiting_signal_jobs
 
 logger = logging.getLogger("byq.signal.worker")
@@ -59,10 +61,14 @@ def main() -> int:
         level=os.environ.get("BYQ_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    # Initialize the shared Product validator before taking any intent locks.
+    from app.main import create_automatic_backtest
+
     jobs = SignalJobStore.from_env()
     research = ResearchStore.from_env()
     readiness = MarketReadinessStore.from_env()
     automation = MarketAutomationStore.from_env()
+    policy = UserPolicyStore.from_env()
     coordinator = SignalProducerCoordinator(
         jobs,
         research,
@@ -79,6 +85,12 @@ def main() -> int:
     signal.signal(signal.SIGINT, stop)
     try:
         while running:
+            # Use the same validated backtest constructor as the Product API.
+            # The worker holds the frozen intent row lock during dispatch.
+            def create_backtest(row, approval_id):
+                return create_automatic_backtest(row, approval_id)
+
+            advance_backtest_intents(jobs, policy, create_backtest)
             promoted = promote_waiting_signal_jobs(jobs, readiness, automation)
             if promoted:
                 logger.info("promoted %d signal job(s)", promoted)
@@ -96,6 +108,7 @@ def main() -> int:
                     outcome.get("job_id"), outcome.get("result_artifact_id"),
                 )
     finally:
+        policy.close()
         automation.close()
         readiness.close()
         research.close()

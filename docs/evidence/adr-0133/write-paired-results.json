@@ -1,0 +1,2037 @@
+{
+  "cost_unit": "micro-CNY",
+  "ceiling": 1895633,
+  "rounds": [
+    {
+      "rc2": {
+        "requests": 40,
+        "cost": 318070,
+        "prompt": 1756443,
+        "output": 8514,
+        "cached": 1664768,
+        "elapsed_median_ms": 15626.5,
+        "passed": 2,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 17943,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "ok",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 9740,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 1,
+            "elapsed_ms": 13310,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_prepare",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "failed",
+                "error_code": "signal_execution_failed"
+              }
+            ],
+            "success": false
+          },
+          {
+            "id": "ml",
+            "submitted": true,
+            "persisted": true,
+            "writes": 0,
+            "approval": "no-exact-request",
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 20796,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "aborted_before_dispatch",
+                "count": 5
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "unknown",
+                "outcome": "unknown",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_context",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_roles",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_health",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_capabilities",
+                "status": "settled",
+                "outcome": "aborted_before_dispatch",
+                "count": 2
+              }
+            ],
+            "domain_calls": [],
+            "audit": [],
+            "jobs": [],
+            "success": false
+          }
+        ]
+      },
+      "rc4": {
+        "requests": 33,
+        "cost": 173946,
+        "prompt": 1412444,
+        "output": 6973,
+        "cached": 1380992,
+        "elapsed_median_ms": 14738.5,
+        "passed": 2,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 20315,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 11563,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "success",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 1,
+            "elapsed_ms": 15407,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_backtest_task_prepare",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "failed",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "failed",
+                "error_code": "signal_execution_failed"
+              }
+            ],
+            "success": false
+          },
+          {
+            "id": "ml",
+            "submitted": true,
+            "persisted": true,
+            "writes": 0,
+            "approval": "no-exact-request",
+            "completed_results": 0,
+            "successful_proofs": 1,
+            "elapsed_ms": 14070,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_roles",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_training_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "unknown",
+                "outcome": "unknown",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "approval_required",
+                "n": 2
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "watch",
+                "status": "prepared",
+                "error_code": null
+              }
+            ],
+            "success": false
+          }
+        ]
+      }
+    },
+    {
+      "rc2": {
+        "requests": 29,
+        "cost": 206953,
+        "prompt": 1389890,
+        "output": 5229,
+        "cached": 1334016,
+        "elapsed_median_ms": 12396.5,
+        "passed": 2,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 18262,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "success",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 12782,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "success",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 10750,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "success",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "completed",
+                "error_code": null
+              }
+            ],
+            "success": false
+          },
+          {
+            "id": "ml",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": false,
+            "writes": 0,
+            "approval": "no-exact-request",
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 12011,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_context",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_capabilities",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_workspace_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "approval_required",
+                "n": 2
+              }
+            ],
+            "jobs": [],
+            "success": false
+          }
+        ]
+      },
+      "rc4": {
+        "requests": 56,
+        "cost": 294077,
+        "prompt": 2642014,
+        "output": 10540,
+        "cached": 2588928,
+        "elapsed_median_ms": 19856.5,
+        "passed": 4,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 14526,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "allowed",
+                "n": 1
+              },
+              {
+                "outcome": "authorized",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 10230,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "ok",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 25187,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 6
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 5
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_execute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_backtest_task_prepare",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "ok",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "completed",
+                "error_code": null
+              },
+              {
+                "stage": "backtest",
+                "status": "completed",
+                "error_code": null
+              }
+            ],
+            "success": true
+          },
+          {
+            "id": "ml",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": "submitted",
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 30359,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_approval_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_approval_request",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_ml_training_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "unknown",
+                "outcome": "unknown",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "approval_required",
+                "n": 4
+              },
+              {
+                "outcome": "prepared",
+                "n": 1
+              },
+              {
+                "outcome": "queued",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "training",
+                "status": "completed",
+                "error_code": null
+              },
+              {
+                "stage": "watch",
+                "status": "confirmed",
+                "error_code": null
+              }
+            ],
+            "success": true
+          }
+        ]
+      }
+    },
+    {
+      "rc2": {
+        "requests": 33,
+        "cost": 199183,
+        "prompt": 1622533,
+        "output": 5461,
+        "cached": 1576320,
+        "elapsed_median_ms": 6372.5,
+        "passed": 2,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 16332,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "accepted",
+                "n": 1
+              },
+              {
+                "outcome": "authorized",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 8719,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": false,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 4026,
+            "failure": "unconfirmed-answer",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              },
+              {
+                "tool": "byq_backtest_analysis_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_execute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "completed",
+                "error_code": null
+              },
+              {
+                "stage": "backtest",
+                "status": "completed",
+                "error_code": null
+              }
+            ],
+            "success": false
+          },
+          {
+            "id": "ml",
+            "submitted": false,
+            "persisted": false,
+            "answer_confirmed": false,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 1243,
+            "failure": "http-409",
+            "tools": [],
+            "domain_calls": [],
+            "audit": [],
+            "jobs": [],
+            "success": false
+          }
+        ]
+      },
+      "rc4": {
+        "requests": 15,
+        "cost": 78935,
+        "prompt": 638369,
+        "output": 3342,
+        "cached": 624768,
+        "elapsed_median_ms": 4152.5,
+        "passed": 1,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 18702,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "allowed",
+                "n": 1
+              },
+              {
+                "outcome": "authorized",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": false,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 6761,
+            "failure": "unconfirmed-answer",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "ok",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": false
+          },
+          {
+            "id": "backtest",
+            "submitted": false,
+            "persisted": false,
+            "answer_confirmed": false,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 1544,
+            "failure": "http-409",
+            "tools": [],
+            "domain_calls": [],
+            "audit": [],
+            "jobs": [],
+            "success": false
+          },
+          {
+            "id": "ml",
+            "submitted": false,
+            "persisted": false,
+            "answer_confirmed": false,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 1431,
+            "failure": "http-409",
+            "tools": [],
+            "domain_calls": [],
+            "audit": [],
+            "jobs": [],
+            "success": false
+          }
+        ]
+      }
+    },
+    {
+      "rc2": {
+        "requests": 57,
+        "cost": 349537,
+        "prompt": 3141551,
+        "output": 9342,
+        "cached": 3065472,
+        "elapsed_median_ms": 16870.5,
+        "passed": 3,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 16043,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "queued",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 9835,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": false,
+            "writes": 0,
+            "approval": null,
+            "completed_results": 0,
+            "successful_proofs": 0,
+            "elapsed_ms": 17698,
+            "failure": "missing-business-result",
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_prepare",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "success",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "completed",
+                "error_code": null
+              }
+            ],
+            "success": false
+          },
+          {
+            "id": "ml",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": "submitted",
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 34008,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_approval_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_approval_request",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 7
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 8
+              },
+              {
+                "tool": "byq_agent_context",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_ml_capabilities",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_training_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "unknown",
+                "outcome": "unknown",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_workspace_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "accepted",
+                "n": 1
+              },
+              {
+                "outcome": "approval_required",
+                "n": 3
+              },
+              {
+                "outcome": "prepared",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "training",
+                "status": "completed",
+                "error_code": null
+              },
+              {
+                "stage": "watch",
+                "status": "confirmed",
+                "error_code": null
+              }
+            ],
+            "success": true
+          }
+        ]
+      },
+      "rc4": {
+        "requests": 53,
+        "cost": 274932,
+        "prompt": 2464629,
+        "output": 9624,
+        "cached": 2413952,
+        "elapsed_median_ms": 19211.5,
+        "passed": 4,
+        "cases": [
+          {
+            "id": "factor",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 14365,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_compute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_factor_job_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_factor_compute",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "ok",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "strategy",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 15751,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_strategy_validate",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [
+              {
+                "tool": "byq_strategy_validate",
+                "status": "succeeded",
+                "failure_type": null,
+                "count": 1
+              }
+            ],
+            "audit": [
+              {
+                "outcome": "authorization_decided",
+                "n": 1
+              },
+              {
+                "outcome": "authorized",
+                "n": 1
+              },
+              {
+                "outcome": "succeeded",
+                "n": 1
+              }
+            ],
+            "jobs": [],
+            "success": true
+          },
+          {
+            "id": "backtest",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": null,
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 22672,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_backtest_task_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_execute",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_backtest_task_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_backtest_task_prepare",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "allowed_and_executed",
+                "n": 1
+              },
+              {
+                "outcome": "authorized",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "signal",
+                "status": "completed",
+                "error_code": null
+              },
+              {
+                "stage": "backtest",
+                "status": "completed",
+                "error_code": null
+              }
+            ],
+            "success": true
+          },
+          {
+            "id": "ml",
+            "submitted": true,
+            "persisted": true,
+            "answer_confirmed": true,
+            "writes": 1,
+            "approval": "submitted",
+            "completed_results": 1,
+            "successful_proofs": 1,
+            "elapsed_ms": 39193,
+            "failure": null,
+            "tools": [
+              {
+                "tool": "byq_agent_approval_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_approval_request",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_audit",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 7
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "denied",
+                "count": 1
+              },
+              {
+                "tool": "byq_agent_authorize",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 3
+              },
+              {
+                "tool": "byq_ml_training_create",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 2
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 1
+              },
+              {
+                "tool": "byq_ml_training_get",
+                "status": "unknown",
+                "outcome": "unknown",
+                "count": 1
+              },
+              {
+                "tool": "byq_research_get",
+                "status": "settled",
+                "outcome": "settled",
+                "count": 4
+              }
+            ],
+            "domain_calls": [],
+            "audit": [
+              {
+                "outcome": "approval_required",
+                "n": 6
+              },
+              {
+                "outcome": "waiting_for_data",
+                "n": 1
+              }
+            ],
+            "jobs": [
+              {
+                "stage": "training",
+                "status": "completed",
+                "error_code": null
+              },
+              {
+                "stage": "watch",
+                "status": "confirmed",
+                "error_code": null
+              }
+            ],
+            "success": true
+          }
+        ]
+      }
+    }
+  ]
+}

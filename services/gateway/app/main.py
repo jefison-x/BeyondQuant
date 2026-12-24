@@ -1882,7 +1882,18 @@ def _reconcile_research_receipts(context):
     result = _catalog_request('POST', f"/internal/research-receipts/{context['conversation_id']}/reconcile",
         Principal(subject=context['owner']), context['workspace_id'],
         payload={'session_id':context['session_id'],'trace_id':context['trace_id']})
-    return result.get('pending') is not False
+    claims = result.get("training_receipts", [])
+    failure = None
+    for claim in claims:
+        try:
+            _recover_training_approval(context, claim)
+        except (ProductError, HTTPException) as exc:
+            # A revoked or unavailable task must not starve other approvals
+            # in this conversation. Keep the timer's normal error backoff.
+            failure = exc
+    if failure is not None:
+        raise failure
+    return bool(claims) or result.get("pending") is not False
 
 
 task_continuation_delivery = TaskContinuationDelivery(
@@ -4396,6 +4407,10 @@ def _reject_ambiguous_continuation_after_failure(
 
 def _product_session(request: Request, session_id: str) -> ProductSession:
     principal, workspace_id = _trusted_request_identity(request)
+    return _owned_product_session(principal, workspace_id, session_id)
+
+
+def _owned_product_session(principal: Principal, workspace_id: str, session_id: str) -> ProductSession:
     # This gate covers ordinary Product cache lookup/restoration only. Direct
     # continuation observers and force+required-state recovery retain their
     # explicit proof paths and do not reuse this cache shortcut.
@@ -4487,6 +4502,11 @@ def _raise_agent_session_failed() -> None:
     )
 
 
+class PublicAnswerPending(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(status_code=503, detail="previous public answer persistence is pending")
+
+
 def _runtime_conversation_payload(
     session: ProductSession, *, current_message: str | None = None, research_source: dict | None = None,
 ) -> dict[str, object]:
@@ -4510,7 +4530,7 @@ def _runtime_conversation_payload(
                    and isinstance(message.get("content"), str)
                    and message["content"].strip() == answer.get("content")
                    for message in messages):
-            raise HTTPException(status_code=503, detail="previous public answer persistence is pending")
+            raise PublicAnswerPending()
     public_messages = _completed_public_messages(
         messages, owned, session.session_id, session.trace_id,
     )
@@ -4559,6 +4579,23 @@ def continue_approval_conversation(
 ) -> dict[str, str]:
     try:
         with chat_admission():
+            if action == "byq_ml_training_create" and decision == "approved":
+                try:
+                    headers = _trusted_agent_headers(request)
+                    owner = headers["x-byq-owner-principal"]
+                    workspace = headers["x-byq-workspace-id"]
+                    body = _catalog_request("GET", f"/v1/product/conversations/{conversation_id}",
+                                            Principal(subject=owner), workspace)
+                    conversation = body.get("conversation")
+                    if not isinstance(conversation, dict) or conversation.get("conversation_id") != conversation_id:
+                        return {"status": "queued"}
+                    context = dict(owner=owner, workspace_id=workspace, conversation_id=conversation_id,
+                                   session_id=conversation.get("runtime_session_id"), trace_id=conversation.get("trace_id"))
+                    return _dispatch_approved_training(context, approval_id)
+                except (ProductError, HTTPException, ValueError, OSError):
+                    # The decision is durable. Only the registered timer may
+                    # reconcile it, never fall back to a model prompt.
+                    return {"status": "queued"}
             try:
                 require_runtime_authority()
             except HTTPException:
@@ -4570,34 +4607,14 @@ def continue_approval_conversation(
         return {"status": "queued"}
 
 
-def _continue_approval_conversation(
-    request: Request, conversation_id: str, approval_id: str, decision: str, action: str,
-) -> dict[str, str]:
-    """Submit one server-owned continuation turn for a durable approval decision."""
-    headers = _trusted_agent_headers(request)
-    claim_attempt: int | None = None
-
-    def mark(status: str) -> dict[str, object]:
-        return _backend_request(
-            "POST", f"/v1/agents/approvals/{approval_id}/continuation",
-            {"status": status, **({"expected_attempt": claim_attempt} if status != "submitting" else {})}, headers=headers,
-        )
-
-    claim = mark("submitting").get("approval")
-    if not isinstance(claim, dict):
-        return {"status": "failed"}
-    if claim.get("continuation_changed") is not True:
-        return {"status": str(claim.get("continuation_status") or "failed")}
-    claim_attempt = claim.get("continuation_attempt")
-    if type(claim_attempt) is not int or claim_attempt < 1:
-        # An old or malformed Backend cannot provide a trustworthy claim.
-        # Fail closed before submitting a model turn.
-        return {"status": "failed"}
-
-    instruction = (
+def _approval_instruction(approval_id, decision, action):
+    return (
         "BYQ trusted approval continuation. "
         f"The human decision for {approval_id} is {decision}. "
-        "Re-read this exact approval through BeyondQuant MCP and re-check current domain state. "
+        + ("Register this new root as ml_researcher. Read byq_agent_approval_get for the exact "
+           "approval and use only its frozen training submission preview. "
+           if action == "byq_ml_training_create" else "")
+        + "Re-read this exact approval through BeyondQuant MCP and re-check current domain state. "
         + (
             f"First execute the already approved action {action}; use its exact bound resource, "
             "do not request approval for the same action again, avoid duplicate writes, and report "
@@ -4623,6 +4640,108 @@ def _continue_approval_conversation(
             else "Do not execute the rejected action; explain the rejection briefly and offer a safe next step."
         )
     )
+
+
+def _training_service_headers(headers):
+    from .product_api import GATEWAY_SERVICE_TOKEN, PRODUCT_TOKEN
+    if (not GATEWAY_SERVICE_TOKEN or len(GATEWAY_SERVICE_TOKEN.encode()) < 32
+            or GATEWAY_SERVICE_TOKEN in {PRODUCT_TOKEN, os.environ.get("BYQ_RUNTIME_AUTHORITY_TOKEN")}):
+        raise ProductError(503, "product_service_unavailable", "训练续接身份不可用。")
+    return {**headers, "authorization": f"Bearer {GATEWAY_SERVICE_TOKEN}"}
+
+
+def _confirm_training_receipt(headers, approval_id, attempt, receipt):
+    body = {"status": "submitted", "expected_attempt": attempt, "continuation_root_id": receipt["run_id"]}
+    trusted_headers = _training_service_headers(headers)
+    return _backend_request(
+        "POST", f"/v1/agents/approvals/{approval_id}/continuation", body, headers=trusted_headers,
+    )
+
+
+def _training_dispatch_state(session_id, approval_id, instruction):
+    """Read an existing legacy claim without ever preparing a new model turn."""
+    key = f"approval-continuation-{approval_id}"
+    try:
+        response = httpx.request("GET",
+            f"{RUNTIME_ADAPTER_URL}/internal/runtime/sessions/{session_id}/prompts/reconcile",
+            params={"idempotency_key": key, "content_sha256": hashlib.sha256(instruction.encode()).hexdigest()},
+            timeout=3.0)
+        response.raise_for_status()
+        body = response.json()
+        if isinstance(body, dict) and body.get("schema_version") == "prompt-receipt.v1":
+            if body.get("state") == "prepared" and "run_id" not in body:
+                return body
+            if body.get("state") == "accepted" and _valid_prompt_run_id(body.get("run_id")):
+                return body
+    except (httpx.HTTPError, ValueError):
+        pass
+    return None
+
+
+def _dispatch_approved_training(context, approval_id):
+    if task_continuation_delivery.pending_cancel(context) is not None:
+        return {"status": "queued"}
+    result = _backend_request("POST", "/internal/acp/approved-training/dispatch", {
+        "approval_id": approval_id, "conversation_id": context["conversation_id"],
+        "owner_principal": context["owner"], "workspace_id": context["workspace_id"],
+        "session_id": context["session_id"], "trace_id": context["trace_id"],
+    }, headers=_training_service_headers({}))
+    state = result.get("state")
+    run = result.get("training_run_id")
+    if state == "submitted" and isinstance(run, str) and run.strip():
+        return {"status": "submitted"}
+    if state == "blocked":
+        return {"status": "blocked"}
+    return {"status": "queued" if state == "pending" else "outcome_unknown"}
+
+
+def _recover_training_approval(context, claim):
+    approval_id = claim["approval_id"]
+    attempt = claim["continuation_attempt"]
+    if (type(attempt) is not int or attempt < 0 or not isinstance(approval_id, str)
+            or not re.fullmatch(r"agent_approval_[0-9a-f]{32}", approval_id)):
+        return
+    if not attempt:
+        with chat_admission():
+            return _dispatch_approved_training(context, approval_id)
+    # A pre-upgrade model dispatch might have reached the provider. Only
+    # reconcile its original ACK. Never turn it into a new business command.
+    headers = _training_service_headers({
+        "x-byq-workspace-id": context["workspace_id"], "x-byq-owner-principal": context["owner"],
+        "x-byq-actor-principal": context["owner"], "x-byq-session-id": context["session_id"],
+        "x-byq-trace-id": context["trace_id"], "x-byq-dsh-run-id": "browser",
+    })
+    instruction = _approval_instruction(approval_id, "approved", "byq_ml_training_create")
+    receipt = _training_dispatch_state(context["session_id"], approval_id, instruction)
+    if receipt is not None and receipt["state"] == "accepted":
+        _confirm_training_receipt(headers, approval_id, attempt, receipt)
+
+
+def _continue_approval_conversation(
+    request: Request, conversation_id: str, approval_id: str, decision: str, action: str,
+) -> dict[str, str]:
+    """Submit one server-owned continuation turn for a durable approval decision."""
+    headers = _trusted_agent_headers(request)
+    claim_attempt: int | None = None
+
+    def mark(status: str, receipt=None) -> dict[str, object]:
+        body = {"status": status, **({"expected_attempt": claim_attempt} if status != "submitting" else {})}
+        return _backend_request(
+            "POST", f"/v1/agents/approvals/{approval_id}/continuation", body, headers=headers,
+        )
+
+    instruction = _approval_instruction(approval_id, decision, action)
+    claim = mark("submitting").get("approval")
+    if not isinstance(claim, dict):
+        return {"status": "failed"}
+    if claim.get("continuation_changed") is not True:
+        return {"status": str(claim.get("continuation_status") or "failed")}
+    claim_attempt = claim.get("continuation_attempt")
+    if type(claim_attempt) is not int or claim_attempt < 1:
+        # An old or malformed Backend cannot provide a trustworthy claim.
+        # Fail closed before submitting a model turn.
+        return {"status": "failed"}
+
     prompt_attempted = False
     try:
         session = _product_session(request, conversation_id)
@@ -4674,12 +4793,13 @@ def _continue_approval_conversation(
     except HTTPException as error:
         state = "outcome_unknown" if (prompt_attempted and error.status_code >= 500
                                       and not isinstance(error, PromptAdmissionRejected)) else "failed"
-        if state == "outcome_unknown" and _adapter_prompt_receipt(session.session_id, str(payload["idempotency_key"]), instruction) is not None:
-            confirmed = mark("submitted").get("approval")
+        if prompt_attempted and state == "outcome_unknown" and (recovered := _adapter_prompt_receipt(
+                session.session_id, str(payload["idempotency_key"]), instruction)) is not None:
+            confirmed = mark("submitted", recovered).get("approval")
             return {"status": str(confirmed.get("continuation_status") if isinstance(confirmed, dict) else "outcome_unknown")}
         mark(state)
         return {"status": state}
-    marked = mark("submitted").get("approval")
+    marked = mark("submitted", receipt).get("approval")
     return {
         "status": str(marked.get("continuation_status") if isinstance(marked, dict) else "submitted")
     }
@@ -5066,24 +5186,42 @@ def _retry_draft_unavailable() -> ProductError:
                         "无法确认上一轮适合重试。请先查看原会话和已提交任务的状态。")
 
 
+def _manual_turn_context(session: ProductSession, content: str) -> dict[str, object]:
+    # A streamed answer can reach the browser before the collector commits it.
+    # Retry only the read-side projection, never a user write or a prompt.
+    for delay in (0.05, 0.15, 0.4, 1.0, None):
+        _require_session_runtime_authority(session)
+        try:
+            return _runtime_conversation_payload(session, current_message=content)
+        except PublicAnswerPending as exc:
+            if delay is None:
+                raise ProductError(503, "prompt_not_saved",
+                                   "上一条回答正在保存，这条消息未发送。输入已保留，请稍后重试。") from exc
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 @app.post("/v1/agent/sessions/{session_id}/turns", status_code=202,
-          dependencies=[Depends(require_chat_admission), Depends(require_runtime_authority)])
+          dependencies=[Depends(require_chat_admission)])
 def submit_product_turn(
     session_id: str,
     request: ProductPromptRequest,
     http_request: Request,
 ) -> dict[str, object]:
     try:
+        require_runtime_authority()
         session = _product_session(http_request, session_id)
+        transcript_payload = _manual_turn_context(session, request.content)
     except HTTPException as exc:
-        # Only session restoration precedes the catalog write here. A 503
+        # Authority and restoration both precede the catalog write. A 503
         # from prompt dispatch below cannot establish that nothing was saved.
-        if exc.status_code == 503 and exc.detail == "product model is unavailable":
+        if exc.status_code == 503 and exc.detail in (
+            "product model is unavailable", "Agent runtime authority is not ready",
+            "Agent session authority is not current",
+        ):
             raise ProductError(503, "prompt_not_saved",
                                "小巴暂时无法接续，这条消息未发送。输入已保留，请稍后重试。") from exc
         raise
-    _require_session_runtime_authority(session)
-    transcript_payload = _runtime_conversation_payload(session, current_message=request.content)
     persisted = _catalog_request(
         "POST", f"/v1/product/conversations/{session.conversation_id}/messages",
         session.principal, session.workspace_id, payload={"content": request.content},
@@ -5520,7 +5658,7 @@ def product_workflow_events(
                     # BYQ conversation end. Consult durable status for close;
                     # hard cancels still require exact normalized ownership.
                     conversation_status = (
-                        _conversation_status_for_runtime_session(session)
+                        await asyncio.to_thread(_conversation_status_for_runtime_session, session)
                         if event.get("kind") == "session.closed" else "active"
                     )
                     if not _conversation_public_trace_events(

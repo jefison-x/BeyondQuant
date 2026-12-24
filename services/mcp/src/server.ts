@@ -218,6 +218,9 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_macro_releases",
   "byq_market_valuation",
   "byq_market_fundamentals",
+  "byq_factor_job_get",
+  "byq_optimization_get",
+  "byq_ml_training_get",
 ]);
 const READ_ONLY_SUBSET = process.env.BYQ_MCP_READ_ONLY_SUBSET === "1";
 const dataDemandIdempotencyKey = z.string().regex(
@@ -546,9 +549,26 @@ function acpBackendProofFetcher(context: CompleteAgentContext): typeof fetch | u
   };
 }
 
+// Only verified native subagents use the task-assigned read surface. The
+// Backend checks the ingress receipt and current assignment on every read.
+function assignedRead(context: CompleteAgentContext) {
+  const auth = context[privateAuth];
+  if (auth?.kind !== "acp-agent" || auth.claims.origin !== "subagent") {
+    return { url: BACKEND_URL, fetcher: trustedBackendFetcher(context) };
+  }
+  return { url: `${BACKEND_URL}/internal/acp/assigned`, fetcher: acpBackendProofFetcher(context) };
+}
+
 async function byqAgentContext(_args: Record<string, never>, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
+  const auth = context[privateAuth];
+  if (auth?.kind === "acp-agent" && auth.claims.origin === "subagent") {
+    // Subagent bootstrap must not disclose the root conversation's inbox or
+    // research candidates. Task reads require the separately assigned scope.
+    return { content: [{ type: "text" as const, text: JSON.stringify({ service: SERVICE, status: "ok", context }) }],
+      isError: false };
+  }
   const [inbox, researchContext] = await Promise.all([
     fetchByqDataDemandNotifications(BACKEND_URL, trustedBackendFetcher(context)),
     fetchResearchContext(BACKEND_URL, trustedBackendFetcher(context)),
@@ -874,6 +894,9 @@ async function byqBacktestTaskPrepare(args: BacktestRequest, extra: unknown) {
 async function byqBacktestTaskCreate(args: BacktestRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
+  if (args.execute_after_approval === true && context[privateAuth]?.kind !== "acp-agent") {
+    return acpBridgeUnavailable("acp_backtest_task_admission_unavailable");
+  }
   const fetcher = backtestTaskCreateFetcher(context);
   return fetcher
     ? fetchByqBacktestTaskCreate(BACKEND_URL, args, fetcher)
@@ -949,8 +972,10 @@ async function byqMlTrainingGet(args: { training_run_id?: string; idempotency_ke
   if (Boolean(args.training_run_id) === Boolean(args.idempotency_key)) {
     return { content: [{ type: "text" as const, text: JSON.stringify({ status: "error", code: "exactly_one_training_identity_required" }) }], isError: true };
   }
-  return context ? fetchByqMlTrainingGet(
-    BACKEND_URL, args.training_run_id ?? { idempotency_key: args.idempotency_key! }, trustedBackendFetcher(context),
+  if (!context) return agentContextUnavailable();
+  const { url, fetcher } = assignedRead(context);
+  return fetcher ? fetchByqMlTrainingGet(
+    url, args.training_run_id ?? { idempotency_key: args.idempotency_key! }, fetcher,
   ) : agentContextUnavailable();
 }
 
@@ -977,7 +1002,9 @@ async function byqMlPredictionGet(args: { prediction_run_id: string }, extra: un
 
 async function byqMarketDaily(args: MarketDailyRequest, extra: unknown) {
   const context = completeAgentContext(extra);
-  return context ? fetchByqMarketDaily(BACKEND_URL, args ?? {}, trustedBackendFetcher(context)) : agentContextUnavailable();
+  if (!context) return agentContextUnavailable();
+  const { url, fetcher } = assignedRead(context);
+  return fetcher ? fetchByqMarketDaily(url, args ?? {}, fetcher) : agentContextUnavailable();
 }
 
 async function byqMarketIndexDaily(args: MarketIndexDailyRequest, extra: unknown) {
@@ -1030,7 +1057,9 @@ async function byqFactorCompute(args: FactorComputeRequest, extra: unknown) {
 
 async function byqFactorJobGet(args: FactorJobLookup, extra: unknown) {
   const context = completeAgentContext(extra);
-  return context ? fetchByqFactorJobGet(BACKEND_URL, args, trustedBackendFetcher(context)) : agentContextUnavailable();
+  if (!context) return agentContextUnavailable();
+  const { url, fetcher } = assignedRead(context);
+  return fetcher ? fetchByqFactorJobGet(url, args, fetcher) : agentContextUnavailable();
 }
 
 async function byqFactorJobCancel(args: { job_id: string }, extra: unknown) {
@@ -1046,7 +1075,9 @@ async function byqOptimizationSubmit(args: OptimizationRequest, extra: unknown) 
 
 async function byqOptimizationGet(args: OptimizationLookup, extra: unknown) {
   const context = completeAgentContext(extra);
-  return context ? fetchByqOptimizationGet(BACKEND_URL, args, trustedBackendFetcher(context)) : agentContextUnavailable();
+  if (!context) return agentContextUnavailable();
+  const { url, fetcher } = assignedRead(context);
+  return fetcher ? fetchByqOptimizationGet(url, args, fetcher) : agentContextUnavailable();
 }
 
 async function byqOptimizationCancel(args: { job_id: string }, extra: unknown) {
@@ -1089,6 +1120,31 @@ async function byqStrategyExport(args: { artifact_id: string }, extra: unknown) 
 async function byqResearchTaskCreate(args: ResearchTaskCreateRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
+  const auth = context[privateAuth];
+  if (auth?.kind === "acp-agent") {
+    if (auth.claims.origin !== "root") return acpBridgeUnavailable("acp_research_task_create_not_permitted");
+    const proofFetch = acpBackendProofFetcher(context);
+    if (!proofFetch) return agentContextUnavailable();
+    const trustedFetch = trustedBackendFetcher(context);
+    const createFetch: typeof fetch = (input, init) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.pathname === "/v1/research/tasks") {
+        // Backend validates the exact ingress arguments before replacing the
+        // supplied identity with the signed identity for the domain write.
+        return proofFetch(`${BACKEND_URL}/internal/acp/assigned/v1/research/tasks`, init);
+      }
+      if (method === "POST" && url.pathname === "/v1/research/submission-watches") {
+        // The receipt is scoped to the signed identity, as for legacy calls.
+        const body = JSON.parse(String(init?.body)) as { entity_type: string; request: ResearchTaskCreateRequest };
+        return trustedFetch(input, { ...init, body: JSON.stringify({ ...body, request: {
+          ...body.request, owner_principal: context.owner_principal, trace_id: context.trace_id,
+        } }) });
+      }
+      return trustedFetch(input, init);
+    };
+    return fetchByqResearchTaskCreate(BACKEND_URL, args, createFetch);
+  }
   return fetchByqResearchTaskCreate(BACKEND_URL, {
     ...args,
     owner_principal: context.owner_principal,
@@ -1098,7 +1154,9 @@ async function byqResearchTaskCreate(args: ResearchTaskCreateRequest, extra: unk
 
 async function byqResearchGet(args: ResearchLookup, extra: unknown) {
   const context = completeAgentContext(extra);
-  return context ? fetchByqResearchLookup(BACKEND_URL, args, trustedBackendFetcher(context)) : agentContextUnavailable();
+  if (!context) return agentContextUnavailable();
+  const { url, fetcher } = assignedRead(context);
+  return fetcher ? fetchByqResearchLookup(url, args, fetcher) : agentContextUnavailable();
 }
 
 async function byqResearchStageInput(args: { task_id: string }, extra: unknown) {
@@ -1153,6 +1211,10 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   // non-exposure, not permission denial, and the default surface is unchanged.
   const rawRegisterTool = server.registerTool.bind(server) as McpServer["registerTool"];
   const registerTool: McpServer["registerTool"] = ((name: string, ...rest: unknown[]) => {
+        // Generic notifications fall outside the admitted judgment stage.
+        if (ACP_JUDGMENT_SUBSET && ACP_JUDGMENT_ADMISSION_ENABLED && name === "byq_agent_context") {
+          return undefined as never;
+        }
         if (!READ_ONLY_JUDGMENT_TOOL_SET.has(name)) {
           if (READ_ONLY_SUBSET || ACP_JUDGMENT_SUBSET) return undefined as never;
         }
@@ -1205,7 +1267,10 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                     handlerResult = await (callback as (...args: unknown[]) => unknown)(
                       toolArgs, callContext, ...callArgs.slice(2));
                   }
-                } else if (auth.kind === "acp-agent" && (name === "byq_backtest_task_create"
+                } else if (auth.kind === "acp-agent" && ((auth.claims.origin === "subagent"
+                    && ["byq_research_get", "byq_factor_job_get", "byq_optimization_get",
+                      "byq_market_daily", "byq_ml_training_get"].includes(name))
+                    || name === "byq_backtest_task_create" || name === "byq_research_task_create"
                     || name === "byq_data_demand_create" || name === "byq_market_index_daily"
                     || name === "byq_market_industry_comparison" || name === "byq_market_macro_releases"
                     || name === "byq_market_fund_research")) {
@@ -1730,7 +1795,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         end_date: z.string().optional().describe("Inclusive YYYYMMDD end date."),
       },
     },
-    (args) => byqMarketDaily(args, trustedContext),
+    (args, extra) => byqMarketDaily(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_market_index_daily",
@@ -1877,7 +1942,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_backtest_task_create",
     {
-      description: "Create an approved backtest task using BYQ-owned signal preparation; never accepts raw bars or signals.",
+      description: "Create a backtest task using BYQ-owned signal preparation; never accepts raw bars or signals. Set execute_after_approval only to explicitly request execution once the exact strategy is approved. BYQ rechecks authorization before execution. Unknown outcomes require reconciliation with the original key.",
       inputSchema: {
         task_id: z.string(),
         experiment_id: z.string().optional(),
@@ -1888,6 +1953,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         parameters: z.record(z.string(), z.unknown()).optional(),
         execution: z.record(z.string(), z.unknown()).optional(),
         order_quantity: z.number().int().positive().default(100),
+        execute_after_approval: z.boolean().optional(),
         idempotency_key: z.string().min(1).max(128),
       },
     },
@@ -2003,7 +2069,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
       training_run_id: z.string().regex(/^mlrun_[0-9a-f]{32}$/).optional(),
       idempotency_key: z.string().min(1).max(128).optional(),
     } },
-    (args) => byqMlTrainingGet(args, trustedContext),
+    (args, extra) => byqMlTrainingGet(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_ml_training_cancel",
@@ -2059,7 +2125,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         task_id: z.string().regex(/^task_[0-9a-f]{32}$/).optional(),
         idempotency_key: z.string().trim().min(1).max(128).optional() },
     },
-    (args) => byqFactorJobGet(args, trustedContext),
+    (args, extra) => byqFactorJobGet(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_factor_job_cancel",
@@ -2096,7 +2162,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         idempotency_key: z.string().trim().min(1).max(128).optional(),
       },
     },
-    (args) => byqOptimizationGet(args, trustedContext),
+    (args, extra) => byqOptimizationGet(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_optimization_cancel",
@@ -2182,7 +2248,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         idempotency_key: z.string(),
       },
     },
-    (args) => byqResearchTaskCreate(args, trustedContext),
+    (args, extra) => byqResearchTaskCreate(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_research_get",

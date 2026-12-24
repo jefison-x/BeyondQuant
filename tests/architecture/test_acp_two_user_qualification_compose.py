@@ -131,7 +131,7 @@ class AcpTwoUserQualificationComposeTests(unittest.TestCase):
             for item in primary["volumes"]
         }
         self.assertEqual(primary_runner_mounts, {
-            "byq_acp_product_sessions": (primary_session_target, "volume"),
+            "byq_acp_product_sessions_rc4": (primary_session_target, "volume"),
             "byq_acp_product_state": ("/var/lib/byq/acp-product-runner-state", "volume"),
             "byq_acp_product_control": ("/run/byq-acp-product-runner", "volume"),
         })
@@ -144,7 +144,7 @@ class AcpTwoUserQualificationComposeTests(unittest.TestCase):
             for item in adapter["volumes"]
         }
         for source, target in (
-            ("byq_acp_product_sessions", primary_session_target),
+            ("byq_acp_product_sessions_rc4", primary_session_target),
             ("byq_acp_product_control", "/run/byq-acp-product-runner"),
         ):
             self.assertIn((source, target, "volume"), baseline_adapter_mounts)

@@ -80,7 +80,9 @@ def project_backtest_task(
     if ready_state != "ready" and signal_job is None:
         blockers.append({"code": "market_data_not_ready", "message": "行情输入尚未完整，创建任务后将进入补数等待"})
 
-    if backtest_job is not None:
+    if signal_status == "waiting_for_approval" and signal_job is not None:
+        phase = "waiting_for_approval"
+    elif backtest_job is not None:
         phase = {
             "queued": "queued",
             "running": "running",
@@ -110,13 +112,14 @@ def project_backtest_task(
     can_create = signal_job is None and approval_artifact_id is not None
     can_execute = phase in {"ready_to_execute", "queued"}
     can_cancel = signal_cancellable and (
-        phase in {"waiting_for_data", "queued", "running"}
+        phase in {"waiting_for_approval", "waiting_for_data", "queued", "running"}
         or (phase == "producing_signals" and signal_status == "queued")
     )
     if backtest_job is not None and phase in {"queued", "running"}:
         can_cancel = True
     next_action = {
         "prepared": "create" if can_create else "resolve_blockers",
+        "waiting_for_approval": "wait",
         "waiting_for_data": "wait",
         "producing_signals": "wait",
         "ready_to_execute": "execute",

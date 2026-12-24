@@ -116,7 +116,7 @@ def test_get_stage_input_is_read_only_and_bounded(monkeypatch):
         assert response.status_code == 200
         body = response.json()
         assert set(body) == STAGE_INPUT_FIELDS
-        assert body["stage"] == "strategy_draft" and body["model_call_limit"] == 2
+        assert body["stage"] == "strategy_draft" and body["model_call_limit"] is None
         for internal in ("owner_principal", "workspace_id", "conversation_id",
                          "idempotency_key", "next_action", "references"):
             assert internal not in body

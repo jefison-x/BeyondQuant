@@ -1,0 +1,1 @@
+PASS native LightGBM worker recovery: attempts=2 model=validated bytes=3134 idempotent replay and new-session read verified

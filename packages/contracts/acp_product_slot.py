@@ -59,6 +59,7 @@ PRODUCT_ENV_OPTIONAL = frozenset({
     # the trusted task-bound identity the MCP server uses to advertise only the
     # tools that exact reservation may call; never a caller-selected value.
     "BYQ_CONTINUATION_RESERVATION_ID",
+    "BYQ_RESEARCH_DATA_CONTINUATION_ID",
 })
 PRODUCT_ENV_ALLOWLIST = PRODUCT_ENV_REQUIRED | PRODUCT_ENV_OPTIONAL
 
@@ -139,6 +140,9 @@ def validate_product_environment(
     reservation = env.get("BYQ_CONTINUATION_RESERVATION_ID")
     if reservation is not None and re.fullmatch(r"continuation_[0-9a-f]{32}", reservation) is None:
         raise ProductSlotContractError("Product ACP continuation reservation is invalid")
+    data = env.get("BYQ_RESEARCH_DATA_CONTINUATION_ID")
+    if data is not None and (reservation is not None or not re.fullmatch(r"rdcontinuation_[0-9a-f]{32}", data)):
+        raise ProductSlotContractError("Product ACP data continuation is invalid or ambiguous")
     endpoint = urlsplit(env["BYQ_MCP_URL"])
     if (endpoint.scheme not in {"http", "https"} or not endpoint.hostname
             or endpoint.username is not None or endpoint.password is not None

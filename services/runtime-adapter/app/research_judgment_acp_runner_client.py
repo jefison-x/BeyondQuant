@@ -433,13 +433,14 @@ class RunnerClient:
     def start(
         self, *, scope: Mapping[str, object], env: Mapping[str, str],
         proxy_token_env: str, proxy_token: str, overlay_b64: str,
-        deadline_at_ms: int, expected_cwd: str,
+        deadline_at_ms: int | None, expected_cwd: str,
     ) -> "RunnerSession":
         """Verify signed CHALLENGE, send START, then verify bound READY."""
         checked_scope = _validate_scope(dict(scope))
         checked_env = _validate_environment(env, checked_scope, proxy_token_env, proxy_token)
         _validate_overlay(overlay_b64)
-        if type(deadline_at_ms) is not int or deadline_at_ms <= int(time.time() * 1000):
+        if deadline_at_ms is not None and (type(deadline_at_ms) is not int
+                                            or deadline_at_ms <= int(time.time() * 1000)):
             raise ValueError("ACP runner deadline has expired")
         if not isinstance(expected_cwd, str) or not expected_cwd.startswith("/") or "\0" in expected_cwd:
             raise ValueError("ACP runner expected cwd is invalid")

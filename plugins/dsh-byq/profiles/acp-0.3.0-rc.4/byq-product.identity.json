@@ -1,0 +1,30 @@
+{
+  "schema_version": "byq-dsh-composition-identity.v1",
+  "profile": "byq-product-acp-0.3.0-rc.4",
+  "release_id": "dsh-v0.3.0-rc.4",
+  "source_commit": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+  "enabled_plugin_ids": [
+    "acp",
+    "byq-acp-mcp-identity",
+    "byq-product-policy",
+    "delegate-backtest-analysis",
+    "delegate-factor-research",
+    "delegate-market-research",
+    "delegate-ml-research",
+    "delegate-strategy-research",
+    "mcp-byq-discovery",
+    "pdf-read",
+    "preset-delegate-backtest-analysis",
+    "preset-delegate-factor-research",
+    "preset-delegate-market-research",
+    "preset-delegate-ml-research",
+    "preset-delegate-strategy-research",
+    "preset-research-judgment-turn",
+    "preset-root",
+    "research-judgment-turn",
+    "trusted-time-context",
+    "web-fetch-http"
+  ],
+  "enabled_plugin_ids_scope": "selected-configured-plugins-not-complete-runtime-graph",
+  "composition_hash": "sha256:d009fc54eb276c55067d040afeb11c8f60215264403ad864f9eb409a8728db9c"
+}

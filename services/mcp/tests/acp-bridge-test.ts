@@ -497,7 +497,7 @@ const rootRegistrationRetry = acpAgentRunRegistrationFetcher(claims, proof, asyn
   rootRegistrationAttempts += 1;
   assert.equal(init?.body, exactRegistrationBody, "root activation retries preserve the exact original key and body");
   assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${proof}`);
-  if (rootRegistrationAttempts < 3) {
+  if (rootRegistrationAttempts < 5) {
     return Response.json({ detail: "ACP root is not yet registered by Backend" }, { status: 409 });
   }
   return Response.json({ run: { run_id: validRunId, status: "active" } }, { status: 201 });
@@ -506,8 +506,20 @@ const rootRegistrationResponse = await rootRegistrationRetry("http://backend/v1/
   method: "POST", body: exactRegistrationBody,
 });
 assert.equal(rootRegistrationResponse.status, 201);
-assert.equal(rootRegistrationAttempts, 3,
+assert.equal(rootRegistrationAttempts, 5,
   "only the exact pre-effect root-not-registered conflict receives a bounded retry");
+
+let exhaustedAttempts = 0;
+const unavailableRoot = acpAgentRunRegistrationFetcher(claims, proof, async (_input, init) => {
+  exhaustedAttempts += 1;
+  assert.equal(init?.body, exactRegistrationBody);
+  return Response.json({ detail: "ACP root is not yet registered by Backend" }, { status: 409 });
+});
+const exhausted = await unavailableRoot("http://backend/v1/agents/runs", {
+  method: "POST", body: exactRegistrationBody,
+});
+assert.equal(exhausted.status, 409);
+assert.equal(exhaustedAttempts, 6, "a missing root must still fail closed after five waits");
 
 let unrelatedConflictAttempts = 0;
 const unrelatedConflictRetry = acpAgentRunRegistrationFetcher(claims, proof, async () => {

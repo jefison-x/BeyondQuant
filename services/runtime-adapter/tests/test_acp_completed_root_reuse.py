@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 import pytest
 
+from app.compat import RuntimeObservation
 from app.runtime import RuntimeAdapter, SessionConflict, SessionStatus
 
 
@@ -20,12 +21,13 @@ class FakeAcpHarness:
     environment: dict[str, str]
     session_root: Path
     closed: bool = False
+    clean_process_exit: bool = False
     native_session_ids: set[str] = field(default_factory=set)
     prompts: list[str] = field(default_factory=list)
 
 
 class FakeAcpCompatibility:
-    family = "dsh-v0.2.0-rc.2-acp"
+    family = "dsh-v0.3.0-rc.4-acp"
 
     def __init__(self) -> None:
         self.harnesses: list[FakeAcpHarness] = []
@@ -34,6 +36,8 @@ class FakeAcpCompatibility:
         self.closed_sessions: list[tuple[FakeAcpHarness, str]] = []
         self.closed_processes: list[FakeAcpHarness] = []
         self.finish_reason = "completed"
+        self.output = [RuntimeObservation(kind="assistant.message", root_session=True,
+            runtime_activity=True, answer_text="Synthetic final answer")]
         self.prompt_error: Exception | None = None
         self.close_rpc_failures = 0
         self.process_close_failures = 0
@@ -81,6 +85,8 @@ class FakeAcpCompatibility:
             assert self.allow_prompt_return.wait(2)
         if self.prompt_error is not None:
             raise self.prompt_error
+        for observation in self.output:
+            _on_notification(observation)
         return self.finish_reason
 
     def cancel_session(self, _harness: FakeAcpHarness, _native_session_id: str) -> None:
@@ -103,9 +109,12 @@ class FakeAcpCompatibility:
             self.process_close_failures -= 1
             raise RuntimeError("synthetic process exit unconfirmed")
         harness.closed = True
+        harness.clean_process_exit = True
 
     @staticmethod
     def observe(_notification, *, root_session_id: str):
+        if isinstance(_notification, RuntimeObservation):
+            return _notification
         return SimpleNamespace(
             kind="ignored", session_id=root_session_id, root_session=True,
             runtime_activity=False, event_sequence=None,
@@ -960,3 +969,103 @@ def test_soft_cancelled_root_never_enters_native_reuse_path(acp_adapter):
     _wait_for_status(runtime, SessionStatus.IDLE)
     assert record.runtime_session_id != old_native
     assert compat.harnesses[-1].environment.get("BYQ_NATIVE_ROOT_SESSION_ID") is None
+
+
+@pytest.mark.parametrize(("code", "forced", "clean"), [
+    (0, False, True),
+    (-9, False, False),
+    (1, False, False),
+    (0, True, False),
+])
+def test_native_history_needs_normal_exit(tmp_path, code, forced, clean):
+    from app.compat.dsh_acp import AcpHarness, DshAcpCompatibility, _AcpProcess
+
+    process = SimpleNamespace(stdin=None, poll=lambda: code)
+    transport = _AcpProcess(("synthetic",), tmp_path, {}, process=process, _forced_exit=forced)
+    harness = AcpHarness("provider", "model", tmp_path, tmp_path, (), {}, process=transport)
+    DshAcpCompatibility().close(harness)
+    assert harness.process is None
+    assert harness.clean_process_exit is clean
+
+
+def test_abnormal_exit_after_close_ack_restores_last_public_reply_once(acp_adapter, monkeypatch):
+    runtime = acp_adapter
+    compat = runtime._compatibility
+    record, _, receipt = _create_and_complete(runtime, compat)
+    old_native = record.runtime_session_id
+    close = compat.close
+
+    def abnormal_exit(harness):
+        close(harness)
+        harness.clean_process_exit = False
+
+    monkeypatch.setattr(compat, "close", abnormal_exit)
+    for _ in range(2):
+        assert runtime.acknowledge_terminal("reuse-session", receipt) == {"receipt": receipt}
+        assert record.current_generation.native_session_close_confirmed
+        assert record.current_generation.process_exit_confirmed
+        assert not record.reuse_native_session_ready
+    runtime.submit_prompt("reuse-session", "沿用原研究", conversation_context=[
+        {"role": "user", "content": "研究组合 QX-431"},
+        {"role": "assistant", "content": "记录基准值 387.25，版本 R17。"},
+    ])
+    _wait_for_status(runtime, SessionStatus.IDLE)
+    assert not compat.resumed
+    assert record.runtime_session_id != old_native
+    [prompt] = compat.harnesses[-1].prompts
+    assert prompt.count("387.25") == prompt.count("沿用原研究") == 1
+    assert prompt.index("QX-431") < prompt.index("387.25") < prompt.index("沿用原研究")
+
+
+def test_timeout_cleanup_cannot_turn_zero_status_into_clean_exit(tmp_path, monkeypatch):
+    import subprocess
+
+    from app.compat.dsh_acp import _AcpProcess
+
+    class SlowProcess:
+        stdin = None
+        status = None
+
+        def poll(self):
+            return self.status
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("synthetic", timeout)
+
+    process = SlowProcess()
+    transport = _AcpProcess(("synthetic",), tmp_path, {}, process=process)
+    monkeypatch.setattr(_AcpProcess, "_terminate", staticmethod(lambda child: setattr(child, "status", 0)))
+    transport.close()
+    transport.close()
+    assert process.poll() == 0
+    assert not transport.clean_process_exit
+
+
+@pytest.mark.parametrize("case", ["empty", "blank", "child", "pre_tool", "stale", "after_tool"])
+def test_acp_end_turn_requires_current_root_answer(acp_adapter, case):
+    adapter = acp_adapter
+    compat = adapter._compatibility
+    answer = RuntimeObservation(kind="assistant.message", root_session=True, runtime_activity=True,
+                                event_sequence=2, answer_text="Verified answer")
+    tool = RuntimeObservation(kind="tool.call", root_session=True, runtime_activity=True,
+                              event_sequence=1, tool_name="mcp__byq__byq_market_daily", call_id="read")
+    from dataclasses import replace
+    compat.output = {
+        "empty": [],
+        "blank": [replace(answer, answer_text="  \n  ")],
+        "child": [replace(answer, root_session=False, session_id="child")],
+        "pre_tool": [replace(answer, event_sequence=0), tool],
+        "stale": [tool, replace(answer, event_sequence=0)],
+        "after_tool": [tool, answer],
+    }[case]
+    adapter.create_session("reuse-session", "reuse-trace", "alice", "workspace_alice")
+    root = adapter.submit_prompt("reuse-session", "Check the daily close")
+    success = case == "after_tool"
+    _wait_for_status(adapter, SessionStatus.IDLE if success else SessionStatus.FAILED)
+    record = adapter._get("reuse-session")
+    terminal, = [event for event in record.history if event["kind"] in {"session.failed", "session.result"}]
+    assert terminal["kind"] == ("session.result" if success else "session.failed")
+    assert terminal["payload"]["run_id"] == root
+    assert record.terminal_receipts[root]["sequence"] == terminal["sequence"]
+    if not success:
+        assert terminal["payload"]["retryable"] is False

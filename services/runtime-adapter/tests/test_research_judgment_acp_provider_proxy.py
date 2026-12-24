@@ -32,7 +32,7 @@ BOOT = "c" * 32
 NATIVE = "00000000-0000-4000-8000-000000000001"
 
 
-def _ready(tmp_path, *, route_name="opencode-go-chat"):
+def _ready(tmp_path, *, route_name="opencode-go-chat", options=None):
     directory = tmp_path / "control"
     directory.mkdir(mode=0o700)
     journal = AcpJudgmentJournal(
@@ -50,6 +50,13 @@ def _ready(tmp_path, *, route_name="opencode-go-chat"):
                       "actor_principal": "byq-product-agent-session-1"}}
     request_started_at_ms = int(time.time() * 1000)
     journal.record_request_start(request_started_at_ms)
+    settings = None
+    if options is not None:
+        from packages.contracts.agent_execution_options import default_agent_execution_options
+        begin["model_call_limit"] = None
+        settings = dict(schema_version="agent-execution-options.v1", scope="user",
+                        owner_principal="alice", revision=1, updated_at=None,
+                        options={**default_agent_execution_options(), **options})
     journal.record_begin(begin)
     journal.record_binding({"schema_version": "byq-acp-agent-bind-receipt.v1",
                             "status": "bound", "root_run_id": ROOT,
@@ -66,7 +73,9 @@ def _ready(tmp_path, *, route_name="opencode-go-chat"):
     profile = build_provider_profile(begin, {
         "source": "environment", "provider": route_name,
         "model": "synthetic-model", "api_key": "synthetic-key"},
-        request_started_at_ms=request_started_at_ms)
+        request_started_at_ms=request_started_at_ms, execution_settings=settings)
+    if settings is not None:
+        limits = profile.public["limits"]
     public = {**profile.public, "limits": limits}
     journal.record_provider_profile(AcpJudgmentProviderProfile(
         json.dumps(public).encode(), profile.upstream_credential))
@@ -608,3 +617,32 @@ def test_abort_after_worker_registration_prevents_request_delivery(tmp_path):
     caller.join(timeout=2)
     assert not caller.is_alive() and outcomes == ["unknown"]
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("options,count", [({}, 5), ({"max_provider_calls": 1}, 1)])
+def test_current_proxy_respects_user_options_and_private_worker_boundary(tmp_path, options, count):
+    from app.research_judgment_acp_provider_proxy import MAX_WORKER_BODY_BYTES
+
+    journal, limits = _ready(tmp_path, options=options)
+    seen = []
+
+    def send(url, headers, body, deadline):
+        seen.append(deadline)
+        return ProviderHttpResponse(200, "text/event-stream", _chat_sse())
+
+    with AcpJudgmentProviderProxy(
+            journal, route_name="opencode-go-chat", model="synthetic-model",
+            credential="synthetic-key", limits=limits, transport=send) as proxy:
+        with socket.create_connection(proxy._server.server_address, timeout=2) as client:
+            client.sendall((
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                f"Content-Length: {MAX_WORKER_BODY_BYTES + 1}\r\n\r\n").encode())
+            assert b" 502 " in client.recv(512)
+        assert not journal.snapshot().get("provider_attempts")
+        for index in range(5):
+            status, _ = _post(proxy.base_url.removesuffix("/v1"),
+                              authorization="Bearer " + proxy.local_credential)
+            assert status == (200 if index < count else 502)
+            _await_phase(journal, "completed")
+    assert seen == [None] * count
+    assert len(journal.snapshot()["provider_attempts"]) == count

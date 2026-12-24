@@ -28,6 +28,7 @@ from .research_judgment_acp_provider_usage import AcpProviderStreamReceipt
 _TASK = re.compile(r"task_[0-9a-f]{32}\Z")
 _CALL = re.compile(r"byq-judgment-[0-9a-f]{32}\Z")
 _MAX_BYTES = 128 * 1024
+_MAX_CONTROL_JOURNAL_BYTES = 16 * 1024 * 1024
 _SCHEMA = "byq-acp-judgment-control-journal.v1"
 _PROVIDER_LIMIT_KEYS = frozenset({"max_calls", "max_input_bytes", "max_total_input_bytes",
                                   "max_output_tokens", "max_total_output_tokens",
@@ -44,7 +45,14 @@ _PROVIDER_PROFILE_KEYS = frozenset({
 
 
 def _provider_limits(value: dict) -> dict:
-    if (not isinstance(value, dict) or set(value) != _PROVIDER_LIMIT_KEYS
+    if not isinstance(value, dict):
+        raise ValueError("closed ACP provider limits are required")
+    if set(value) == _PROVIDER_LIMIT_KEYS | {"max_concurrent"}:
+        if any(item is not None and (type(item) is not int or item <= 0)
+               for item in value.values()):
+            raise ValueError("invalid optional ACP provider limits")
+        return dict(value)
+    if (set(value) != _PROVIDER_LIMIT_KEYS
             or any(type(item) is not int or item <= 0 for item in value.values())
             or value["max_calls"] > 16
             or value["max_input_bytes"] > 8 * 1024 * 1024
@@ -173,16 +181,16 @@ class AcpJudgmentJournal:
             return None
         if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
                 or info.st_uid != os.geteuid() or info.st_nlink != 1
-                or info.st_size > _MAX_BYTES):
+                or info.st_size > _MAX_CONTROL_JOURNAL_BYTES):
             raise AcpJudgmentOutcomeUnknown("judgment control journal is not a private regular file")
         fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as source:
             opened = os.fstat(source.fileno())
             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 raise AcpJudgmentOutcomeUnknown("judgment control journal changed during read")
-            raw = source.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            raise AcpJudgmentOutcomeUnknown("judgment control journal exceeds its bound")
+            raw = source.read(_MAX_CONTROL_JOURNAL_BYTES + 1)
+            if len(raw) > _MAX_CONTROL_JOURNAL_BYTES:
+                raise AcpJudgmentOutcomeUnknown("judgment control journal exceeds its safety bound")
         try:
             value = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeError) as error:
@@ -195,8 +203,11 @@ class AcpJudgmentJournal:
 
     def _write(self, value: dict) -> None:
         raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        if len(raw) > _MAX_BYTES:
-            raise AcpJudgmentOutcomeUnknown("judgment control journal exceeds its bound")
+        if len(raw) > _MAX_CONTROL_JOURNAL_BYTES:
+            raise AcpJudgmentOutcomeUnknown("judgment control journal exceeds its safety bound")
+        if len(raw) > _MAX_BYTES and (value.get("provider_profile") or {}).get("schema_version") != (
+                "byq-acp-judgment-provider-profile.v2"):
+            raise AcpJudgmentOutcomeUnknown("legacy judgment control journal exceeds its bound")
         fd, temporary = tempfile.mkstemp(prefix=".judgment-", dir=self.directory)
         try:
             with os.fdopen(fd, "wb") as stream:
@@ -318,11 +329,13 @@ class AcpJudgmentJournal:
         if not isinstance(public, dict):
             raise ValueError("exact nonsecret ACP provider profile is required")
         reference = public.get("credential_reference")
-        if (set(public) != _PROVIDER_PROFILE_KEYS
+        optional = public.get("schema_version") == "byq-acp-judgment-provider-profile.v2"
+        if (set(public) != (_PROVIDER_PROFILE_KEYS | {"execution_settings"} if optional else _PROVIDER_PROFILE_KEYS)
                 or not isinstance(profile.upstream_credential, str)
                 or not profile.upstream_credential
                 or _contains_secret(public, profile.upstream_credential)
-                or public.get("schema_version") != "byq-acp-judgment-provider-profile.v1"
+                or public.get("schema_version") not in {
+                    "byq-acp-judgment-provider-profile.v1", "byq-acp-judgment-provider-profile.v2"}
                 or not isinstance(reference, dict)
                 or set(reference) != ({"source"} if reference.get("source") == "environment"
                                      else {"source", "profile_id", "profile_version",
@@ -335,36 +348,44 @@ class AcpJudgmentJournal:
                 or any(ord(char) < 32 for char in public["model"])):
             raise ValueError("exact nonsecret ACP provider profile is required")
         limits = _provider_limits(public.get("limits"))
-        named = profile_for_stage(public.get("stage"), profile=public.get("budget_profile_id"))
-        # Whole-root totals scale by the call bound; per-call ceilings are unchanged.
-        named_calls = min(named["max_provider_calls"], named["max_attempts"])
-        ceiling = {
-            "max_calls": named_calls,
-            "max_input_bytes": named["max_input_bytes"],
-            "max_total_input_bytes": named["max_input_bytes"] * named_calls,
-            "max_output_tokens": named["max_output_tokens"],
-            "max_total_output_tokens": named["max_output_tokens"] * named_calls,
-            "max_tool_payload_bytes": named["max_tool_payload_bytes"],
-            "max_total_tool_payload_bytes": named["max_tool_payload_bytes"] * named_calls,
-        }
-        if (any(limits[key] > maximum for key, maximum in ceiling.items())
-                or limits["deadline_at_ms"] > int(time.time() * 1000) + named["deadline_ms"]
-                or (reference["source"] == "user_binding" and (
-                    not isinstance(reference["profile_id"], str)
-                    or re.fullmatch(r"profile_[0-9a-f]{32}", reference["profile_id"]) is None
-                    or not isinstance(reference["credential_id"], str)
-                    or re.fullmatch(r"cred_[0-9a-f]{32}", reference["credential_id"]) is None
-                    or any(type(reference[key]) is not int or reference[key] <= 0
-                           for key in ("profile_version", "credential_version",
-                                       "binding_version"))))):
-            raise ValueError("provider profile exceeds named budget or has invalid credential reference")
+        if optional:
+            from .research_judgment_acp_provider_profile import validate_judgment_settings, judgment_options_limits
+            settings = validate_judgment_settings(public.get("execution_settings"), public["owner_principal"])
+            if public.get("budget_profile_id") != "judgment-user-options.v2":
+                raise ValueError("invalid judgment options profile")
+            named = None
+        else:
+            named = profile_for_stage(public.get("stage"), profile=public.get("budget_profile_id"))
+            # Whole-root totals scale by the call bound; per-call ceilings are unchanged.
+            named_calls = min(named["max_provider_calls"], named["max_attempts"])
+            ceiling = {
+                "max_calls": named_calls,
+                "max_input_bytes": named["max_input_bytes"],
+                "max_total_input_bytes": named["max_input_bytes"] * named_calls,
+                "max_output_tokens": named["max_output_tokens"],
+                "max_total_output_tokens": named["max_output_tokens"] * named_calls,
+                "max_tool_payload_bytes": named["max_tool_payload_bytes"],
+                "max_total_tool_payload_bytes": named["max_tool_payload_bytes"] * named_calls,
+            }
+            if (any(limits[key] > maximum for key, maximum in ceiling.items())
+                    or limits["deadline_at_ms"] > int(time.time() * 1000) + named["deadline_ms"]):
+                raise ValueError("provider profile exceeds named budget")
+        if (reference["source"] == "user_binding" and (
+                not isinstance(reference["profile_id"], str)
+                or re.fullmatch(r"profile_[0-9a-f]{32}", reference["profile_id"]) is None
+                or not isinstance(reference["credential_id"], str)
+                or re.fullmatch(r"cred_[0-9a-f]{32}", reference["credential_id"]) is None
+                or any(type(reference[key]) is not int or reference[key] <= 0
+                       for key in ("profile_version", "credential_version", "binding_version")))):
+            raise ValueError("invalid credential reference")
 
         def save(value):
             if value is None or value.get("phase") not in {"begun", "bound"}:
                 raise AcpJudgmentOutcomeUnknown("judgment provider profile must precede prompt dispatch")
             started_at_ms = value.get("request_started_at_ms")
             if (type(started_at_ms) is not int or started_at_ms <= 0
-                    or limits["deadline_at_ms"] > started_at_ms + named["deadline_ms"]):
+                    or (optional and limits != judgment_options_limits(settings["options"], started_at_ms))
+                    or (not optional and limits["deadline_at_ms"] > started_at_ms + named["deadline_ms"])):
                 raise AcpJudgmentOutcomeUnknown(
                     "provider deadline is not bound to durable request start")
             begin = value["begin"]
@@ -465,8 +486,11 @@ class AcpJudgmentJournal:
                 raise AcpJudgmentOutcomeUnknown("judgment prompt is not active")
             attempts = value.get("provider_attempts", [])
             if not isinstance(attempts, list) or any(not isinstance(row, dict)
-                                                     or row.get("phase") != "completed"
-                                                     for row in attempts):
+                                                     or row.get("phase") == "unknown" for row in attempts):
+                raise AcpJudgmentOutcomeUnknown("previous provider attempt is unknown")
+            optional = "max_concurrent" in limits
+            pending = sum(row.get("phase") == "may_have_dispatched" for row in attempts)
+            if not optional and pending:
                 raise AcpJudgmentOutcomeUnknown("previous provider attempt is unknown")
             if value.get("provider_limits") not in (None, limits):
                 raise AcpJudgmentOutcomeUnknown("provider limits changed within root")
@@ -475,25 +499,35 @@ class AcpJudgmentJournal:
                     route != profile.get("provider_route")
                     or limits != profile.get("limits")):
                 raise AcpJudgmentOutcomeUnknown("provider request differs from frozen root profile")
-            if (now_ms >= limits["deadline_at_ms"]
-                    or len(attempts) >= limits["max_calls"]
-                    or len(body) > limits["max_input_bytes"]
-                    # Every tool schema/result byte is contained in the
-                    # serialized request. Charge the whole request as a safe
-                    # upper bound until each provider shape is measured.
-                    or len(body) > limits["max_tool_payload_bytes"]
-                    or sum(row["input_bytes"] for row in attempts) + len(body)
-                       > limits["max_total_input_bytes"]
-                    or sum(row["tool_payload_upper_bound_bytes"] for row in attempts)
-                       + len(body) > limits["max_total_tool_payload_bytes"]
-                    or declared_output_tokens > limits["max_output_tokens"]
-                    or sum(row["declared_output_tokens"] for row in attempts)
-                       + declared_output_tokens > limits["max_total_output_tokens"]):
+            if optional:
+                from .research_request_gate import _tool_payload_bytes
+                try:
+                    parsed = json.loads(body)
+                    if not isinstance(parsed, dict):
+                        raise ValueError("provider body must be an object")
+                    tool_bytes = _tool_payload_bytes(parsed)
+                except (ValueError, TypeError, UnicodeError, RecursionError) as error:
+                    raise ValueError("invalid judgment provider body") from error
+            else:
+                tool_bytes = len(body)
+            def exceeds(amount, key):
+                return limits[key] is not None and amount > limits[key]
+            if ((limits["deadline_at_ms"] is not None and now_ms >= limits["deadline_at_ms"])
+                    or exceeds(len(attempts) + 1, "max_calls")
+                    or (optional and exceeds(pending + 1, "max_concurrent"))
+                    or exceeds(len(body), "max_input_bytes")
+                    or exceeds(sum(row["input_bytes"] for row in attempts) + len(body), "max_total_input_bytes")
+                    or exceeds(tool_bytes, "max_tool_payload_bytes")
+                    or exceeds(sum(row["tool_payload_upper_bound_bytes"] for row in attempts)
+                               + tool_bytes, "max_total_tool_payload_bytes")
+                    or exceeds(declared_output_tokens, "max_output_tokens")
+                    or exceeds(sum(row["declared_output_tokens"] for row in attempts)
+                               + declared_output_tokens, "max_total_output_tokens")):
                 raise AcpJudgmentOutcomeUnknown("ACP provider request budget exhausted")
             attempt = {"index": len(attempts) + 1, "phase": "may_have_dispatched",
                        "route": route, "request_sha256": digest,
                        "input_bytes": len(body),
-                       "tool_payload_upper_bound_bytes": len(body),
+                       "tool_payload_upper_bound_bytes": tool_bytes,
                        "declared_output_tokens": declared_output_tokens,
                        "at_ms": now_ms}
             value = {**value, "provider_limits": limits,
@@ -519,7 +553,7 @@ class AcpJudgmentJournal:
             if value is None or value.get("phase") != "prompt_may_have_dispatched":
                 raise AcpJudgmentOutcomeUnknown("judgment prompt is not active")
             attempts = value.get("provider_attempts", [])
-            if (not isinstance(attempts, list) or len(attempts) != index
+            if (not isinstance(attempts, list) or index > len(attempts)
                     or attempts[index - 1].get("phase") != "may_have_dispatched"):
                 raise AcpJudgmentOutcomeUnknown("provider attempt is not pending")
             attempt = attempts[index - 1]
@@ -532,14 +566,14 @@ class AcpJudgmentJournal:
                           receipt.actual_input_tokens, receipt.actual_output_tokens,
                           receipt.actual_cache_read_tokens, receipt.actual_cache_write_tokens))
                       and receipt.actual_output_tokens <= attempt["declared_output_tokens"]
-                      and now_ms < limits["deadline_at_ms"])
+                      and (limits["deadline_at_ms"] is None or now_ms < limits["deadline_at_ms"]))
             completed = {**attempt, "phase": "completed" if proved else "unknown",
                          "status": status, "completed_at_ms": now_ms,
                          "actual_input_tokens": (receipt.actual_input_tokens if receipt else "unknown"),
                          "actual_output_tokens": (receipt.actual_output_tokens if receipt else "unknown"),
                          "actual_cache_read_tokens": (receipt.actual_cache_read_tokens if receipt else "unknown"),
                          "actual_cache_write_tokens": (receipt.actual_cache_write_tokens if receipt else "unknown")}
-            value = {**value, "provider_attempts": [*attempts[:-1], completed]}
+            value = {**value, "provider_attempts": [*attempts[:index - 1], completed, *attempts[index:]]}
             self._write(value)
             return completed
 

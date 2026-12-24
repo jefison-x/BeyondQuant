@@ -441,6 +441,57 @@ function appendJsonl(fd, row) {
 }
 
 export const name = 'byq-continuation-budget';
+// ADR-0131. One guard is installed per signed root process. DSH owns the
+// step policy, backoff, cancellation and retry. This hook may only veto it.
+const RECOVERY_READS = new Set([
+  'web_search', 'pdf_read',
+  ...['market_daily', 'market_fund_research', 'market_index_daily', 'market_valuation',
+      'market_fundamentals', 'market_industry_comparison', 'market_macro_releases',
+      'market_session_context', 'market_data_capabilities', 'research_get', 'agent_context', 'agent_roles',
+      'agent_approval_get', 'factor_job_get', 'backtest_task_get', 'ml_training_get']
+    .map(name => 'mcp__byq__byq_' + name),
+]);
+
+// Control records are not business writes, but their completion must be
+// confirmed before retrying a later model step. No control call is replayed.
+const RECOVERY_CONTROL = new Set(['agent_run_start', 'agent_authorize', 'agent_audit']
+  .map(name => 'mcp__byq__byq_' + name));
+
+export function createRecoveryGuard() {
+  const pending = new Map();
+  let remaining = 3;
+  return {
+    beforeTool(name, callId) {
+      if (RECOVERY_CONTROL.has(name)) {
+        if (!callId || pending.has(callId)) remaining = 0;
+        else pending.set(callId, name);
+        return;
+      }
+      // A dispatch intent can precede a lost receipt. Once a write, delegation
+      // or unclassified tool is possible, no later failure can reopen recovery.
+      if (!RECOVERY_READS.has(name)) remaining = 0;
+    },
+    afterTool(name, callId, result, decision) {
+      if (!RECOVERY_CONTROL.has(name)) return;
+      if (pending.get(callId) !== name || result?.isError !== false
+          || decision?.kind !== 'accept') remaining = 0;
+      pending.delete(callId);
+    },
+    async recover({agent, provider, failure, retryPolicy, signal}, next) {
+      if (failure.code !== 'INVALID_TOOL_ARGUMENTS') return next();
+      const header = agent?.session?.header;
+      if (!header || header.parentSession || header.origin || (header.delegationDepth ?? 0) !== 0
+          || provider !== 'deepseek-official' || signal.aborted || pending.size || remaining === 0
+          || retryPolicy?.mode !== 'normal' || retryPolicy.maxRetries !== 3
+          || retryPolicy.retryableCodes?.length !== 1
+          || retryPolicy.retryableCodes[0] !== 'INVALID_TOOL_ARGUMENTS') return;
+      // Reserve before yielding. A cancellation cannot refund a scheduled retry.
+      remaining--;
+      return next();
+    },
+  };
+}
+
 export const inject = ['tools', 'agents'];
 
 export function apply(ctx, config) {
@@ -508,7 +559,7 @@ export function apply(ctx, config) {
         // product root).
         release = agentTools.restrict({ allow: [...ALLOWED_TOOL_NAMES] });
       } catch (error) {
-        if (!/unknown global tool/.test(String(error?.message ?? ''))) throw error;
+        if (!/^tools\.restrict\(\) names unknown (?:inherited tools?|global tool) "/.test(String(error?.message ?? ''))) throw error;
         // ADR-0085: the pinned DSH restrict() can only name global tools, and a
         // restriction filters only what a scope INHERITS (never its own layer).
         // Under the ACP product slot the BYQ MCP tools are Agent-scoped, so
@@ -532,6 +583,17 @@ export function apply(ctx, config) {
       });
     }
     const guard = createToolGuard(config, append);
+    const recovery = isProductExecution(config)
+      && config.executionProfile.profile_id === 'product-turn.deepseek-official.v1'
+      ? createRecoveryGuard() : null;
+    if (recovery) {
+      ctx.on('tools/post-execute', async (exec, result, next) => {
+        const decision = await next();
+        recovery.afterTool(exec.name, exec.callId, result, decision);
+        return decision;
+      }, { prepend: true, global: true });
+      ctx.on('agent/request-error', recovery.recover, { prepend: true, global: true });
+    }
     ctx.effect(() => () => {
       close();
       releaseAllAgentRestrictions();
@@ -540,6 +602,7 @@ export function apply(ctx, config) {
     // dispatch. This untagged root-composition listener shares one request-wide
     // in-memory cap across root and child Agents.
     ctx.on('tools/pre-execute', async (exec, next) => {
+      recovery?.beforeTool(exec.name, exec.callId);
       const decision = guard.beforeExecute(exec);
       if (decision.kind === 'deny') return decision;
       return next();

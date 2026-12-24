@@ -1,0 +1,41 @@
+PASS installed release, Node, lock, runner pins and BYQ module hashes
+PASS installed rc4 continuation guard
+PASS installed ACP product valid
+PASS installed ACP product invalid
+PASS installed ACP product presets
+PASS installed ACP judgment valid
+PASS installed ACP judgment invalid
+PASS installed PDF registration, address guard and skills directory
+PASS isolated ACP recipe delegate-market-research
+PASS isolated ACP recipe delegate-factor-research
+PASS isolated ACP recipe delegate-strategy-research
+PASS isolated ACP recipe delegate-backtest-analysis
+PASS isolated ACP recipe delegate-ml-research
+PASS Chrome opened original conversation while repair pending
+PASS Gateway collected actual rc2 release and retained original registration
+PASS Chrome opened original conversation while repair pending
+PASS Data Worker main loop imported one synthetic daily response and settled verified demand
+POST 503
+PASS pending receipt held, unavailable Adapter preserved unsent follow-up
+READY
+POST 202
+PASS delayed waiting receipt delivered after hint removal
+PASS manual follow-up, late receipt, draft, order and reload
+PASS durable reattachment and ACK before automatic read
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS one verified answer persisted for the original data demand
+PASS one submission, claim, bind and daily read; two AgentRuns, authorizations and audits, six settled ingresses
+Backend authorization and approval suite
+111 passed, 6 deselected, 1 warning in 249.74s (0:04:09)
+Backend ML root scope after role recheck
+1 passed, 34 deselected in 2.90s
+Gateway chat admission and timer
+138 passed, 1 warning in 1.01s
+Adapter focused recovery and lifecycle
+102 passed, 1 warning in 2.15s
+
+MCP TypeScript build and test:component PASS
+Isolated MCP with live Adapter, Backend, PostgreSQL and smoke conversation seed
+Optimization MCP submit, exact-key recovery, scoped read and cancel PASS
+Web evidence MCP live save PASS: trusted version, persisted content/hash, idempotency and producer-field rejection
+MCP contract PASS: initialize, tools, health and bounded analysis schema

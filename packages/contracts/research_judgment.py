@@ -53,11 +53,10 @@ JUDGMENT_ACTIONS = frozenset({
     "draft_strategy", "analyse_backtest_result", "compare_iterations", "select_best_iteration",
 })
 
-# Default per-stage model-call ceiling. ADR-0085 §6: the normal research
-# judgment stage uses at most two model calls (one tool/submission action and
-# one final bounded result). A named stage may raise this only with evidence.
-DEFAULT_MAX_MODEL_CALLS_PER_STAGE = 2
-STAGE_MODEL_CALL_LIMITS = {stage: DEFAULT_MAX_MODEL_CALLS_PER_STAGE for stage in JUDGMENT_STAGES}
+# Stage admissions retain a durable ordinal and identity for audit and deduplication.
+# No implicit numeric execution ceiling is imposed.
+DEFAULT_MAX_MODEL_CALLS_PER_STAGE = None
+STAGE_MODEL_CALL_LIMITS = {stage: None for stage in JUDGMENT_STAGES}
 
 # Closed proposal kinds per stage. A kind names the judgment only; it can never
 # encode a routing target.
@@ -167,7 +166,7 @@ def action_requires_model(action: object) -> bool:
     return action in JUDGMENT_ACTIONS
 
 
-def stage_model_call_limit(stage: str) -> int:
+def stage_model_call_limit(stage: str) -> int | None:
     if stage not in JUDGMENT_STAGES:
         raise ValueError("a deterministic research stage requires zero model calls")
     return STAGE_MODEL_CALL_LIMITS[stage]
@@ -236,7 +235,7 @@ def validate_stage_input(value: object) -> dict[str, object]:
     for field in ("task_id",):
         if not isinstance(value[field], str) or _IDENTITY.fullmatch(value[field]) is None:
             raise ValueError(f"research stage input {field} is invalid")
-    for field in ("plan_version", "task_version", "iteration", "model_call_limit"):
+    for field in ("plan_version", "task_version", "iteration"):
         number = value[field]
         if not isinstance(number, int) or isinstance(number, bool) or number < 1:
             raise ValueError(f"research stage input {field} is invalid")
@@ -347,9 +346,8 @@ def stage_model_call_outcome(
     """The deterministic progress fence for one research-judgment stage.
 
     ``calls_used`` counts the model calls already consumed INCLUDING the call that
-    just returned. A missing durable-progress identity after the FIRST call stops
-    the stage immediately as ``needs_attention/no_durable_progress``: the bound is
-    not a retry budget.
+    just returned. Missing durable progress stops the stage immediately as
+    ``needs_attention/no_durable_progress``. The ordinal is used for audit.
     """
 
     assert_model_turn_allowed(stage)
@@ -358,25 +356,25 @@ def stage_model_call_outcome(
     if durable_progress_identity is not None:
         _digest(durable_progress_identity, "durable_progress_identity")
     limit = stage_model_call_limit(str(stage))
-    progressed = durable_progress_identity is not None
-    if calls_used > limit:
+    if limit is not None and calls_used > limit:
         return {
             "status": "stop", "outcome": "needs_attention", "reason": MODEL_CALL_LIMIT_EXCEEDED,
             "model_calls_used": calls_used, "model_calls_remaining": 0, "continue": False,
         }
-    if calls_used == 1 and not progressed:
+    remaining = None if limit is None else max(0, limit - calls_used)
+    if durable_progress_identity is None:
         return {
             "status": "stop", "outcome": "needs_attention", "reason": NO_DURABLE_PROGRESS,
-            "model_calls_used": calls_used, "model_calls_remaining": limit - calls_used, "continue": False,
+            "model_calls_used": calls_used, "model_calls_remaining": remaining, "continue": False,
         }
-    if calls_used >= limit:
+    if limit is not None and calls_used >= limit:
         return {
             "status": "stop", "outcome": "advance", "reason": "stage_within_model_call_bound",
             "model_calls_used": calls_used, "model_calls_remaining": 0, "continue": False,
         }
     return {
         "status": "continue", "outcome": None, "reason": "durable_progress_observed",
-        "model_calls_used": calls_used, "model_calls_remaining": limit - calls_used, "continue": True,
+        "model_calls_used": calls_used, "model_calls_remaining": remaining, "continue": True,
     }
 
 

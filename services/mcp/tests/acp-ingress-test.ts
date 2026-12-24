@@ -950,6 +950,19 @@ try {
   ].sort(), "private admission IDs and credentials are not tool arguments");
   assert.equal(JSON.stringify(backtestObservedArgs).includes(backendProof), false);
   const backtestObservationId = backtestIngresses[0].body!.mcp_request_id;
+  const beforeAutomaticBacktest = requests.length;
+  const automaticBacktest = await acp.value.callTool({ name: "byq_backtest_task_create",
+    arguments: { ...backtestArgs, idempotency_key: "acp-backtest-auto-wire", execute_after_approval: true } });
+  assert.equal(automaticBacktest.isError, false);
+  const automaticRequests = requests.slice(beforeAutomaticBacktest);
+  const automaticIngress = automaticRequests.find(request => request.path === "/internal/acp/tool-ingress-observe");
+  const automaticClaim = automaticRequests.find(request => request.path === "/v1/research/backtest-tasks");
+  assert.ok(automaticIngress?.body && automaticClaim?.body);
+  assert.equal((automaticIngress.body.arguments as Record<string, unknown>).execute_after_approval, true);
+  assert.deepEqual(automaticClaim.body, automaticIngress.body.arguments,
+    "explicit automatic execution intent must be covered by the exact signed ingress");
+  assert.equal(automaticClaim.headers.get("x-byq-acp-observation-id"), automaticIngress.body.mcp_request_id);
+  assert.equal(automaticClaim.headers.get("authorization"), `Bearer ${backendProof}`);
   const analysisReads = [
     ["summary", 1], ["trades", 2], ["blocked_trades", 3], ["logs", 4],
     ["summary", 5], ["trades", 6], ["blocked_trades", 7], ["logs", 8],
@@ -1347,6 +1360,12 @@ try {
   assert.equal(legacyBacktestClaim.headers.get("x-byq-acp-origin"), null);
   assert.equal(legacyBacktestClaim.headers.get("x-byq-acp-depth"), null);
   assert.equal(legacyBacktestClaim.headers.get("x-byq-acp-observation-id"), null);
+  const beforeLegacyAutomatic = requests.filter(request => request.path === "/v1/research/backtest-tasks").length;
+  const legacyAutomatic = await legacy.value.callTool({ name: "byq_backtest_task_create",
+    arguments: { ...backtestArgs, execute_after_approval: true } });
+  assert.equal(legacyAutomatic.isError, true);
+  assert.equal(requests.filter(request => request.path === "/v1/research/backtest-tasks").length,
+    beforeLegacyAutomatic, "legacy credentials cannot request automatic execution");
 
   console.log("ACP MCP ingress: discovery-only, signed Agent context, generic and specialized durable observation, two-phase settlement and exact bind reconciliation PASS");
 } finally {

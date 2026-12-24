@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 import hashlib
 import threading
@@ -259,11 +260,20 @@ def test_runtime_close_and_untrusted_terminal_events_are_hidden_from_history_and
     )
     monkeypatch.setattr(main, "_product_session", lambda *_a, **_k: session)
     monkeypatch.setattr(main, "_schedule_idle_release", lambda *_a, **_k: None)
-    monkeypatch.setattr(main, "_catalog_request", lambda *_a, **_k: {
-        "conversation": conversation,
-    })
+
+    checked = threading.Event()
+
+    def catalog(*args, **kwargs):
+        # Synchronous catalog I/O must leave the SSE event loop responsive.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        checked.set()
+        return {"conversation": conversation}
+
+    monkeypatch.setattr(main, "_catalog_request", catalog)
     store.close("runtime_1")
     stream = client.get("/v1/workflows/conversation_1/events", headers=headers)
+    assert checked.is_set()
     assert stream.status_code == 200
     assert "session.result" in stream.text
     assert "session.closed" not in stream.text

@@ -127,7 +127,7 @@ def test_original_terminal_recovery_persists_38_then_acknowledges_39(tmp_path, m
     from app.runtime import RuntimeAdapter
     monkeypatch.setenv('BYQ_DSH_ACP_PROCESS_TRANSPORT', 'local')
     monkeypatch.setenv('BYQ_DSH_PROCESS_OWNERSHIP', 'root-turn')
-    adapter = RuntimeAdapter(compatibility_for_release('dsh-v0.2.0-rc.2-acp'))
+    adapter = RuntimeAdapter(compatibility_for_release('dsh-v0.3.0-rc.4-acp'))
     binding = dict(_ORIGINAL['binding'])
     path = tmp_path / 'binding.json'
     path.write_text(json.dumps(binding))

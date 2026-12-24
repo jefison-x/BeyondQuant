@@ -56,8 +56,9 @@ def test_healthz_reports_the_authenticated_entry(monkeypatch):
 
 def test_legacy_sdk_route_authenticates_then_returns_replacement_without_dispatch(monkeypatch):
     client = _client(monkeypatch)
-    calls = _forbid_legacy_dispatch(monkeypatch)
+    # Initialize the normal application before instrumenting request dispatch.
     from app import main
+    calls = _forbid_legacy_dispatch(monkeypatch)
 
     def forbidden_authority(*_args, **_kwargs):
         pytest.fail("retired SDK judgment route attempted Backend admission")
@@ -201,8 +202,8 @@ def test_dedicated_judgment_uses_fixed_acp_family_despite_legacy_env(monkeypatch
     )
 
     assert result == {"status": "synthetic"}
-    assert selected == ["dsh-v0.2.0-rc.2-acp"]
-    assert captured["family"] == "dsh-v0.2.0-rc.2-acp"
+    assert selected == ["dsh-v0.3.0-rc.4-acp"]
+    assert captured["family"] == "dsh-v0.3.0-rc.4-acp"
 
 
 def test_unqualified_acp_root_stays_disabled_before_backend_or_model_dispatch(monkeypatch):

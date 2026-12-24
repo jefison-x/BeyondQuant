@@ -10,7 +10,7 @@ import base64
 import json
 import sys
 
-from .research_judgment_acp_provider_proxy import _send_https
+from .research_judgment_acp_provider_proxy import MAX_WORKER_BODY_BYTES, _send_https
 from .research_judgment_acp_provider_usage import MAX_SSE_BYTES
 from .process_secrecy import require_private_process
 
@@ -35,10 +35,11 @@ def main() -> int:
                 or any(not isinstance(k, str) or not isinstance(v, str)
                        for k, v in payload["headers"].items())
                 or not isinstance(payload["body_b64"], str)
-                or type(payload["deadline_monotonic"]) not in (int, float)):
+                or (payload["deadline_monotonic"] is not None
+                    and type(payload["deadline_monotonic"]) not in (int, float))):
             return 1
         body = base64.b64decode(payload["body_b64"], validate=True)
-        if len(body) > 8 * 1024 * 1024:
+        if len(body) > MAX_WORKER_BODY_BYTES:
             return 1
         response = _send_https(payload["url"], payload["headers"], body,
                                payload["deadline_monotonic"])

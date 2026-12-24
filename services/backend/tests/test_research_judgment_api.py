@@ -74,7 +74,7 @@ def test_internal_admit_then_result_commits_through_the_named_seam(monkeypatch):
                                headers=headers, json={"call_identity": "turn-a"})
         assert admitted.status_code == 200, admitted.text
         admission = admitted.json()
-        assert admission["call_index"] == 1 and admission["model_call_limit"] == 2
+        assert admission["call_index"] == 1 and admission["model_call_limit"] is None
         stage_input = admission["stage_input"]
 
         result = client.post(f"/internal/research-judgment/{task}/result", headers=headers, json={
@@ -100,9 +100,10 @@ def test_internal_admit_then_result_commits_through_the_named_seam(monkeypatch):
                            json={"call_identity": "turn-b"}).json()["call_index"] == 1
         assert client.post(f"/internal/research-judgment/{task}/admit", headers=headers,
                            json={"call_identity": "turn-c"}).json()["call_index"] == 2
-        blocked = client.post(f"/internal/research-judgment/{task}/admit", headers=headers,
-                              json={"call_identity": "turn-d"})
-        assert blocked.status_code == 409
+        third = client.post(f"/internal/research-judgment/{task}/admit", headers=headers,
+                            json={"call_identity": "turn-d"})
+        assert third.status_code == 200 and third.json()["call_index"] == 3
+        assert third.json()["model_call_limit"] is None
     finally:
         store.close()
 
@@ -142,3 +143,16 @@ def test_internal_judgment_requires_the_trusted_consumer(monkeypatch):
                            headers=headers, json={"call_identity": "turn-a"}).status_code == 403
     finally:
         store.close()
+
+
+def test_recovery_inventory_requires_service_bearer_and_boot(monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "RUNTIME_AUTHORITY_TOKEN", "isolated-service")
+    client = _client(monkeypatch, None)
+    path = "/internal/research-judgment/recovery-candidates"
+    assert client.get(path, headers={"x-byq-runtime-boot-id": "a"*32}).status_code == 401
+    headers = {"authorization": "Bearer isolated-service"}
+    assert client.get(path, headers=headers).status_code == 401
+    headers["x-byq-runtime-boot-id"] = "a"*32
+    assert client.get(path + "?after=malformed", headers=headers).status_code == 422

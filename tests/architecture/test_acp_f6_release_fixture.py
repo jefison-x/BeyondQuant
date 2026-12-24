@@ -132,7 +132,7 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
             "COMPOSE_PROJECT_NAME": project, "BYQ_F6_CI_PROJECT": project,
             "BYQ_ACP_ROLE": "adapter", "BYQ_ACP_F6_RELEASE_FIXTURE": "1",
             "BYQ_F6_SYNTHETIC_RUNTIME": "1",
-            "BYQ_DSH_COMPATIBILITY_RELEASE": "dsh-v0.2.0-rc.2-acp",
+            "BYQ_DSH_COMPATIBILITY_RELEASE": "dsh-v0.3.0-rc.4-acp",
             "BYQ_DSH_PROVIDER": "opencode-go-chat", "BYQ_DSH_MODEL": "deepseek-v4.1-flash",
         }
         for retired in (None, "0", "1"):
@@ -167,6 +167,7 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
             "BYQ_CI_SCOPE": scope,
             "BYQ_ACP_PRODUCT_WORKSPACE_ID": "workspace_" + "b" * 32,
             "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME": project + "-acp-product-sessions",
+            "BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME": project + "-acp-approval-receipts",
             "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME": project + "-acp-product-state",
             "BYQ_ACP_PRODUCT_CONTROL_VOLUME_NAME": project + "-acp-product-control",
         }
@@ -174,6 +175,7 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
 
         volume_keys = (
             "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME",
+            "BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME",
             "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME",
             "BYQ_ACP_PRODUCT_CONTROL_VOLUME_NAME",
         )
@@ -212,13 +214,15 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
         f6_volumes = starts[0][1]["volumes"]
         self.assertEqual(f6_volumes, (
             project + "-f6-acp-product-sessions",
+            project + "-f6-acp-approval-receipts",
             project + "-f6-acp-product-state",
             project + "-f6-acp-product-control",
         ))
-        self.assertEqual(len(set(f6_volumes)), 3)
+        self.assertEqual(len(set(f6_volumes)), 4)
         self.assertTrue(set(f6_volumes).isdisjoint(admin_volumes))
         cleanup_source = (ROOT / "scripts/ci/cleanup-resources.sh").read_text(encoding="utf-8")
-        for suffix in ("sessions", "state", "control"):
+        self.assertIn('"$PROJECT-f6-acp-approval-receipts"', cleanup_source)
+        for suffix in ("sessions", "sessions-rc4", "state", "control"):
             self.assertIn(f'"$PROJECT-f6-acp-product-{suffix}"', cleanup_source)
         self.assertIn('resource_is_scope_owned "$kind" "$resource" || return 0', cleanup_source)
         self.assertEqual(starts[1][1]["volumes"], f6_volumes)

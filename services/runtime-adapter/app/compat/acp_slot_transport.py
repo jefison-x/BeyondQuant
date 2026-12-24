@@ -164,6 +164,15 @@ class SlotAcpProcess(_AcpProcess):
         self._reader.start()
         self._initialize()
 
+    @property
+    def clean_process_exit(self) -> bool:
+        # Slot stdin.close sends CANCEL even after a successful session/close.
+        # Runtime independently requires the exact RPC ACK and completed root.
+        receipt = self._cleanup_exit
+        return (receipt is not None and receipt.cleanup_proven
+                and receipt.code == 0 and receipt.signal is None
+                and receipt.reason in {"process_exit", "cancelled"})
+
     def close(self) -> None:
         if self._cleanup_exit is not None:
             return

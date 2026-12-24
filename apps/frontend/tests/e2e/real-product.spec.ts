@@ -738,7 +738,7 @@ test("real Product API My Space credential, binding, policy, and asset import fl
   await settingsNavigation.getByRole("button", { name: /数据库/ }).click();
   await expect(page.getByRole("dialog").getByText("byq_domain", { exact: true })).toBeVisible();
   await settingsNavigation.getByRole("button", { name: /Plugin Center/ }).click();
-  await expect(page.getByText("dsh-v0.2.0-rc.2", { exact: true })).toBeVisible();
+  await expect(page.getByText("dsh-v0.3.0-rc.4", { exact: true })).toBeVisible();
 
   expect([...unexpectedOrigins]).toEqual([]);
   expect(serverErrors).toEqual([]);

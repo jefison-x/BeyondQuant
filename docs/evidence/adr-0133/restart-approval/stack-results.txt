@@ -1,0 +1,20 @@
+PASS interrupted Gateway and Adapter after durable approval claim
+TRAINING_USAGE {"input_tokens": 32, "output_tokens": 20, "cache_read_tokens": 8, "cache_write_tokens": 0, "reasoning_tokens": 0, "model_calls": 4, "unknown_usage_calls": 0, "unverified_usage_roots": 0, "unclassified_input_tokens": 0}
+TRAINING_USAGE {"input_tokens": 48, "output_tokens": 30, "cache_read_tokens": 12, "cache_write_tokens": 0, "reasoning_tokens": 0, "model_calls": 6, "unknown_usage_calls": 0, "unverified_usage_roots": 0, "unclassified_input_tokens": 0}
+PROMPT_ATTEMPT other
+AUTO_PROMPT other
+PROMPT_ATTEMPT timer
+AUTO_PROMPT timer
+COMPLEX_VERIFIED {"id": "ml", "submitted": true, "persisted": true, "answer_confirmed": true, "writes": 1, "approval": "submitted", "completed_results": 1, "successful_proofs": 1, "elapsed_ms": 20512, "failure": null, "tools": [{"tool": "byq_agent_approval_get", "status": "settled", "outcome": "settled", "count": 1}, {"tool": "byq_agent_approval_request", "status": "settled", "outcome": "settled", "count": 1}, {"tool": "byq_ml_training_create", "status": "settled", "outcome": "settled", "count": 2}, {"tool": "byq_ml_training_get", "status": "settled", "outcome": "settled", "count": 2}], "domain_calls": [], "audit": [], "jobs": [{"stage": "training", "status": "completed", "error_code": null}, {"stage": "watch", "status": "confirmed", "error_code": null}], "success": true}
+COMPLEX_SUMMARY passed=1 started=1
+PASS both Adapter process totals match every isolated provider request [4, 6]
+PASS interrupted Gateway and Adapter after durable approval claim
+TRAINING_USAGE {"input_tokens": 32, "output_tokens": 20, "cache_read_tokens": 8, "cache_write_tokens": 0, "reasoning_tokens": 0, "model_calls": 4, "unknown_usage_calls": 0, "unverified_usage_roots": 0, "unclassified_input_tokens": 0}
+TRAINING_USAGE {"input_tokens": 40, "output_tokens": 25, "cache_read_tokens": 10, "cache_write_tokens": 0, "reasoning_tokens": 0, "model_calls": 5, "unknown_usage_calls": 0, "unverified_usage_roots": 0, "unclassified_input_tokens": 0}
+PROMPT_ATTEMPT other
+AUTO_PROMPT other
+PROMPT_ATTEMPT timer
+AUTO_PROMPT timer
+COMPLEX_VERIFIED {"id": "ml", "submitted": true, "persisted": true, "answer_confirmed": true, "writes": 1, "approval": "submitted", "completed_results": 1, "successful_proofs": 1, "elapsed_ms": 18239, "failure": null, "tools": [{"tool": "byq_agent_approval_get", "status": "settled", "outcome": "settled", "count": 1}, {"tool": "byq_agent_approval_request", "status": "settled", "outcome": "settled", "count": 1}, {"tool": "byq_ml_training_create", "status": "settled", "outcome": "settled", "count": 2}, {"tool": "byq_ml_training_get", "status": "settled", "outcome": "settled", "count": 1}], "domain_calls": [], "audit": [], "jobs": [{"stage": "training", "status": "completed", "error_code": null}, {"stage": "watch", "status": "confirmed", "error_code": null}], "success": true}
+COMPLEX_SUMMARY passed=1 started=1
+PASS both Adapter process totals match every isolated provider request [4, 5]

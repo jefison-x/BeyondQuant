@@ -68,6 +68,15 @@ let reconciliationTimer: ReturnType<typeof setTimeout> | null = null;
 let lastStreamEventAt = 0;
 let streamEvidenceUnavailableGeneration = -1;
 const terminalSessionId = ref("");
+let interruptedStreamCursor: number | null = null;
+const persistedOutputs = new Set<number>();
+function rememberOutputs(messages: AgentReplayMessage[]) {
+  for (const message of messages) {
+    if (message.role === "assistant" && typeof message.workflow_sequence === "number") {
+      persistedOutputs.add(message.workflow_sequence);
+    }
+  }
+}
 const softCancelPending = ref(false);
 const softCancelRunId = ref("");
 const activeRunId = ref("");
@@ -263,7 +272,25 @@ function scrollConversation(behavior?: ScrollBehavior) {
 function handleEvent(event: WorkflowTraceEvent, generation: number) {
   if (generation !== conversationGeneration || event.session_id !== agent.activeSessionId) return;
   if (agent.events.some((current) => current.sequence === event.sequence)) return;
+  if (event.kind === "agent.output.delta" && persistedOutputs.has(event.sequence)) return;
   agent.addEvent(event);
+  // A stream can report the retired instance while Gateway is replacing it.
+  // Only a newer, same-conversation reattachment can clear that stream error.
+  if (event.kind === "session.reattached" && interruptedStreamCursor !== null
+      && event.sequence > interruptedStreamCursor && terminalSessionId.value === event.session_id
+      && event.trace_id === activeSession.value?.trace_id) {
+    interruptedStreamCursor = null;
+    terminalSessionId.value = "";
+    if (error.value === terminalSessionMessage) error.value = "";
+    // Finish applying the catalog snapshot before subscribing again.
+    queueMicrotask(() => {
+      if (!viewDisposed && generation === conversationGeneration && event.session_id === agent.activeSessionId
+          && !terminalSessionId.value) {
+        const tail = agent.events.reduce((seq, row) => Math.max(seq, row.sequence), event.sequence);
+        startStream(event.session_id, tail, generation);
+      }
+    });
+  }
   if (event.kind === "session.started") {
     const runId = typeof event.payload.run_id === "string" ? event.payload.run_id : "";
     const laterStart = agent.events.some(current => current.kind === "session.started"
@@ -281,6 +308,7 @@ function handleEvent(event: WorkflowTraceEvent, generation: number) {
     }
   }
   if (event.kind === "session.closed" || (event.kind === "session.cancelled" && event.payload.mode === "hard")) {
+    interruptedStreamCursor = null;
     terminalSessionId.value = event.session_id;
     error.value = terminalSessionMessage;
     stopStream();
@@ -370,6 +398,7 @@ async function refreshDurableHistory(
       if (index < 0) return false;
       remaining.splice(index, 1);
     }
+    rememberOutputs(replay.messages);
     agent.hydrateSession(sessionId, messages, agent.events);
     return true;
   })();
@@ -434,6 +463,16 @@ async function maintainStream(
       }
       if (exc instanceof AgentRequestError && [401, 403, 404, 410].includes(exc.status)) return;
       if (exc instanceof AgentRequestError && terminalSessionCodes.has(exc.code ?? "")) {
+        if (exc.code === "agent_session_interrupted") {
+          const newer = agent.events.find(event => event.kind === "session.reattached"
+            && event.session_id === sessionId && event.trace_id === activeSession.value?.trace_id
+            && event.sequence > cursor);
+          if (newer) {
+            cursor = newer.sequence;
+            continue;
+          }
+          interruptedStreamCursor = cursor;
+        }
         terminalSessionId.value = sessionId;
         error.value = terminalSessionMessage;
         stopReconciliation();
@@ -483,6 +522,8 @@ async function openSession(sessionId: string, updateRoute = true, strictRequest 
   localRunStartedAt.value = ""; stopping.value = false;
   softCancelPending.value = false; softCancelRunId.value = ""; activeRunId.value = "";
   terminalSessionId.value = "";
+  interruptedStreamCursor = null;
+  persistedOutputs.clear();
   if (strictRequest) {
     requestedSessionUnavailable.value = true;
     agent.clearActiveSession();
@@ -495,6 +536,7 @@ async function openSession(sessionId: string, updateRoute = true, strictRequest 
     if (generation !== conversationGeneration) return;
     requestedSessionUnavailable.value = false;
     agent.replaceSession({ ...replay.conversation, session_id: sessionId });
+    rememberOutputs(replay.messages);
     agent.hydrateSession(sessionId, replayMessages(replay.messages, replay.events), replay.events);
     for (const event of [...replay.events].sort((left, right) => left.sequence - right.sequence)) {
       if (event.kind === "session.started") {
@@ -552,6 +594,8 @@ function startNewSession(preservePrompt = false) {
   requestedSessionUnavailable.value = false;
   softCancelPending.value = false; softCancelRunId.value = ""; activeRunId.value = "";
   terminalSessionId.value = "";
+  interruptedStreamCursor = null;
+  persistedOutputs.clear();
   agent.clearActiveSession();
   if (!preservePrompt) prompt.value = "";
 }
@@ -674,7 +718,8 @@ function navigateCard(event: WorkflowCardEvent) {
 
 async function send(value = prompt.value) {
   const content = value.trim();
-  if (!content || busy.value || loading.value || requestedSessionUnavailable.value || runActive.value || softCancelPending.value) return;
+  // A late initial catalog can still change the target conversation.
+  if (!initialized.value || !content || busy.value || loading.value || requestedSessionUnavailable.value || runActive.value || softCancelPending.value) return;
   if (agent.activeSessionId && terminalSessionId.value === agent.activeSessionId) {
     error.value = terminalSessionMessage;
     return;
@@ -711,6 +756,7 @@ async function send(value = prompt.value) {
     if (!stillCurrent()) return;
     if (exc instanceof AgentRequestError && terminalSessionCodes.has(exc.code ?? "")
         && agent.activeSessionId === pendingSession) {
+      interruptedStreamCursor = null;
       terminalSessionId.value = pendingSession;
       stopStream();
       stopReconciliation();
@@ -1014,7 +1060,7 @@ onBeforeUnmount(() => {
           title="停止本轮"
           @click="stopCurrentRun"
         ><span class="stop-square" aria-hidden="true"></span></el-button>
-        <el-button v-else class="composer-action" type="primary" :loading="busy" :disabled="!prompt.trim() || loading || requestedSessionUnavailable || sessionContinuationBlocked" @click="send()">发送</el-button>
+        <el-button v-else class="composer-action" type="primary" :loading="busy" :disabled="!initialized || !prompt.trim() || loading || requestedSessionUnavailable || sessionContinuationBlocked" @click="send()">发送</el-button>
       </form>
     </footer>
     <el-drawer v-model="activityOpen" title="活动与执行上下文" size="min(440px, 92vw)">

@@ -1,0 +1,4 @@
+PASS policy denial after approval prevents dispatch before restoration
+PASS approved ML dispatch: no Adapter, denied invalid scopes, three concurrent deliveries, lost ACK and replay
+PASS confirmed business receipt repairs uncommitted approval status without re-execution
+PASS automatic domain contract probe: one training run, confirmed watch, validated model

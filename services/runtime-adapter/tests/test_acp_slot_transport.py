@@ -256,8 +256,17 @@ def test_initialize_failure_keeps_exact_scope_and_close_drains_after_reader_exit
     compat.acknowledge_slot(None)
 
 
+@pytest.mark.parametrize(("receipt", "clean"), [
+    (RunnerExit(0, None, "cancelled", "proven"), True),
+    (RunnerExit(0, None, "process_exit", "proven"), True),
+    (RunnerExit(None, 15, "cancelled", "proven"), False),
+    (RunnerExit(1, None, "process_exit", "proven"), False),
+    (RunnerExit(0, None, "deadline", "proven"), False),
+    (RunnerExit(0, None, "transport_lost", "proven"), False),
+    (RunnerExit(0, None, "protocol_error", "proven"), False),
+])
 def test_exact_ack_before_cleanup_is_idempotent_and_cleanup_releases_slot(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, receipt, clean,
 ):
     cwd = tmp_path / SCOPE["cwd_leaf"]
     cwd.mkdir(mode=0o700)
@@ -275,7 +284,9 @@ def test_exact_ack_before_cleanup_is_idempotent_and_cleanup_releases_slot(
     compat.acknowledge_slot(harness)
     assert harness.slot_scope is None
     assert registry.lease_after_start
+    monkeypatch.setattr(session, "cancel", lambda: session.events.put(receipt))
     compat.close(harness)
+    assert harness.clean_process_exit is clean
     transport.close()
 
     assert registry.ack_calls == 1

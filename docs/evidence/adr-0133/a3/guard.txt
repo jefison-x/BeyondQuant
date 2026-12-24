@@ -1,0 +1,27 @@
+✔ profile limits and DSH plugin dependencies are closed request scope (1.28949ms)
+✔ seventeenth tool dispatch is denied before dispatch, with exact journal facts (0.854009ms)
+✔ unknown tools are denied before admission and stop the owned agent drivers (0.255131ms)
+✔ pre-cancelled DSH execution never reaches allow and poisons this request (0.229812ms)
+✔ expired request deadline denies tool dispatch before journal admission (1.620007ms)
+✔ journal failure denies and cancels rather than dispatching or replaying (0.279021ms)
+✔ ADR-0085: Agent-scoped MCP tools fall back to an empty global restriction (0.744402ms)
+✔ production plugin restricts each published Agent scope and keeps one shared dispatch cap (1.409022ms)
+✔ v1 money grants and widened or malformed profile carriers fail closed (4.055737ms)
+✔ ordinary product options v2 leaves tool count and time unbounded when unset (1.491784ms)
+✔ ordinary product options v2 enforces only an explicit tool-call limit (0.476304ms)
+✔ ordinary product options v2 rejects unknown or mismatched parameter bindings (0.386637ms)
+✔ ADR-0106 count-only counts every tool (generic included) and blocks the seventeenth (0.532383ms)
+✔ count-only requires an explicit product-turn.v1 identity and never downgrades (0.529626ms)
+✔ official task-ready guard binds its finite Messages profile and preserves tool restrictions (4.614619ms)
+✔ task-ready-options v2 keeps the restricted F6 tools and leaves null limits unbounded (2.51677ms)
+✔ task-ready-options v2 enforces explicit tool count and fails closed on cancel or storage errors (1.329825ms)
+✔ task-ready-options v2 rejects profile, route, tool, option, limit, and identity tampering (1.314773ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 33.704931
+PASS reserved root catalog and invalid reservation controls

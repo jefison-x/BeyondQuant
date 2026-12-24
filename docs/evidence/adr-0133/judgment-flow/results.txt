@@ -1,0 +1,33 @@
+model 1 7
+model 2 7
+model 3 7
+model 4 7
+model 5 7
+success 200 completed None None
+PASS success completed completed additional model requests on readback=0
+model 1 7
+model 2 7
+recorded cancel
+cancel 200 settled cancelled_after_dispatch None
+PASS cancel settled cancelled additional model requests on readback=0
+model 1 7
+model 2 7
+recorded revoke
+revoke 200 settled outcome_unknown None
+PASS revoke settled interrupted additional model requests on readback=0
+model 1 7
+model 2 7
+PASS automatic startup refused invalid cleanup proof
+no-proof 503 None None {'code': 'research_judgment_acp_failed_closed', 'kind': 'AcpJudgmentOutcomeUnknown'}
+PASS no transfer or ACK without signed cleanup
+interrupted after-transfer
+interrupted after-settle
+PASS automatic Adapter startup recover
+PASS recover settled interrupted additional model requests on readback=0
+model 1 7
+model 2 7
+interrupted after-result
+PASS retained next stage waiting_for_strategy_approval
+PASS plan advanced before recovery, unchanged result/plan/call index and one admission
+PASS automatic Adapter startup recover-result
+PASS recover-result completed completed additional model requests on readback=0

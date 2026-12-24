@@ -98,7 +98,7 @@ def test_stage_input_is_read_only_bounded_and_refuses_deterministic_stages():
                    references={"backtest_result": {"backtest_result": "artifact_" + "c" * 32}})
         value = store.get_research_stage_input(task, trusted_context=context)
         assert value["stage"] == "backtest_analysis"
-        assert value["model_call_limit"] == 2
+        assert value["model_call_limit"] is None
         assert all(tool in {"byq_agent_context", "byq_research_get", "byq_research_stage_input_get",
                             "byq_backtest_task_get", "byq_backtest_analysis_get"}
                    for tool in value["allowed_tools"])
@@ -118,17 +118,17 @@ def test_stage_input_is_read_only_bounded_and_refuses_deterministic_stages():
 # Durable admission: authoritative count, replay, bound, concurrency
 # --------------------------------------------------------------------------- #
 
-def test_admission_derives_count_and_rejects_the_third_call():
+def test_admission_derives_count_without_implicit_limit():
     store, task, context = _setup()
     try:
         _seed_plan(store, task, "backtest_analysis")
         first = store.admit_research_stage_call(task, {"call_identity": "turn-a"}, trusted_context=context)
-        assert first["call_index"] == 1 and first["model_call_limit"] == 2
+        assert first["call_index"] == 1 and first["model_call_limit"] is None
         assert first["stage_input"]["stage"] == "backtest_analysis"
         second = store.admit_research_stage_call(task, {"call_identity": "turn-b"}, trusted_context=context)
         assert second["call_index"] == 2
-        with pytest.raises(StageModelCallLimitExceeded):
-            store.admit_research_stage_call(task, {"call_identity": "turn-c"}, trusted_context=context)
+        third = store.admit_research_stage_call(task, {"call_identity": "turn-c"}, trusted_context=context)
+        assert third["call_index"] == 3 and third["model_call_limit"] is None
     finally:
         store.close()
 
@@ -147,7 +147,7 @@ def test_admission_replay_is_free_and_identity_bound():
         store.close()
 
 
-def test_concurrent_admission_never_exceeds_two():
+def test_concurrent_admission_assigns_unique_ordinals():
     store, task, context = _setup()
     try:
         _seed_plan(store, task, "backtest_analysis")
@@ -164,8 +164,8 @@ def test_concurrent_admission_never_exceeds_two():
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(_admit, range(4)))
-        assert sorted(item for item in results if item is not None) == [1, 2]
-        assert sum(1 for item in results if item is None) == 2
+        assert sorted(item for item in results if item is not None) == [1, 2, 3, 4]
+        assert all(item is not None for item in results)
     finally:
         store.close()
 
@@ -226,7 +226,7 @@ def test_first_completed_check_without_progress_fences_atomically():
         store.close()
 
 
-def test_authoritative_artifact_progress_allows_the_second_call_then_stops():
+def test_missing_progress_after_second_call_stops():
     store, task, context = _setup()
     try:
         _seed_plan(store, task, "backtest_analysis")
@@ -242,9 +242,10 @@ def test_authoritative_artifact_progress_allows_the_second_call_then_stops():
         second = store.record_research_stage_progress(
             task, {"call_identity": "turn-b", "durable_evidence": {"kind": "none"}},
             trusted_context=context)
-        assert second["status"] == "stop" and second["outcome"] == "advance"
-        assert second["plan_moved_to_needs_attention"] is False
-        with pytest.raises(StageModelCallLimitExceeded):
+        assert second["status"] == "stop" and second["outcome"] == "needs_attention"
+        assert second["reason"] == "no_durable_progress"
+        assert second["plan_moved_to_needs_attention"] is True
+        with pytest.raises(ModelTurnNotAllowed):
             store.admit_research_stage_call(task, {"call_identity": "turn-c"}, trusted_context=context)
     finally:
         store.close()
@@ -558,15 +559,14 @@ def test_stage_call_retry_after_interruption_reuses_the_same_attempt_identity():
             "SELECT COUNT(*) AS c FROM research_judgment_stage_calls WHERE task_id = :t",
             {"t": task})["c"]
         assert count == 1
-        # A fresh identity (the defect) would consume the second slot and a third
-        # would be refused; this records the failure mode the retry-stable identity
-        # avoids.
+        # A fresh identity consumes a new ordinal. Reusing the original identity
+        # is required for idempotent retry.
         second = store.admit_research_stage_call(
             task, {"call_identity": "byq-judgment-second"}, trusted_context=context)
         assert second["call_index"] == 2
-        with pytest.raises(StageModelCallLimitExceeded):
-            store.admit_research_stage_call(
-                task, {"call_identity": "byq-judgment-third"}, trusted_context=context)
+        third = store.admit_research_stage_call(
+            task, {"call_identity": "byq-judgment-third"}, trusted_context=context)
+        assert third["call_index"] == 3
     finally:
         store.close()
 
@@ -659,5 +659,25 @@ def test_forged_or_stale_attempt_binding_cannot_consume_budget():
             "SELECT COUNT(*) AS c FROM research_judgment_stage_calls WHERE task_id = :t",
             {"t": task})["c"]
         assert after == before == 1
+    finally:
+        store.close()
+
+
+def test_backtest_progress_cannot_reuse_a_result_finished_before_admission(monkeypatch):
+    from app import research_judgment
+
+    store = ResearchStore()
+    try:
+        task = {"task_id": "task_" + "a" * 32, "owner_principal": "owner"}
+        admission = {"admitted_at": "2026-12-23T12:00:00+00:00"}
+        job = {"job_id": "backtest_" + "b" * 32, "status": "completed",
+               "result_artifact_id": "artifact_" + "c" * 32,
+               "finished_at": "2026-12-23T11:00:00+00:00"}
+        monkeypatch.setattr(research_judgment, "fetch_one", lambda *args: job)
+        evidence = {"kind": "backtest_job", "id": job["job_id"]}
+        with pytest.raises(ValueError, match="predates"):
+            store._derive_progress_identity(None, task, {}, admission, evidence)
+        job["finished_at"] = "2026-12-23T13:00:00+00:00"
+        assert store._derive_progress_identity(None, task, {}, admission, evidence).startswith("sha256:")
     finally:
         store.close()

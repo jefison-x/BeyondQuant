@@ -175,6 +175,19 @@ def validate_product_turn_execution_profile(value: object) -> dict:
     return expected
 
 
+def official_product_retry_policy(*, interactive: bool) -> dict:
+    """ADR-0131. The native limit covers one step. The root guard spans steps."""
+    if interactive is True:
+        return {"mode": "normal", "maxRetries": 3, "retryableCodes": ["INVALID_TOOL_ARGUMENTS"]}
+    return {"mode": "normal", "maxRetries": 0}
+
+
+def valid_official_product_retry_policy(value: object) -> bool:
+    return (isinstance(value, dict) and type(value.get("maxRetries")) is int
+            and value in (official_product_retry_policy(interactive=False),
+                          official_product_retry_policy(interactive=True)))
+
+
 def official_product_turn_execution_profile(
     options: object, *, revision: int, owner_principal: str, session_id: str,
     trace_id: str, root_run_id: str, runtime_boot_id: str,

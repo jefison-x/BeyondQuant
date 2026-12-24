@@ -1,0 +1,18 @@
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS existing primary, marker and public trace without handoff file
+PASS rejected predecessor mismatches 15
+PASS rejected incomplete, shifted, duplicate, ended and failed traces
+PASS repeated migration did not rewrite the binding
+PASS stopping staged Adapter before recovery ACK
+PASS separate Gateway restored 2 registered session(s) via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original R17 while SignalJob pending
+READY
+PASS sibling retained S22 with neither R17 nor R18
+BROWSER PASS: automatic answer, no new turn, reload retained both; data hint not observed
+PASS Gateway scheduled and settled original reservation once
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once

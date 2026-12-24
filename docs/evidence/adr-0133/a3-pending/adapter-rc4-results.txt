@@ -1,0 +1,7 @@
+PASS withdrawal after committed ingress blocks the in-flight business read
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read first
+PASS missing/wrong service identity, assignment injection, stale boot and epoch denied
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant
+PASS BYQ identity plugin issued child tokens, allowed only assigned read second
+PASS research cancellation blocks access and automatically revokes the task grant

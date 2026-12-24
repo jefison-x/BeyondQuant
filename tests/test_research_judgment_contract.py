@@ -65,7 +65,7 @@ def stage_input(stage: str, *, iteration: int = 1, **overrides):
         "proposal_kinds": sorted(STAGE_PROPOSAL_KINDS[stage]),
         "evidence": [{"kind": "backtest_result", "id": "artifact_" + "c" * 32,
                       "summary": "bounded metric summary"}],
-        "allowed_tools": sorted(STAGE_ALLOWED_TOOLS[stage]), "model_call_limit": 2,
+        "allowed_tools": sorted(STAGE_ALLOWED_TOOLS[stage]), "model_call_limit": None,
         "escalation_allowed": True,
     }
     value.update(overrides)
@@ -260,30 +260,20 @@ class CommitReducerTests(unittest.TestCase):
 
 
 class ModelCallFenceTests(unittest.TestCase):
-    def test_default_two_call_bound_and_first_check_no_progress_fence(self) -> None:
-        first_no_progress = stage_model_call_outcome(
+    def test_default_unbounded_and_no_progress_fence(self) -> None:
+        first = stage_model_call_outcome(
             stage="backtest_analysis", calls_used=1, durable_progress_identity=None)
-        self.assertEqual((first_no_progress["status"], first_no_progress["reason"]),
-                         ("stop", NO_DURABLE_PROGRESS))
-        self.assertEqual(first_no_progress["outcome"], "needs_attention")
-        self.assertEqual(first_no_progress["model_calls_remaining"], 1)
-        self.assertFalse(first_no_progress["continue"])
-
-        first_progress = stage_model_call_outcome(
-            stage="backtest_analysis", calls_used=1, durable_progress_identity=DIGEST_A)
-        self.assertTrue(first_progress["continue"])
-        self.assertEqual(first_progress["model_calls_remaining"], 1)
-
-        second = stage_model_call_outcome(
-            stage="backtest_analysis", calls_used=2, durable_progress_identity=DIGEST_B)
-        self.assertFalse(second["continue"])
-        self.assertEqual(second["model_calls_used"], 2)
-
-        exceeded = stage_model_call_outcome(
-            stage="backtest_analysis", calls_used=3, durable_progress_identity=DIGEST_B)
-        self.assertEqual((exceeded["status"], exceeded["reason"]),
-                         ("stop", "model_call_limit_exceeded"))
-        self.assertEqual(exceeded["outcome"], "needs_attention")
+        self.assertEqual((first["status"], first["reason"]), ("stop", NO_DURABLE_PROGRESS))
+        self.assertEqual(first["outcome"], "needs_attention")
+        self.assertIsNone(first["model_calls_remaining"])
+        for count in (1, 2, 3, 100):
+            progress = stage_model_call_outcome(
+                stage="backtest_analysis", calls_used=count, durable_progress_identity=DIGEST_A)
+            self.assertTrue(progress["continue"])
+            self.assertIsNone(progress["model_calls_remaining"])
+        last = stage_model_call_outcome(
+            stage="backtest_analysis", calls_used=100, durable_progress_identity=None)
+        self.assertEqual(last["reason"], NO_DURABLE_PROGRESS)
 
     def test_deterministic_stage_has_zero_model_calls(self) -> None:
         for stage in DETERMINISTIC_STAGES:

@@ -101,7 +101,7 @@ def _server(tmp_path: Path, code: str) -> tuple[slot.ProductSlotServer, threadin
     assert slot._helpers._read_no_new_privs(os.getpid()) is True
     uid, gid = os.geteuid(), os.getegid()
     control_dir = tmp_path / "control"
-    base = tmp_path / "dsh-sessions" / "dsh-v0.2.0-rc.2-acp"
+    base = tmp_path / "dsh-sessions" / "dsh-v0.3.0-rc.4-acp"
     slot._prepare_root_directory(base, uid=uid, gid=gid, mode=0o710)
     try:
         server = slot.ProductSlotServer(
@@ -419,7 +419,7 @@ def test_workspace_cwd_is_canonical_and_group_specific(tmp_path: Path,
     try:
         assert (tmp_path / "control" / "ready").read_text(encoding="ascii") == WORKSPACE + "\n"
         scope = _scope(cwd_leaf="session-c")
-        expected = tmp_path / "dsh-sessions" / "dsh-v0.2.0-rc.2-acp" / WORKSPACE / scope["cwd_leaf"]
+        expected = tmp_path / "dsh-sessions" / "dsh-v0.3.0-rc.4-acp" / WORKSPACE / scope["cwd_leaf"]
         root_info = os.stat(server.session_root)
         assert root_info.st_gid == os.getegid()
         assert stat.S_IMODE(root_info.st_mode) == 0o770
@@ -622,6 +622,7 @@ def test_child_environment_forces_runner_runtime_root_and_drops_authority(
     home.mkdir()
     env = {
         "BYQ_DSH_RUNTIME_ROOT": "/evil-attacker-root",
+        "NARB_DISABLE_NATIVE_CACHE": "0",
         "BYQ_RUNTIME_AUTHORITY_TOKEN": "authority",
         "DEEPSEEK_API_KEY_UPSTREAM": "search",
         "BYQ_WORKSPACE_ID": "workspace-team-a",
@@ -637,6 +638,7 @@ def test_child_environment_forces_runner_runtime_root_and_drops_authority(
     child = slot._minimal_child_environment(
         env, home, tmp_path / "sessions", Path("/opt/dsh-runtime"))
     assert child["BYQ_DSH_RUNTIME_ROOT"] == "/opt/dsh-runtime"
+    assert child["NARB_DISABLE_NATIVE_CACHE"] == "1"
     assert "BYQ_RUNTIME_AUTHORITY_TOKEN" not in child
     assert "DEEPSEEK_API_KEY_UPSTREAM" not in child
     assert "DEEPSEEK_SEARCH_API_KEY" not in child
@@ -826,6 +828,8 @@ def _task_ready_options_overlay(options=None, *, revision=4, root="a" * 32,
             "models": [model_config],
         }
         provider_route = {"id": "llm-pi-ai", "disabled": True}
+        route_selection = {"id": "acp", "config": {
+            "provider": OFFICIAL_PROVIDER, "model": OFFICIAL_MODEL}}
     else:
         default_config = {} if output_cap is None else {"maxTokens": output_cap}
         provider_route = {"id": "llm-pi-ai", "config": {"providers": {"opencode-go-chat": {
@@ -836,12 +840,16 @@ def _task_ready_options_overlay(options=None, *, revision=4, root="a" * 32,
             "headers": {"x-opencode-session": "123e4567-e89b-42d3-a456-426614174000"},
             "models": [model_config],
         }}}}
+        route_selection = None
     overlay = [
         {"id": "web-search-deepseek", "disabled": True},
         {"id": "tool-web", "disabled": True},
         {"id": "llm-deepseek", "config": default_config},
         provider_route,
-        {"insert": [{"id": "byq-continuation-budget",
+    ]
+    if route_selection is not None:
+        overlay.append(route_selection)
+    overlay.append({"insert": [{"id": "byq-continuation-budget",
                      "name": "file:///opt/byq/runtime/byq-continuation-budget.js",
                      "config": {
                          "guardMode": "task-ready-options",
@@ -851,7 +859,7 @@ def _task_ready_options_overlay(options=None, *, revision=4, root="a" * 32,
                          "executionProfile": profile,
                          "requestLimits": limits,
                      }}]},
-    ]
+    )
     return base64.b64encode(json.dumps(
         overlay, sort_keys=True, separators=(",", ":")).encode()).decode(), overlay
 
@@ -897,6 +905,77 @@ def test_ordinary_v2_profile_omits_implicit_output_cap_and_keeps_total_only_decl
         bad, sort_keys=True, separators=(",", ":")).encode()).decode()
     with pytest.raises(slot.ProductSlotError, match="ordinary output parameter"):
         slot._validate_guard(bad_b64)
+
+
+def test_official_ordinary_guard_selects_route_before_session_new():
+    import base64
+    from packages.contracts.agent_execution_options import default_agent_execution_options
+    from packages.contracts.product_turn_request import (
+        OFFICIAL_PRODUCT_TURN_MODEL, OFFICIAL_PRODUCT_TURN_PROVIDER,
+        official_product_turn_execution_profile,
+        product_turn_execution_limits, product_turn_execution_output_cap,
+    )
+
+    scope = _scope()
+    profile = official_product_turn_execution_profile(
+        default_agent_execution_options(), revision=4,
+        owner_principal=scope["owner_principal"], session_id=scope["session_id"],
+        trace_id=scope["trace_id"], root_run_id=scope["root_run_id"],
+        runtime_boot_id=scope["runtime_boot_id"], runtime_generation=scope["generation_id"],
+    )
+    model = {"id": OFFICIAL_PRODUCT_TURN_MODEL}
+    output_cap = product_turn_execution_output_cap(profile["options"])
+    if output_cap is not None:
+        model["maxTokens"] = output_cap
+    overlay = [
+        {"id": "llm-deepseek", "config": {
+            "apiKeyEnv": "DEEPSEEK_API_KEY", "baseURL": "http://172.31.7.9:41337",
+            "retryPolicy": {"mode": "normal", "maxRetries": 3,
+                            "retryableCodes": ["INVALID_TOOL_ARGUMENTS"]}, "models": [model]}},
+        {"id": "llm-pi-ai", "disabled": True},
+        {"id": "acp", "config": {
+            "provider": OFFICIAL_PRODUCT_TURN_PROVIDER,
+            "model": OFFICIAL_PRODUCT_TURN_MODEL}},
+        {"insert": [{"id": "byq-continuation-budget",
+                     "name": "file:///opt/byq/runtime/byq-continuation-budget.js",
+                     "config": {"guardMode": "ordinary-options",
+                                "executionProfile": profile,
+                                "requestLimits": product_turn_execution_limits(profile["options"])}}]},
+    ]
+    assert overlay[2] == {"id": "acp", "config": {
+        "provider": OFFICIAL_PRODUCT_TURN_PROVIDER,
+        "model": OFFICIAL_PRODUCT_TURN_MODEL,
+    }}
+    encoded = base64.b64encode(json.dumps(
+        overlay, sort_keys=True, separators=(",", ":")).encode()).decode()
+    assert slot._validate_guard(encoded)[2] == overlay[2]
+    request, challenge = _signed_start(deadline_at_ms=None, guard_b64=encoded, env=_environment(scope))
+    _scope_result, _env, deadline, _nonce, _guard, _binding = (
+        slot._ProductRequestHandler._validate_start(request, challenge, SECRET))
+    assert deadline is None
+
+    for key, prefix in (("BYQ_RESEARCH_DATA_CONTINUATION_ID", "rdcontinuation_"),
+                        ("BYQ_CONTINUATION_RESERVATION_ID", "continuation_")):
+        request, challenge = _signed_start(
+            deadline_at_ms=None, guard_b64=encoded,
+            env={**_environment(scope), key: prefix + "b" * 32})
+        with pytest.raises(slot.ProductSlotError, match="background execution"):
+            slot._ProductRequestHandler._validate_start(request, challenge, SECRET)
+
+    for change in ({"maxRetries": 3.0}, {"maxRetries": 4}, {"mode": "always"},
+                   {"retryableCodes": ["INVALID_TOOL_ARGUMENTS", "TRANSPORT"]},
+                   {"retryableCodes": ["EMPTY_RESPONSE"]}, {"backoff": {}}):
+        altered = json.loads(json.dumps(overlay))
+        altered[0]["config"]["retryPolicy"].update(change)
+        with pytest.raises(slot.ProductSlotError):
+            slot._validate_guard(base64.b64encode(json.dumps(
+                altered, sort_keys=True, separators=(",", ":")).encode()).decode())
+
+    overlay[2]["config"]["provider"] = "opencode-go-chat"
+    malformed = base64.b64encode(json.dumps(
+        overlay, sort_keys=True, separators=(",", ":")).encode()).decode()
+    with pytest.raises(slot.ProductSlotError, match="provider selection"):
+        slot._validate_guard(malformed)
 
 
 def test_ordinary_runner_start_has_no_default_deadline_and_honors_only_user_runtime(monkeypatch):
@@ -1011,7 +1090,9 @@ def test_task_ready_official_guard_binds_messages_route_options_and_exact_key():
         "models": [{"id": OFFICIAL_MODEL}],
     }
     assert validated[3] == {"id": "llm-pi-ai", "disabled": True}
-    profile = validated[4]["insert"][0]["config"]["executionProfile"]
+    assert validated[4] == {"id": "acp", "config": {
+        "provider": OFFICIAL_PROVIDER, "model": OFFICIAL_MODEL}}
+    profile = validated[5]["insert"][0]["config"]["executionProfile"]
     assert (profile["profile_id"], profile["provider"], profile["model"]) == (
         OFFICIAL_PROFILE_ID, OFFICIAL_PROVIDER, OFFICIAL_MODEL)
 
@@ -1026,6 +1107,7 @@ def test_task_ready_official_guard_binds_messages_route_options_and_exact_key():
         (lambda value: value[2]["config"].update({"apiKeyEnv": "OPENCODE_API_KEY"})),
         (lambda value: value[3].update({"disabled": False})),
         (lambda value: value[3].update({"disabled": 1})),
+        (lambda value: value[4]["config"].update({"provider": "opencode-go-chat"})),
         (lambda value: value[2]["config"]["models"][0].update({"id": "deepseek-chat"})),
         (lambda value: value[2]["config"].update({"upstream": "https://api.deepseek.com"})),
     ):
@@ -1101,3 +1183,16 @@ def test_task_ready_start_honors_only_explicit_user_runtime(monkeypatch):
     with pytest.raises(slot.ProductSlotError, match="deadline is missing"):
         slot._ProductRequestHandler._validate_start(
             missing_deadline, missing_challenge, SECRET)
+
+
+def test_product_data_continuation_selector_is_exact_and_exclusive() -> None:
+    scope = _scope()
+    env = {**_environment(scope), "BYQ_RESEARCH_DATA_CONTINUATION_ID": "rdcontinuation_" + "a" * 32}
+    assert slot.validate_product_environment(env, scope) == env
+    for extra in (
+        {"BYQ_RESEARCH_DATA_CONTINUATION_ID": "continuation_" + "a" * 32},
+        {"BYQ_RESEARCH_DATA_CONTINUATION_ID": "rdcontinuation_" + "a" * 31},
+        {"BYQ_CONTINUATION_RESERVATION_ID": "continuation_" + "b" * 32},
+    ):
+        with pytest.raises(slot.ProductSlotContractError):
+            slot.validate_product_environment({**env, **extra}, scope)

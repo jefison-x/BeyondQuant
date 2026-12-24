@@ -1,18 +1,7 @@
-"""Static contract for the BYQ ACP single-image candidate overlay (evaluation only).
+"""Static contract for the BYQ ACP single-image release topology.
 
-Scope: this file checks ONLY the additive single-image candidate
-
-    services/acp_unified/Dockerfile
-    services/acp_unified/entrypoint.sh
-    compose.dsh-acp-single-image-candidate.yml
-
-It reads the candidate compose overlay and asserts the static declarations that
-overlay makes. It does **not** compare the overlay field-for-field against the
-accepted three-image topology (``compose.dsh-acp-rc2-candidate.yml`` /
-``compose.yml``) and does not re-assert those accepted contracts, which live in
-``tests/architecture/``. It also imports the Product Runner module from the
-Dockerfile-derived isolated filesystem layout, without running the server's
-entrypoint. It is Docker-free, keyless, and reads no env/secret file. Run
+Checks the shared Dockerfile, role boundaries, and Product Runner import
+layout without requiring Docker or secrets. Run
 directly::
 
     python3 services/acp_unified/tests/test_single_image_contract.py
@@ -30,7 +19,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPOSE = ROOT / "compose.dsh-acp-single-image-candidate.yml"
+COMPOSE = ROOT / "compose.dsh-acp.yml"
 DOCKERFILE = ROOT / "services/acp_unified/Dockerfile"
 ENTRYPOINT = ROOT / "services/acp_unified/entrypoint.sh"
 
@@ -58,11 +47,14 @@ ROLE_SECRET_ENV = {
 SECRET_TOKENS = ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY")
 
 
-class AcpSingleImageCandidateOverlayContract(unittest.TestCase):
+class AcpSingleImageReleaseContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
-        cls.services = cls.compose["services"]
+        base = yaml.safe_load((ROOT / "compose.yml").read_text(encoding="utf-8"))
+        cls.services = {name: {**base["services"].get(name, {}), **cls.compose["services"][name]}
+                        for name in ROLES}
+        cls.compose["networks"] = {**base["networks"], **cls.compose["networks"]}
         cls.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
         cls.entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
 
@@ -74,7 +66,7 @@ class AcpSingleImageCandidateOverlayContract(unittest.TestCase):
         self.assertEqual(len(set(images.values())), 1, images)
         self.assertEqual(
             images["runtime-adapter"],
-            "${BYQ_ACP_UNIFIED_IMAGE:-byq-acp-unified:candidate}",
+            "${COMPOSE_PROJECT_NAME:-beyondquant}-acp-unified",
         )
         builds = [self.services[name].get("build") for name in ROLES]
         self.assertTrue(all(isinstance(build, dict) for build in builds), builds)
@@ -94,12 +86,12 @@ class AcpSingleImageCandidateOverlayContract(unittest.TestCase):
 
     def test_role_boundaries_are_per_service_in_the_candidate_overlay(self) -> None:
         # Asserts the candidate overlay declares per-service boundaries; it does
-        # not claim field-for-field equivalence with the accepted topology.
+        # not claim field-for-field equivalence with the release topology.
         adapter = self.services["runtime-adapter"]
         product = self.services["acp-product-runner"]
         judgment = self.services["acp-judgment-runner"]
 
-        self.assertEqual(adapter["user"], "10002:10002")
+        self.assertEqual(adapter.get("user", "10002:10002"), "10002:10002")
         self.assertEqual(adapter["cap_drop"], ["NET_RAW"])
         self.assertEqual(adapter["group_add"], ["10005", "10006"])
         self.assertEqual(

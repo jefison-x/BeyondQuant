@@ -15,7 +15,7 @@ def test_plugin_projection_only_marks_runtime_reported_identity_active() -> None
         "composition_hash": "sha256:" + "a" * 64, "enabled_plugin_ids": ["guard"],
         "model_credentials": "resolver", "sdk": "deepseek-harness-sdk==0.1.1rc1",
         "runtime_bin": "deepseek-harness-runtime-bin==0.1.1rc1",
-        "release_id": "dsh-v0.2.0-rc.2", "release_identity": "matched"}}
+        "release_id": "dsh-v0.3.0-rc.4", "release_identity": "matched"}}
     result = _decorate_plugin_center(backend, runtime)
     assert result["plugins"][0]["active"] is True
     assert result["plugins"][1]["active"] is False
@@ -23,7 +23,7 @@ def test_plugin_projection_only_marks_runtime_reported_identity_active() -> None
     # projected as configured unless readiness reports a real configured key.
     assert result["plugins"][1]["credential_configured"] is False
     assert result["runtime"]["desired_matches_active_plugins"] is False
-    assert result["runtime"]["release_id"] == "dsh-v0.2.0-rc.2"
+    assert result["runtime"]["release_id"] == "dsh-v0.3.0-rc.4"
 
 
 def test_unavailable_runtime_never_fabricates_active_state() -> None:

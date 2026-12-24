@@ -1,11 +1,7 @@
-# BYQ ACP single-image candidate (adapter / product / judgment roles).
+# BYQ ACP single-image release (adapter / product / judgment roles).
 #
 # One artifact serves the three ACP container roles; the role is chosen at
-# runtime by the explicit, fail-closed BYQ_ACP_ROLE parameter (see
-# services/acp_unified/entrypoint.sh). This Dockerfile is ADDITIVE and does not
-# replace the three role-faithful Dockerfiles; adopting it as the release lane
-# requires an Accepted ADR and the container-topology / build-identity contract
-# tests to be updated first.
+# runtime by the explicit, fail-closed BYQ_ACP_ROLE parameter.
 #
 # Boundaries preserved per role by Compose (unchanged): user/caps/read_only,
 # no-new-privileges, networks, mounted volumes/sockets, profile/identity and
@@ -14,7 +10,7 @@
 # network clone.
 
 # Node 24 includes the Undici redirect:error AbortController GC fix (#4750).
-FROM node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6 AS official-dsh
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS official-dsh
 
 ARG BYQ_DSH_BUILD_RELEASE_ID
 ARG BYQ_DSH_BUILD_SOURCE_COMMIT
@@ -40,8 +36,8 @@ ARG BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_IDENTITY_SHA256
 COPY scripts/dsh/authoritative_version.py /opt/byq-authoritative/scripts/dsh/authoritative_version.py
 COPY scripts/dsh/acp_build.py /opt/byq-authoritative/scripts/dsh/acp_build.py
 COPY config/dsh/acp/authoritative.json /opt/byq-authoritative/config/dsh/acp/authoritative.json
-COPY config/dsh/acp-0.2.0-rc.2.identity.json /opt/byq-authoritative/config/dsh/acp-0.2.0-rc.2.identity.json
-COPY plugins/dsh-byq/profiles/acp-0.2.0-rc.2/ /opt/byq-authoritative/plugins/dsh-byq/profiles/acp-0.2.0-rc.2/
+COPY config/dsh/acp-0.3.0-rc.4.identity.json /opt/byq-authoritative/config/dsh/acp-0.3.0-rc.4.identity.json
+COPY plugins/dsh-byq/profiles/acp-0.3.0-rc.4/ /opt/byq-authoritative/plugins/dsh-byq/profiles/acp-0.3.0-rc.4/
 
 RUN test -n "$BYQ_DSH_BUILD_RELEASE_ID" \
     && test -n "$BYQ_DSH_BUILD_SOURCE_COMMIT" \
@@ -101,9 +97,31 @@ RUN git clone --depth 1 --branch "$BYQ_DSH_BUILD_RELEASE_ID" \
     https://github.com/deepseek-ai/deepseek-harness.git . \
     && test "$(git rev-parse HEAD)" = "$BYQ_DSH_BUILD_SOURCE_COMMIT" \
     && echo "$BYQ_DSH_BUILD_PNPM_LOCK_SHA256  pnpm-lock.yaml" | sha256sum -c -
-RUN corepack pnpm install --frozen-lockfile \
-    && corepack pnpm run build:native-system \
-    && corepack pnpm run build:lib:host
+# Persist dependency installation independently from compilation. The default
+# is the upstream `benchmark-emit` mode, which emits the host artifacts without
+# TypeScript checking and keeps this image build within the available memory.
+# A full upstream host build can be selected with
+# `--build-arg BYQ_DSH_BUILD_TYPECHECK_MODE=full`.
+RUN corepack pnpm install --frozen-lockfile
+ARG BYQ_DSH_BUILD_TYPECHECK_MODE=benchmark-emit
+RUN corepack pnpm run build:native-system \
+    && case "$BYQ_DSH_BUILD_TYPECHECK_MODE" in \
+        full) corepack pnpm run build:lib:host ;; \
+        benchmark-emit) node --import tsx --input-type=module -e 'import { buildLibraryArtifacts } from "./scripts/compile-referenced-projects.ts"; import { resolveCommandCompiler } from "./scripts/typescript-compiler.ts"; await buildLibraryArtifacts(process.cwd(), resolveCommandCompiler(), true, "benchmark-emit")' ;; \
+        *) echo "Unsupported BYQ_DSH_BUILD_TYPECHECK_MODE: $BYQ_DSH_BUILD_TYPECHECK_MODE" >&2; exit 2 ;; \
+    esac \
+    && corepack pnpm --filter @deepseek-ai/dsh-desktop run bundle
+# rc4 publishes the generated typert registry and API gateway as workspace
+# packages. Build them and expose the same resolution paths used by the CLI.
+RUN node -e 'if (process.version !== "v24.24.0") process.exit(1)' \
+    && ./node_modules/.bin/tsx scripts/generate-typert.ts \
+    && (cd packages/typert/registry && ../../../node_modules/.bin/tsdown) \
+    && (cd packages/api/gateway && ../../../node_modules/.bin/tsdown) \
+    && for base in /opt/dsh-runtime/node_modules/@deepseek-ai /opt/dsh-runtime/apps/cli/node_modules/@deepseek-ai; do \
+        test -e "$base/dsh-typert-registry" || ln -s /opt/dsh-runtime/packages/typert/registry "$base/dsh-typert-registry"; \
+        test -e "$base/dsh-api-gateway" || ln -s /opt/dsh-runtime/packages/api/gateway "$base/dsh-api-gateway"; \
+        test -e "$base/dsh-typert-loader" || ln -s /opt/dsh-runtime/packages/typert/loader "$base/dsh-typert-loader"; \
+       done
 RUN test -f apps/cli/lib/bin.js \
     && git rev-parse HEAD > .byq-source-commit
 COPY tests/dsh_upgrade/search_abort_gc.test.mjs /tmp/search_abort_gc.test.mjs
@@ -114,7 +132,7 @@ RUN node --expose-gc --test /tmp/search_abort_gc.test.mjs
 RUN chown -R root:root /opt/dsh-runtime \
     && chmod -R a-w /opt/dsh-runtime
 
-FROM node:24-bookworm-slim@sha256:0e0ff40c39bc087845bfb27465a0df4ea419520094bc35842ff83dd8cbe6f9b6
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
 ARG BYQ_DSH_BUILD_RELEASE_ID
 ARG BYQ_DSH_BUILD_SOURCE_COMMIT
@@ -146,6 +164,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/byq-venv/bin:$PATH \
     BYQ_DSH_RUNTIME_ROOT=/opt/dsh-runtime \
     BYQ_DSH_COMPATIBILITY_RELEASE=${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY} \
+    NARB_DISABLE_NATIVE_CACHE=1 \
     DSH_TELEMETRY_DISABLED=1 \
     DSH_PERMISSION_MODE=read-only
 
@@ -180,15 +199,15 @@ COPY packages/contracts ./packages/contracts
 COPY packages/operations ./packages/operations
 
 # Both ACP profiles/identities and the release identity.
-COPY plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.patch.yml /opt/byq/profiles/byq-product.patch.yml
-COPY plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.identity.json /opt/byq/profiles/byq-product.identity.json
-COPY plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-research-judgment.patch.yml /opt/byq/profiles/byq-research-judgment.patch.yml
-COPY plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-research-judgment.identity.json /opt/byq/profiles/byq-research-judgment.identity.json
-COPY config/dsh/acp-0.2.0-rc.2.identity.json /opt/byq/releases/deployment.identity.json
+COPY plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-product.patch.yml /opt/byq/profiles/byq-product.patch.yml
+COPY plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-product.identity.json /opt/byq/profiles/byq-product.identity.json
+COPY plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-research-judgment.patch.yml /opt/byq/profiles/byq-research-judgment.patch.yml
+COPY plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-research-judgment.identity.json /opt/byq/profiles/byq-research-judgment.identity.json
+COPY config/dsh/acp-0.3.0-rc.4.identity.json /opt/byq/releases/deployment.identity.json
 
 # Reviewed runtime plugins and skills (adapter + product load skills; judgment
 # disables skill plugins at profile level, so the bytes stay inert for it).
-COPY plugins/dsh-byq/runtime/package.json plugins/dsh-byq/runtime/byq-acp-mcp-identity.js plugins/dsh-byq/runtime/byq-continuation-budget.js plugins/dsh-byq/runtime/byq-runtime-time-context.js plugins/dsh-byq/runtime/byq-pdf-read.js plugins/dsh-byq/runtime/byq-pdf-extract.js /opt/byq/runtime/
+COPY plugins/dsh-byq/runtime/package.json plugins/dsh-byq/runtime/byq-acp-mcp-identity.js plugins/dsh-byq/runtime/byq-continuation-budget.js plugins/dsh-byq/runtime/byq-product-policy.mjs plugins/dsh-byq/runtime/byq-judgment-tool-guard.js plugins/dsh-byq/runtime/byq-runtime-time-context.js plugins/dsh-byq/runtime/byq-pdf-read.js plugins/dsh-byq/runtime/pdf-network.mjs plugins/dsh-byq/runtime/byq-pdf-extract.js /opt/byq/runtime/
 COPY plugins/dsh-byq/skills /opt/dsh/bundles/dsh-byq/skills
 
 # Runner servers and contract modules, in their original on-image layout so the
@@ -230,9 +249,11 @@ RUN groupadd --system --gid 10002 byq \
        /opt/byq/acp_judgment_runner /opt/byq/profiles /opt/byq/runtime \
        /opt/byq/releases /var/lib/byq/dsh-sessions/${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY} \
        /var/lib/byq/dsh-runtime-home /var/lib/byq/acp-product-runner-state \
+       /var/lib/byq/approval-prompt-receipts \
        /var/lib/byq/acp-judgment-sessions /var/lib/byq/acp-runner-state \
        /run/byq-acp-product-runner /run/byq-acp-runner /tmp \
-    && chown -R byq:byq /var/lib/byq/dsh-runtime-home \
+    && chown -R byq:byq /var/lib/byq/dsh-runtime-home /var/lib/byq/approval-prompt-receipts \
+    && chmod 0700 /var/lib/byq/approval-prompt-receipts \
     && chown root:10002 /var/lib/byq/dsh-sessions/${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY} \
     && chmod 0710 /var/lib/byq/dsh-sessions/${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY} \
     && chmod 0700 /var/lib/byq/acp-product-runner-state /var/lib/byq/acp-runner-state \

@@ -1,0 +1,3 @@
+PASS dsh-v0.2.0-rc.2-acp {'turn': 1, 'requests': 32, 'summaries': 20, 'ordinary': 12}
+PASS dsh-v0.3.0-rc.4-acp {'turn': 2, 'requests': 15, 'summaries': 2, 'ordinary': 13}
+PASS dsh-v0.3.0-rc.4-acp {'turn': 3, 'requests': 1, 'summaries': 0, 'ordinary': 1}

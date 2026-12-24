@@ -14,15 +14,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = "config/dsh/acp/authoritative.json"
 SCHEMA = "byq-dsh-authoritative-version.v1"
-RELEASE = "dsh-v0.2.0-rc.2"
-COMPATIBILITY_FAMILY_BY_RELEASE = {RELEASE: "dsh-v0.2.0-rc.2-acp"}
+RELEASE = "dsh-v0.3.0-rc.4"
+COMPATIBILITY_FAMILY_BY_RELEASE = {RELEASE: "dsh-v0.3.0-rc.4-acp"}
 ROLES = {"adapter", "ordinary_runner", "judgment_runner"}
 PROFILES = {"product", "product_identity", "judgment", "judgment_identity", "release_identity"}
 CAPABILITIES = {
     "ordinary_root_reuse", "f6_continuation", "judgment_acp_lifecycle",
     "interrupted_business_continuation_new_child",
 }
-PROFILE_ROOT = PurePosixPath("plugins/dsh-byq/profiles/acp-0.2.0-rc.2")
+PROFILE_ROOT = PurePosixPath("plugins/dsh-byq/profiles/acp-0.3.0-rc.4")
 PATH_ROOTS = {name: PROFILE_ROOT for name in (
     "product", "product_identity", "judgment", "judgment_identity"
 )}
@@ -104,8 +104,8 @@ def _sha(value: Any, context: str) -> str:
 def _profile_identity(path: Path, name: str) -> dict[str, Any]:
     identity = _read_json(path, f"{name} identity")
     expected = {
-        "product_identity": "byq-product-acp-0.2.0-rc.2",
-        "judgment_identity": "byq-research-judgment-acp-0.2.0-rc.2",
+        "product_identity": "byq-product-acp-0.3.0-rc.4",
+        "judgment_identity": "byq-research-judgment-acp-0.3.0-rc.4",
     }[name]
     if identity.get("schema_version") != "byq-dsh-composition-identity.v1":
         raise AuthoritativeVersionError(f"{name} identity schema is unsupported")
