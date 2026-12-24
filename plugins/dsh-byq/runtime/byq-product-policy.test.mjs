@@ -22,7 +22,10 @@ test('ordinary roots and recovery roots use distinct tool catalogs', () => {
   }
   const task = select(options, { BYQ_CONTINUATION_RESERVATION_ID: 'continuation_' + 'a'.repeat(32) });
   assert.deepEqual(task.permissions, {});
-  assert.ok(task.rootTools.includes('mcp__byq__byq_research_get'));
+  assert.deepEqual(task.rootTools, ['agent_run_start', 'agent_authorize', 'agent_audit',
+    'research_get', 'backtest_task_get'].map(name => 'mcp__byq__byq_' + name));
+  assert.ok(ordinary.rootTools.includes('mcp__byq__byq_strategy_version_create'));
+  assert.ok(!task.rootTools.includes('mcp__byq__byq_strategy_version_create'));
   assert.ok(!task.rootTools.includes('mcp__byq__byq_ml_training_create'));
   for (const tool of ['web_search', 'pdf_read']) {
     assert.ok(ordinary.rootTools.includes(tool));

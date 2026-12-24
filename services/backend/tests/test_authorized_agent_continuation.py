@@ -19,6 +19,7 @@ from packages.contracts.continuation_request import (
 )
 from tests import test_data_ready_continuation as data_ready
 from tests.test_acp_backtest_task_submission import (
+    _assert_no_job,
     _close_setup,
     _post_create,
     _setup_acp_task,
@@ -157,21 +158,41 @@ def _create_agent_job(monkeypatch, tmp_path, label: str, *, origin: str = "root"
     if origin == "child":
         identity = _backtest_child(fixture)
         _bind(fixture["agent_store"], fixture["context"], identity)
-        ingress = _observe_tool(
-            fixture["agent_store"], fixture["context"], identity,
-            "byq_backtest_task_create", fixture["arguments"],
-        )
-        headers = {
-            **fixture["headers"],
-            "x-byq-acp-observation-id": ingress["mcp_request_id"],
-            "x-byq-acp-native-root-session-id": identity["native_root_session_id"],
-            "x-byq-acp-native-agent-session-id": identity["native_agent_session_id"],
-            "x-byq-acp-native-parent-session-id": identity["native_parent_session_id"],
-            "x-byq-acp-origin": identity["origin"],
-            "x-byq-acp-depth": str(identity["depth"]),
-        }
-        fixture["identity"] = identity
-        created = _post_create(fixture, headers=headers)
+        from app import acp_task_access
+        from app.agent_research import AgentUnauthorized
+
+        # An unassigned child cannot create a new job under ADR-0136.
+        with pytest.raises(AgentUnauthorized, match="missing task assignment"):
+            _observe_tool(
+                fixture["agent_store"], fixture["context"], identity,
+                "byq_backtest_task_create", fixture["arguments"],
+            )
+        _assert_no_job(fixture)
+
+        # Reconstruct only the pre-0136 source job. Keep real registration,
+        # dispatch proof, settlement, root closure and all consumer checks.
+        def legacy_child_scope(connection, run, boot, tool, args):
+            assert run == identity["agent_run_id"] and boot == identity["runtime_boot_id"]
+            assert tool == "byq_backtest_task_create"
+            assert args["task_id"] == fixture["task"]["task_id"]
+
+        with monkeypatch.context() as legacy:
+            legacy.setattr(acp_task_access, "require_task", legacy_child_scope)
+            ingress = _observe_tool(
+                fixture["agent_store"], fixture["context"], identity,
+                "byq_backtest_task_create", fixture["arguments"],
+            )
+            headers = {
+                **fixture["headers"],
+                "x-byq-acp-observation-id": ingress["mcp_request_id"],
+                "x-byq-acp-native-root-session-id": identity["native_root_session_id"],
+                "x-byq-acp-native-agent-session-id": identity["native_agent_session_id"],
+                "x-byq-acp-native-parent-session-id": identity["native_parent_session_id"],
+                "x-byq-acp-origin": identity["origin"],
+                "x-byq-acp-depth": str(identity["depth"]),
+            }
+            fixture["identity"] = identity
+            created = _post_create(fixture, headers=headers)
     else:
         identity = fixture["identity"]
         headers = dict(fixture["headers"])

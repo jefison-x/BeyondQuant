@@ -60,16 +60,16 @@ export function select(options, env) {
   }
   if (task !== undefined) {
     if (!/^continuation_[0-9a-f]{32}$/.test(task)) throw new Error('invalid task reservation');
-    return {permissions:{}, rootTools:tools('research_get')};
+    return {permissions:{}, rootTools:tools('research_get','backtest_task_get')};
   }
   // Ordinary roots still need a signed AgentRun, a matching Backend role
-  // and any exact business approval. Never expand either recovery catalog.
+  // and any exact business approval. Keep writes outside both recovery catalogs.
   return {...options,rootTools:[...options.rootTools,
     'web_search', 'pdf_read', ...tools(
     ...marketReads,'market_session_context','market_data_capabilities',
     'data_demand_create','research_get','research_task_create',
     'agent_context','agent_roles','agent_approval_request','agent_approval_get',
-    'factor_compute','factor_job_get','strategy_validate',
+    'factor_compute','factor_job_get','strategy_validate','strategy_version_create',
     'backtest_task_prepare','backtest_task_create','backtest_task_get','backtest_task_execute',
     'ml_training_create','ml_training_get'
   )]};

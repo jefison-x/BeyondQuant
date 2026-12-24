@@ -619,7 +619,7 @@ test('ordinary official recovery shares three retries across steps, never replay
     guard.beforeTool('mcp__byq__byq_market_daily');
   }
   assert.equal(await guard.recover({ ...error, step: 3 }, retry), undefined);
-  for (const name of ['mcp__byq__byq_backtest_task_execute', 'mcp__byq__byq_ml_training_create',
+  for (const name of ['mcp__byq__byq_strategy_version_create', 'mcp__byq__byq_backtest_task_execute', 'mcp__byq__byq_ml_training_create',
                       'mcp__byq__byq_data_demand_create', 'byq_delegate_market_research', 'unknown']) {
     const fresh = createRecoveryGuard();
     fresh.beforeTool(name);

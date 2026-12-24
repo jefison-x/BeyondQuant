@@ -258,11 +258,19 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
                            image_ids["signal-sandbox"]), inspect_container.call_args_list)
 
     def test_failed_f6_driver_only_projects_closed_evidence_fields(self) -> None:
+        for stage, category in (
+            ("background_one_exact_task_ready_read", "background_root_events_missing"),
+            ("foreground_1_task_and_strategy_version", "agent_answer_not_persisted_before_deadline"),
+        ):
+            with self.subTest(stage=stage):
+                self._check_f6_projection(stage, category)
+
+    def _check_f6_projection(self, stage: str, category: str) -> None:
         digest = "a" * 64
         record = {
             "stage": "f6_evidence_saved", "phase": "primary", "status": "failed",
-            "sha256": digest, "failure_category": "background_root_events_missing",
-            "execution_observation": {"observer_stage": "background_one_exact_task_ready_read"},
+            "sha256": digest, "failure_category": category,
+            "execution_observation": {"observer_stage": stage},
             "cookie": "private-cookie-canary", "body": "private-body-canary",
         }
         output = io.StringIO()
@@ -274,8 +282,9 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
         self.assertEqual(raised.exception.category, "f6_product_worker_chain_failed")
         self.assertTrue(output.getvalue().startswith("f6_driver_failure_diagnostic="))
         projected = json.loads(output.getvalue().split("=", 1)[1])
-        self.assertEqual(projected["observer_stage"], "background_one_exact_task_ready_read")
-        self.assertEqual(projected["failure_category"], "background_root_events_missing")
+        self.assertEqual(projected["observer_stage"], stage)
+        self.assertEqual(projected["failure_category"], category)
+        self.assertIsNone(projected["category_sha256"])
         self.assertEqual(projected["sha256"], digest)
         self.assertNotIn("private-cookie-canary", output.getvalue())
         self.assertNotIn("private-body-canary", output.getvalue())

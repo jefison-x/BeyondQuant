@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
+from .backtest_request import validated_backtest_request
 from .db import execute, fetch_one
 
 logger = logging.getLogger(__name__)
@@ -127,3 +129,21 @@ def advance_backtest_intents(jobs, policy, create_backtest):
         except Exception:
             logger.exception("Automatic backtest processing failed for %s", selected_row["job_id"])
     return advanced
+
+
+def create_automatic_backtest(row: dict[str, Any], approval_id: str, *, research_store,
+                              signal_job_store, backtest_store, paper_store) -> dict[str, object]:
+    """Trusted signal worker only. The caller holds the authorized intent row lock."""
+    request = validated_backtest_request({
+        "name": "自动回测 " + str(row["job_id"]),
+        "task_id": row["task_id"], "experiment_id": row.get("experiment_id"),
+        "strategy_version_artifact_id": row["strategy_version_artifact_id"],
+        "approval_artifact_id": approval_id,
+        "signal_snapshot_artifact_id": row["result_artifact_id"],
+        "trace_id": row["trace_id"], "idempotency_key": "backtest-task-" + row["job_id"].removeprefix("signaljob_"),
+    }, research_store=research_store, signal_job_store=signal_job_store)
+    request["stock_pool_snapshot_id"] = row["stock_pool_snapshot_id"]
+    job = backtest_store.create(request, owner_principal=row["owner_principal"])
+    paper_store.record_pool_reference(row["stock_pool_snapshot_id"], domain="backtest",
+        reference_id=job["job_id"], trusted_owner=row["owner_principal"])
+    return job

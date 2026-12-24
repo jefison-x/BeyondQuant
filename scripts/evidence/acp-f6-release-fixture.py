@@ -100,7 +100,11 @@ def _run(args: list[str], *, env: dict[str, str], cwd: Path = ROOT,
                     and node.func.id == "require" and len(node.args) > 1
                     and isinstance(node.args[1], ast.Constant) and type(node.args[1].value) is str
                 }
-                categories.update({"worker_cleanup_failed", "exact_execution_options_stop_not_proven"})
+                categories.update({
+                    "agent_answer_not_persisted_before_deadline",
+                    "worker_cleanup_failed",
+                    "exact_execution_options_stop_not_proven",
+                })
                 if len(result.stdout) <= 1048576:
                     records = [json.loads(line) for line in result.stdout.splitlines()
                                if len(line) <= 16384 and line.startswith('{"')

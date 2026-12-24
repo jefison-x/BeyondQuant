@@ -394,6 +394,19 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         self.assertNotIn("docker.sock", compose)
         self.assertNotIn("privileged:", dsh_service_block())
 
+    def test_signal_worker_uses_domain_validation_without_http_app_startup(self) -> None:
+        # The Worker image has no HTTP test client or API application lifecycle.
+        for path in ("workers/signal/worker.py", "services/backend/app/backtest_auto.py",
+                     "services/backend/app/backtest_request.py"):
+            tree = ast.parse((ROOT / path).read_text())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    self.assertNotIn(node.module, {"app.main", "main"}, path)
+                    if node.module in {"app", None}:
+                        self.assertNotIn("main", {alias.name for alias in node.names}, path)
+                elif isinstance(node, ast.Import):
+                    self.assertNotIn("app.main", {alias.name for alias in node.names}, path)
+
     def test_signal_sandbox_is_credential_free_and_privilege_separated(self) -> None:
         sandbox = service_block("signal-sandbox")
         worker = service_block("signal-worker")
