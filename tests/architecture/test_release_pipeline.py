@@ -1694,7 +1694,7 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertNotIn('secrets.', source)
         self.assertNotIn('pull_request_target', source)
         self.assertNotIn('\n  push:', source)
-        self.assertIn('needs: qualify', publish)
+        self.assertIn('needs: [qualify, scanner]', publish)
         self.assertIn('packages: write', publish)
         self.assertNotIn('local-ci.sh', publish)
         self.assertIn('--release-artifacts', qualify)
@@ -1702,20 +1702,40 @@ class ReleasePipelineTests(unittest.TestCase):
 
     def test_cloud_scanner_pin_and_fail_closed_timeout(self):
         workflow = (ROOT / '.github/workflows/release-images.yml').read_text()
-        publish = workflow.split('\n  publish:', 1)[1]
-        download = publish.index('https://github.com/anchore/syft/releases/download/'
+        scanner, publish = workflow.split('\n  scanner:', 1)[1].split('\n  publish:', 1)
+        download = scanner.index('https://github.com/anchore/syft/releases/download/'
                                  'v1.58.0/syft_1.58.0_linux_amd64.tar.gz')
-        verify = publish.index('8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8'
+        verify = scanner.index('8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8'
                                '  $RUNNER_TEMP/syft.tar.gz" | sha256sum --check')
-        extract = publish.index('tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP" syft')
+        extract = scanner.index('tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/official" syft')
         run = publish.index('timeout --signal=QUIT --kill-after=30s 75m '
                             'python3 scripts/release/images.py publish')
         self.assertLess(download, verify)
         self.assertLess(verify, extract)
-        self.assertLess(extract, run)
+        self.assertLess(extract, scanner.index('bash scripts/release/scanner/build.sh'))
+        self.assertNotIn('write', scanner.replace('overwrite: true', ''))
+        self.assertIn('needs.scanner.outputs.digest', publish)
+        self.assertLess(publish.index('sha256sum --check'), publish.index('docker login'))
+        self.assertLess(publish.index('docker login'), run)
+        self.assertNotIn('continue-on-error', scanner)
         self.assertLess(run, publish.index('uses: actions/attest-build-provenance'))
         self.assertIn('timeout-minutes: 90', publish)
         self.assertNotIn('continue-on-error', publish)
+
+    def test_scanner_parity_rejects_missing_or_changed_license_evidence(self):
+        from scripts.release.scanner.parity import evidence
+        report = {'artifacts': [{'name': name, 'locations': ['package.json'],
+                                 'licenses': ['Apache-2.0']}
+                                for name in ('byq-first', 'byq-second')],
+                  'files': ['LICENSE'], 'artifactRelationships': []}
+        expected = evidence(report)
+        report['artifacts'].reverse()
+        self.assertEqual(expected, evidence(report))
+        report['artifacts'][0]['licenses'] = ['GPL-3.0']
+        self.assertNotEqual(expected, evidence(report))
+        report['artifacts'][0]['licenses'] = []
+        with self.assertRaises(ValueError):
+            evidence(report)
 
     def test_release_runner_installs_pinned_offline_compose_parser_before_export(self):
         # A fresh ubuntu-24.04 runner supplies Python 3.13 but no PyYAML.
