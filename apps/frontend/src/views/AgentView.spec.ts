@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { flushPromises, shallowMount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defineComponent } from "vue";
 import ElementPlus, { ElMessageBox } from "element-plus";
 import { AgentRequestError } from "@/api/agent";
 import AgentView from "./AgentView.vue";
@@ -108,7 +109,16 @@ describe("AgentView", () => {
   });
 
   it("shows one temporary waiting status and retires it on completion", async () => {
-    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    const refreshAfterAgentResult = vi.fn();
+    const preparationPanelStub = defineComponent({
+      setup(_props, { expose }) {
+        expose({ refreshAfterAgentResult });
+        return () => null;
+      },
+    });
+    const wrapper = shallowMount(AgentView, { global: {
+      plugins: [ElementPlus], stubs: { ResearchDataPreparationPanel: preparationPanelStub },
+    } });
     await flushPromises();
     const view = wrapper.vm as any;
     const emit = (sequence: number, kind: string, payload: object) => view.handleEvent({
@@ -124,6 +134,7 @@ describe("AgentView", () => {
     expect(wrapper.get(".thinking-summary").text()).toContain("等待处理");
     expect(wrapper.text()).not.toContain("最近可信活动");
     emit(4, "session.result", { run_id: "run-1" });
+    expect(refreshAfterAgentResult).toHaveBeenCalledTimes(1);
     emit(5, "agent.activity", { schema_version: "workflow-activity.v1",
       activity_id: "step", state: "progress", label: "核对行情", phase: "tool" });
     await flushPromises();

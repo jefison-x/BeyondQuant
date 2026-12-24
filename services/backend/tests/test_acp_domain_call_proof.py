@@ -2487,3 +2487,88 @@ def test_ml_native_root_can_only_request_exact_conversation_training_approval():
         with pytest.raises(AgentForbidden):
             require_training_approval_scope(connection, other_run, "byq_ml_training_create",
                                             {**execute_args,"task_id":sibling["task_id"]})
+
+
+@pytest.mark.parametrize("tool_name", [
+    "byq_market_data_capabilities", "byq_market_session_context",
+])
+@pytest.mark.parametrize("outcome", ["success", "failed"])
+def test_acp_market_metadata_requires_one_exact_prior_authorization_and_callback_audit(tool_name, outcome):
+    ctx = _context(f"market-read-{tool_name.removeprefix('byq_market_')}")
+    store = AgentResearchStore()
+    try:
+        authority = store.rotate_runtime_authority(uuid4().hex)
+        ctx["x-byq-runtime-boot-id"] = authority["boot_id"]
+        native = str(uuid4())
+        root, identity = _open_root(store, ctx, f"acp-root-{uuid4().hex}", native)
+        _bind(store, ctx, identity)
+        trusted_scope = _scope(ctx, root)
+        trusted_identity = {key: identity[key] for key in (
+            "root_run_id", "runtime_boot_id", "native_root_session_id",
+            "native_agent_session_id", "native_parent_session_id", "origin", "depth")}
+
+        denied_read = _observe_tool(store, ctx, identity, tool_name, {})
+        with pytest.raises(AgentForbidden, match="immediately preceding exact authorization"):
+            store.require_acp_market_read_authorization(mcp_request_id=denied_read["mcp_request_id"],
+                trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name)
+        with pytest.raises(AgentForbidden):
+            store.record_acp_market_read_audit({"schema_version": "byq-acp-market-read-audit.v1",
+                "mcp_request_id": denied_read["mcp_request_id"], "outcome": "success"},
+                trusted_scope=trusted_scope, trusted_identity=trusted_identity)
+        _settle_tool(store, ctx, identity, denied_read)
+
+        authorization_args = {"run_id": identity["agent_run_id"], "action": tool_name,
+            "resource_type": "market_data", "resource_id": "catalog"}
+        authorization_ingress = _observe_tool(store, ctx, identity, "byq_agent_authorize", authorization_args)
+        result = _authorize_tool(store, ctx, identity, authorization_ingress, authorization_args)
+        assert result["authorization"]["decision"] == "allowed"
+        _settle_tool(store, ctx, identity, authorization_ingress)
+
+        read = _observe_tool(store, ctx, identity, tool_name, {})
+        accepted = store.require_acp_market_read_authorization(mcp_request_id=read["mcp_request_id"],
+            trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name)
+        assert accepted["agent_run_id"] == identity["agent_run_id"]
+        audit_payload = {"schema_version": "byq-acp-market-read-audit.v1",
+            "mcp_request_id": read["mcp_request_id"], "outcome": outcome}
+        recorded = store.record_acp_market_read_audit(audit_payload,
+            trusted_scope=trusted_scope, trusted_identity=trusted_identity)
+        repeated = store.record_acp_market_read_audit(audit_payload,
+            trusted_scope=trusted_scope, trusted_identity=trusted_identity)
+        assert repeated == recorded
+        audit_row = store._fetch_one("SELECT * FROM agent_audit WHERE audit_id=:id",
+            {"id": recorded["audit_id"]})
+        assert audit_row["action"] == tool_name and audit_row["outcome"] == outcome
+        assert audit_row["resource_type"] == "market_data" and audit_row["resource_id"] == "catalog"
+        assert audit_row["detail_json"]["acp_verified_read"]["mcp_request_id"] == read["mcp_request_id"]
+        _settle_tool(store, ctx, identity, read)
+
+        model_audit_args = {"run_id": identity["agent_run_id"], "action": tool_name,
+            "outcome": outcome, "resource_type": "market_data", "resource_id": "catalog"}
+        model_audit_ingress = _observe_tool(store, ctx, identity, "byq_agent_audit", model_audit_args)
+        model_audit = store.record_acp_agent_audit(model_audit_args, trusted_scope=trusted_scope,
+            trusted_identity=trusted_identity, mcp_request_id=model_audit_ingress["mcp_request_id"])
+        assert model_audit["status"] == "ok"
+        assert model_audit["audit"]["audit_id"] == recorded["audit_id"]
+        _settle_tool(store, ctx, identity, model_audit_ingress)
+
+        replay = _observe_tool(store, ctx, identity, tool_name, {})
+        with pytest.raises(AgentForbidden, match="immediately preceding exact authorization"):
+            store.require_acp_market_read_authorization(mcp_request_id=replay["mcp_request_id"],
+                trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name)
+        _settle_tool(store, ctx, identity, replay)
+
+        forged_args = {"run_id": identity["agent_run_id"], "action": tool_name,
+            "outcome": "success", "resource_type": "market_data", "resource_id": "catalog"}
+        forged_ingress = _observe_tool(store, ctx, identity, "byq_agent_audit", forged_args)
+        with pytest.raises(AgentForbidden, match="exact MCP callback"):
+            store.record_acp_agent_audit(forged_args, trusted_scope=trusted_scope,
+                trusted_identity=trusted_identity, mcp_request_id=forged_ingress["mcp_request_id"])
+        assert store._fetch_one("""SELECT count(*) AS n FROM agent_audit
+            WHERE run_id=:run AND action=:action AND outcome='authorized'""",
+            {"run": identity["agent_run_id"], "action": tool_name})["n"] == 1
+        assert store._fetch_one("""SELECT count(*) AS n FROM agent_audit
+            WHERE run_id=:run AND action=:action AND outcome IN ('success','failed','unknown')""",
+            {"run": identity["agent_run_id"], "action": tool_name})["n"] == 1
+        _settle_tool(store, ctx, identity, forged_ingress, "settled")
+    finally:
+        store.close()

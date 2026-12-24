@@ -336,6 +336,9 @@ The trusted DSH runtime clock answers natural wall-clock date and time only.
 For whether today is an exchange session or for the latest complete persisted
 market-data cutoff, authorize and call `byq_market_session_context`; never infer
 either fact from the wall clock. An unverified calendar state remains unknown.
+For this tool and `byq_market_data_capabilities`, wait for the exact authorization,
+then call the tool immediately. The service records the outcome automatically.
+Do not report it again through `byq_agent_audit`.
 
 Valuation and financial research use only `byq_market_valuation` and
 `byq_market_fundamentals`. Both are bounded, read-only views of durable BYQ data

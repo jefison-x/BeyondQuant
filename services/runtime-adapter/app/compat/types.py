@@ -27,6 +27,8 @@ class RuntimeObservation:
     failure_retryable: bool = False
     message_id: str | None = None
     answer_text: str | None = None
+    assembled_message: bool = False
+    fund_scope: str | None = None
     call_id: str | None = None
     tool_name: str | None = None
     registration_key: str | None = field(default=None, repr=False)

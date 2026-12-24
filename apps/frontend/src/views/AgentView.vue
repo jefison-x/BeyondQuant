@@ -358,6 +358,9 @@ function handleEvent(event: WorkflowTraceEvent, generation: number) {
       agent.addMessage(message);
     }
   }
+  if (event.kind === "session.result" && matchesActiveRun && matchesDiscardedRun) {
+    researchPreparationPanel.value?.refreshAfterAgentResult?.();
+  }
   void nextTick(() => scrollConversation("smooth"));
 }
 

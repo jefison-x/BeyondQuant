@@ -2339,7 +2339,7 @@ def test_audit_fixture_is_a_select_only_readonly_observer():
 
 
 @pytest.mark.parametrize("stage", ["fg1", "fg2", "background"])
-def test_rc4_session_reminder_keeps_current_instruction_only(stage):
+def test_rc4_session_reminder_keeps_current_instruction_only(stage, monkeypatch):
     prompt = _prompt_for(stage)
     clock = _RC4_SESSION_TEMPLATE.format(
         header="The following information describes your current session:",
@@ -2353,6 +2353,17 @@ def test_rc4_session_reminder_keeps_current_instruction_only(stage):
     updated = clock.replace("current session:", "current session. It replaces earlier versions "
                             "of this context, including any retained in conversation summaries.")
     assert _selected_instruction([*messages, {"role": "user", "content": updated}]) == (stage, prompt, 0)
+    guidance = "fixture public guidance\nsecond line"
+    monkeypatch.setattr("tests.f6_synthetic_runtime._PUBLIC_GUIDANCE_SHA256",
+                        hashlib.sha256(guidance.encode()).hexdigest())
+    for reminder in (clock, updated):
+        ordinary = reminder.replace("Current working directory:", guidance + "\n\nCurrent working directory:")
+        assert _selected_instruction([*messages, {"role": "user", "content": ordinary}]) == (stage, prompt, 0)
+        for altered in (ordinary.replace(guidance, guidance + " new question"),
+                        ordinary.replace(guidance, guidance + "\n\n" + guidance),
+                        reminder.replace("Current DSH file policy:", guidance + "\n\nCurrent DSH file policy:")):
+            with pytest.raises(F6FixtureRejected, match="provider_current_user_instruction_missing"):
+                _selected_instruction([*messages, {"role": "user", "content": altered}])
     for tail in (clock + "\nnew question", clock.replace("可信运行时钟", "unknown"),
                  clock.replace("</system-reminder>", "new question\n</system-reminder>"),
                  clock.replace("03:34:25.632Z", "unknown"), clock + clock, "new question"):

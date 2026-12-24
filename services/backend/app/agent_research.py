@@ -969,7 +969,7 @@ def _reject_reserved_acp_control(value: object) -> None:
     if isinstance(value, dict):
         for key, nested in value.items():
             normalized = "".join(character for character in str(key).lower() if character.isalnum())
-            if normalized == "acpcontrol":
+            if normalized in {"acpcontrol", "acpverifiedread"}:
                 raise ValueError("agent audit detail contains reserved ACP control evidence")
             _reject_reserved_acp_control(nested)
     elif isinstance(value, list):
@@ -6045,6 +6045,178 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 connection=connection)
             return {"status": "ok", "authorization": result}
 
+    def _require_acp_market_read_authorization(self, connection, *, mcp_request_id: str,
+            trusted_scope: dict, trusted_identity: dict, tool_name: str) -> dict[str, Any]:
+        """Bind one metadata read to its immediately preceding durable authorization."""
+        from .domain_call_admission import acp_binding_sha256
+
+        if tool_name not in {"byq_market_session_context", "byq_market_data_capabilities"}:
+            raise ValueError("unsupported ACP market metadata read")
+        if not isinstance(mcp_request_id, str) or re.fullmatch(r"[0-9a-f]{32}", mcp_request_id) is None:
+            raise AgentUnauthorized("exact ACP market read ingress is required")
+        identity = self._normalize_acp_agent_identity(trusted_identity)
+        scope = {"owner": trusted_scope["owner"], "workspace": trusted_scope["workspace"],
+            "actor": trusted_scope["actor"], "session": trusted_scope["session"],
+            "trace": trusted_scope["trace"], "generation": trusted_scope["generation"]}
+        if (identity["root_run_id"] != trusted_scope["root"]
+                or identity["runtime_boot_id"] != trusted_scope["boot_id"]):
+            raise AgentUnauthorized("ACP market read identity does not match trusted runtime scope")
+
+        self._lifecycle_lock(connection, "runtime-authority:current")
+        self._require_lifecycle_workspace(connection, scope["owner"], scope["workspace"])
+        authority = self._require_current_acp_boot(connection, identity["runtime_boot_id"])
+        self._lifecycle_lock(connection, "acp-mcp-request:" + mcp_request_id)
+        self._lifecycle_lock(connection, "root:" + identity["root_run_id"])
+        _require_local_validation_root_unfenced(connection, identity["root_run_id"])
+        root = fetch_one(connection, """SELECT * FROM agent_runtime_turns
+            WHERE root_run_id=:root FOR UPDATE""", {"root": identity["root_run_id"]})
+        if root is None:
+            raise AgentNotFound("ACP market read root not found")
+        if any(root.get(key) != value for key, value in {
+                "owner_principal": scope["owner"], "workspace_id": scope["workspace"],
+                "session_id": scope["session"], "trace_id": scope["trace"]}.items()):
+            raise AgentUnauthorized("ACP market read does not match the exact Backend root scope")
+        if (root["status"] != "active" or root.get("authority_status", "active") != "active"
+                or root.get("authority_boot_id") != authority["boot_id"]):
+            raise AgentConflict("ACP market read root is not active under current Backend authority")
+
+        read = fetch_one(connection, """SELECT * FROM agent_acp_tool_ingress_observations
+            WHERE mcp_request_id=:id FOR UPDATE""", {"id": mcp_request_id})
+        if read is None:
+            raise AgentNotFound("ACP market read ingress was not observed")
+        expected = {"root_run_id": identity["root_run_id"], "runtime_boot_id": identity["runtime_boot_id"],
+            "owner_principal": scope["owner"], "workspace_id": scope["workspace"],
+            "actor_principal": scope["actor"], "session_id": scope["session"],
+            "trace_id": scope["trace"], "dsh_run_id": scope["generation"],
+            "native_root_session_id": identity["native_root_session_id"],
+            "native_agent_session_id": identity["native_agent_session_id"],
+            "native_parent_session_id": identity["native_parent_session_id"],
+            "origin": identity["origin"], "depth": identity["depth"], "tool_name": tool_name}
+        if any(read.get(key) != value for key, value in expected.items()):
+            raise AgentConflict("ACP market read does not match its exact observed ingress")
+        if read["status"] != "pending":
+            raise AgentConflict("ACP market read ingress has already been dispatched")
+        run_id = read.get("agent_run_id")
+        if not isinstance(run_id, str):
+            raise AgentForbidden("ACP market read requires a bound AgentRun")
+        bound_run_id = self._acp_tool_ingress_agent_run(connection, identity, scope,
+            tool_name, bootstrap=False)
+        if bound_run_id != run_id:
+            raise AgentConflict("ACP market read ingress changed its bound AgentRun")
+
+        read_event = {"sequence": read["sequence"], "owner_principal": scope["owner"],
+            "workspace_id": scope["workspace"], "actor_principal": scope["actor"],
+            "session_id": scope["session"], "trace_id": scope["trace"],
+            "dsh_run_id": scope["generation"], "agent_run_id": run_id,
+            "root_run_id": identity["root_run_id"], "runtime_boot_id": identity["runtime_boot_id"],
+            "native_root_session_id": identity["native_root_session_id"],
+            "native_agent_session_id": identity["native_agent_session_id"],
+            "native_parent_session_id": identity["native_parent_session_id"],
+            "origin": identity["origin"], "depth": identity["depth"],
+            "tool_name": tool_name, "arguments_sha256": read["arguments_sha256"]}
+        read_receipt = {"schema_version": "byq-acp-tool-ingress-receipt.v1",
+            "mcp_request_id": mcp_request_id, "root_run_id": identity["root_run_id"],
+            "runtime_boot_id": identity["runtime_boot_id"],
+            "native_root_session_id": identity["native_root_session_id"],
+            "native_agent_session_id": identity["native_agent_session_id"],
+            "native_parent_session_id": identity["native_parent_session_id"],
+            "origin": identity["origin"], "depth": identity["depth"],
+            "tool_name": tool_name, "agent_run_id": run_id,
+            "sequence": read["sequence"], "event_sha256": acp_binding_sha256(read_event)}
+        if read.get("event_sha256") != read_receipt["event_sha256"] or read.get("receipt_json") != read_receipt:
+            raise AgentConflict("ACP market read receipt is inconsistent with its durable event")
+
+        previous = fetch_one(connection, """SELECT * FROM agent_acp_tool_ingress_observations
+            WHERE root_run_id=:root AND sequence=:sequence FOR SHARE""",
+            {"root": identity["root_run_id"], "sequence": read["sequence"] - 1})
+        if (previous is None or previous["tool_name"] != "byq_agent_authorize"
+                or previous["agent_run_id"] != run_id or previous["status"] != "settled"
+                or (previous.get("settlement_json") or {}).get("outcome") != "settled"
+                or any(previous.get(key) != value for key, value in expected.items()
+                    if key not in {"tool_name"})):
+            raise AgentForbidden("ACP market read requires its immediately preceding exact authorization")
+
+        authorization = fetch_one(connection, """SELECT * FROM agent_audit
+            WHERE run_id=:run AND detail_json->'acp_control'->>'mcp_request_id'=:request
+            FOR SHARE""", {"run": run_id, "request": previous["mcp_request_id"]})
+        detail = authorization.get("detail_json") if authorization else None
+        control = detail.get("acp_control") if isinstance(detail, dict) else None
+        grant = control.get("result") if isinstance(control, dict) else None
+        if (authorization is None or authorization["owner_principal"] != scope["owner"]
+                or authorization["actor_principal"] != scope["actor"]
+                or authorization["action"] != tool_name or authorization["outcome"] != "authorized"
+                or not isinstance(control, dict) or not isinstance(grant, dict)
+                or control.get("mcp_request_id") != previous["mcp_request_id"]
+                or control.get("root_run_id") != identity["root_run_id"]
+                or control.get("runtime_boot_id") != identity["runtime_boot_id"]
+                or control.get("agent_run_id") != run_id
+                or control.get("tool_name") != "byq_agent_authorize"
+                or control.get("event_sha256") != previous["event_sha256"]
+                or control.get("arguments_sha256") != previous["arguments_sha256"]
+                or grant.get("run_id") != run_id or grant.get("action") != tool_name
+                or grant.get("authorized") is not True or grant.get("decision") != "allowed"):
+            raise AgentForbidden("ACP market read has no exact durable authorization audit")
+        return {"root": root, "read": read, "run_id": run_id, "authorization": authorization}
+
+    def require_acp_market_read_authorization(self, *, mcp_request_id: str,
+            trusted_scope: dict, trusted_identity: dict, tool_name: str) -> dict[str, object]:
+        """Fail closed before returning ACP-only session or capability metadata."""
+        with self._transaction() as connection:
+            verified = self._require_acp_market_read_authorization(connection,
+                mcp_request_id=mcp_request_id, trusted_scope=trusted_scope,
+                trusted_identity=trusted_identity, tool_name=tool_name)
+            return {"status": "ok", "action": tool_name,
+                "agent_run_id": verified["run_id"], "sequence": verified["read"]["sequence"]}
+
+    def record_acp_market_read_audit(self, payload: object, *, trusted_scope: dict,
+            trusted_identity: dict) -> dict[str, object]:
+        """Persist an outcome derived by the MCP handler for one exact read ingress."""
+        if (not isinstance(payload, dict) or set(payload) != {"schema_version", "mcp_request_id", "outcome"}
+                or payload.get("schema_version") != "byq-acp-market-read-audit.v1"
+                or payload.get("outcome") not in {"success", "failed", "unknown"}):
+            raise ValueError("exact ACP market read audit request required")
+        mcp_request_id = payload["mcp_request_id"]
+        identity = self._normalize_acp_agent_identity(trusted_identity)
+        if (identity["root_run_id"] != trusted_scope["root"]
+                or identity["runtime_boot_id"] != trusted_scope["boot_id"]):
+            raise AgentUnauthorized("ACP market read audit identity does not match trusted runtime scope")
+        with self._transaction() as connection:
+            observed_read = fetch_one(connection, """SELECT tool_name FROM agent_acp_tool_ingress_observations
+                WHERE mcp_request_id=:id""", {"id": mcp_request_id})
+            if observed_read is None:
+                raise AgentNotFound("ACP market read ingress was not observed")
+            verified = self._require_acp_market_read_authorization(connection,
+                mcp_request_id=mcp_request_id, trusted_scope=trusted_scope,
+                trusted_identity=identity, tool_name=observed_read["tool_name"])
+            read = verified["read"]
+            run = fetch_one(connection, "SELECT * FROM agent_runs WHERE run_id=:run FOR UPDATE",
+                {"run": verified["run_id"]})
+            if run is None or run["root_run_id"] != identity["root_run_id"]:
+                raise AgentConflict("ACP market read audit AgentRun changed")
+            prior = fetch_one(connection, """SELECT * FROM agent_audit
+                WHERE run_id=:run AND detail_json->'acp_verified_read'->>'mcp_request_id'=:request
+                FOR SHARE""", {"run": verified["run_id"], "request": mcp_request_id})
+            if prior is not None:
+                marker = (prior.get("detail_json") or {}).get("acp_verified_read")
+                if (prior["action"] != read["tool_name"] or prior["outcome"] != payload["outcome"]
+                        or not isinstance(marker, dict)
+                        or marker.get("event_sha256") != read["event_sha256"]):
+                    raise AgentConflict("stored ACP market read audit conflicts with exact outcome")
+                return {"status": "ok", "action": prior["action"],
+                    "mcp_request_id": mcp_request_id, "audit_id": prior["audit_id"]}
+            if read["status"] != "pending" or read.get("settlement_json") is not None:
+                raise AgentConflict("ACP market read audit must precede ingress settlement")
+            resource_type = verified["authorization"].get("resource_type")
+            resource_id = verified["authorization"].get("resource_id")
+            marker = {"mcp_request_id": mcp_request_id, "event_sha256": read["event_sha256"],
+                "sequence": read["sequence"], "root_run_id": identity["root_run_id"],
+                "runtime_boot_id": identity["runtime_boot_id"], "agent_run_id": verified["run_id"]}
+            audit = self._record_audit_row(run, action=read["tool_name"], outcome=payload["outcome"],
+                resource_type=resource_type, resource_id=resource_id,
+                detail={"acp_verified_read": marker}, connection=connection)
+            return {"status": "ok", "action": read["tool_name"],
+                "mcp_request_id": mcp_request_id, "audit_id": audit["audit_id"]}
+
     def record_acp_agent_audit(self, payload: object, *, trusted_scope: dict,
                                trusted_identity: dict, mcp_request_id: object) -> dict[str, object]:
         """Record one audit only after the exact ACP ingress and bound run are locked."""
@@ -6152,6 +6324,30 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                     except ValueError:
                         refusal_reason = "invalid_audit_detail"
             if refusal_reason is None:
+                if values["action"] in {"byq_market_session_context", "byq_market_data_capabilities"}:
+                    prior_read = fetch_one(connection, """SELECT * FROM agent_acp_tool_ingress_observations
+                        WHERE root_run_id=:root AND sequence=:sequence FOR SHARE""",
+                        {"root": identity["root_run_id"], "sequence": ingress["sequence"] - 1})
+                    if (prior_read is not None and prior_read["tool_name"] == values["action"]
+                            and prior_read["agent_run_id"] == agent_run_id
+                            and prior_read["status"] == "settled"
+                            and (prior_read.get("settlement_json") or {}).get("outcome") == "settled"):
+                        stored = fetch_one(connection, """SELECT * FROM agent_audit
+                            WHERE run_id=:run
+                              AND detail_json->'acp_verified_read'->>'mcp_request_id'=:request
+                            FOR SHARE""", {"run": agent_run_id,
+                                "request": prior_read["mcp_request_id"]})
+                        if stored is not None:
+                            marker = (stored.get("detail_json") or {}).get("acp_verified_read")
+                            if (not isinstance(marker, dict)
+                                    or marker.get("event_sha256") != prior_read["event_sha256"]
+                                    or stored["action"] != values["action"]
+                                    or stored["outcome"] != values["outcome"]
+                                    or stored.get("resource_type") != values["resource_type"]
+                                    or stored.get("resource_id") != values["resource_id"]):
+                                raise AgentConflict("ACP market read audit conflicts with its verified outcome")
+                            return {"status": "ok", "audit": stored}
+                    raise AgentForbidden("metadata-read outcomes are audited from their exact MCP callback")
                 # Revalidate through the same insertion helper before its only side effect.
                 audit = self._record_audit_row(run, action=values["action"], outcome=values["outcome"],
                     resource_type=values["resource_type"], resource_id=values["resource_id"],

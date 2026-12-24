@@ -27,6 +27,7 @@ from contracts.workflow_trace import (  # noqa: E402
     make_workflow_trace_event,
     validate_workflow_trace_event,
 )
+from contracts.fund_answer import render_fund_answer  # noqa: E402
 from contracts.public_projection import (  # noqa: E402
     contains_internal_public_token,
     project_public_answer_text,
@@ -44,4 +45,5 @@ __all__ = [
     "validate_workflow_trace_event",
     "contains_internal_public_token",
     "project_public_answer_text",
+    "render_fund_answer",
 ]

@@ -255,13 +255,34 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "symbols", "start_date", "end_date", "data_requirements",
         ) if key in scope}
         serialized = json.dumps(public_scope, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        data_requirements = scope.get("data_requirements", {})
+        reads = [
+            "byq_market_daily：只读范围内的日线行情。参数使用 ts_code 和 trade_date，"
+            "或 ts_code、start_date、end_date；ts_code 只能取上方 symbols，日期不得越过已核验范围。"
+        ]
+        if "daily_basic" in data_requirements:
+            reads.append(
+                "byq_market_valuation：仅在原问题需要估值时调用，symbols 只能取上方 symbols，"
+                "fields 必须与上方 data_requirements.daily_basic 完全相同，trade_date 必须在已核验日期范围内。"
+            )
+        if "fundamentals" in data_requirements:
+            reads.append(
+                "byq_market_fundamentals：仅在原问题需要财务指标时调用，symbols 只能取上方 symbols，"
+                "fields 必须与上方 data_requirements.fundamentals 完全相同，as_of_date 必须在已核验日期范围内。"
+            )
+        read_plan = "；".join(reads)
         content = (
             start + "原问题与此前对话已在上下文中，不要替换或扩展问题。"
-            f"数据中心已持久化核验以下范围：{serialized}。请在给出研究结论前，通过只读工具重新读取该范围内需要的日线、估值和财务数据，"
-            "通过本轮 AgentRun 授权精确工具名；如需填写资源类型和标识，使用 market_data 和单个证券代码。"
-            "读单日涨跌幅时，优先读取该日行情记录中的昨收字段。"
+            f"数据中心已持久化核验以下范围：{serialized}。本轮可用只读工具为：{read_plan}。"
+            "工具所涉证券只能从上方 symbols 中选择。调用每种工具前，先通过 byq_agent_authorize"
+            "使用 action=工具名、resource_type=market_data、resource_id=单个证券代码分别授权，读取后通过 byq_agent_audit"
+            "记录对应工具及结果。不得调用上述清单之外的数据工具。"
+            "直接回答原问题，不罗列无关指标。单只沪深 A 股的日线收盘价用元表示，在数值后标明单位。股票按股计价，只写一次价格，不得使用基金的每份或元/份。"
+            "读单日涨跌幅时，优先读取该日行情记录中的昨收字段。证券名称只能照抄工具实际返回的名称，"
+            "没有返回名称时使用证券代码，不得根据代码猜测或改写名称。"
             "核对数据日期、指标口径、来源和缺项，再完成研究。不得发起补数、扩大范围、修改业务资产或交易。"
-            "如复读后仍缺字段，明确说明缺口及其对结论的影响，不要补造数据。"
+            "如复读后仍缺字段，明确说明缺口及其对结论的影响，不要补造数据。工具失败时不得向用户复述错误码、"
+            "内部字段名或接口路径，只用简明中文说明未能核验的数据及其对结论的影响，不得声称研究已完成。"
         )
         if len(content.encode("utf-8")) > 4096:
             raise DataDemandConflict("verified research scope exceeds continuation prompt bounds")

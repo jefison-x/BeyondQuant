@@ -230,7 +230,8 @@ describe("research data preparation panel", () => {
     });
     const wrapper = wrapperFor();
     await flushPromises();
-    await vi.advanceTimersByTimeAsync(30_000);
+    wrapper.vm.refreshAfterAgentResult();
+    await vi.advanceTimersByTimeAsync(0);
     expect(wrapper.text()).toContain("601398.SH");
     expect(wrapper.text()).not.toContain("000001.SH");
     wrapper.unmount();
@@ -313,6 +314,50 @@ describe("research data preparation panel", () => {
     expect(wrapper.findAll("button").some((button) => button.text().includes("查看补数详情"))).toBe(true);
     expect(queryDataReadiness).not.toHaveBeenCalled();
     expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("refreshes a bound continuation promptly and removes its temporary notice after success", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("completed", "datademand_bound", scope, "bound")],
+    });
+    vi.mocked(getConversationResearchPreparation).mockResolvedValueOnce(
+      receipt("completed", "datademand_bound", scope, "succeeded"),
+    );
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+
+    expect(wrapper.find('[role="status"]').text()).toContain("小巴正在继续研究");
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(getConversationResearchPreparation).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flushPromises();
+    expect(getConversationResearchPreparation).toHaveBeenCalledWith("conversation-private", "datademand_bound");
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("refreshes waiting continuation state when the original Agent turn finishes", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("running", "datademand_waiting", scope, "waiting")],
+    });
+    vi.mocked(getConversationResearchPreparation).mockResolvedValueOnce(
+      receipt("completed", "datademand_waiting", scope, "succeeded"),
+    );
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+
+    expect(wrapper.find('[role="status"]').exists()).toBe(true);
+    expect(getConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.vm.refreshAfterAgentResult();
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+
+    expect(getConversationResearchPreparation).toHaveBeenCalledWith("conversation-private", "datademand_waiting");
+    expect(wrapper.find('[role="status"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

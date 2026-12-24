@@ -17,6 +17,7 @@ from .contracts import (
     WorkflowTraceEvent,
     make_workflow_trace_event,
     project_public_answer_text,
+    render_fund_answer,
     validate_workflow_trace_event,
 )
 
@@ -117,6 +118,12 @@ _INTERNAL_CONTROL_CAPABILITIES = frozenset(
 )
 _BACKTEST_TOOLS = frozenset(name for name in _CAPABILITIES if name.startswith("byq_backtest_"))
 _APPROVAL_TOOLS = frozenset(name for name in _CAPABILITIES if name.startswith("byq_agent_approval_"))
+_REPORT_SCOPES = ("fund_nav_research", "etf_price_share_research")
+_UNVERIFIED = "本次基金数据不完整或未能核对一致，暂时无法给出可靠的区间结论。"
+_FUND_READ = "mcp__byq__byq_market_fund_research"
+_FUND_CONTEXT = _INTERNAL_CONTROL_CAPABILITIES | {"byq_market_session_context", "byq_market_data_capabilities"}
+
+
 @dataclass(slots=True)
 class NormalizationState:
     """Per-session correlation state; counters reset at each DSH turn."""
@@ -132,7 +139,25 @@ class NormalizationState:
     turn_activity_id: str | None = None
     activity_scope: str = ""
 
+    pending_answer: RuntimeObservation | None = field(default=None, repr=False)
+
+    # A single, root-owned, read-only fund report. Never cache raw tool data.
+    fund_calls: dict[str, str | None] = field(default_factory=dict, repr=False)
+    report_scope: str | None = None
+    fund_report: str | None = field(default=None, repr=False)
+    fund_report_sent: bool = False
+    mixed_research: bool = False
+
+    def clear_answer_state(self) -> None:
+        self.pending_answer = None
+        self.fund_calls.clear()
+        self.report_scope = None
+        self.fund_report = None
+        self.fund_report_sent = False
+        self.mixed_research = False
+
     def reset_turn(self) -> None:
+        self.clear_answer_state()
         self.tool_names.clear()
         self.seen_messages.clear()
         self.activity_count = 0
@@ -193,6 +218,11 @@ def normalize_runtime_observation(
                     label="理解请求",
                 )
             )
+        if safe_reason == "completed" and current.pending_answer and not current.fund_calls:
+            events.extend(_answer_events(
+                current, current.pending_answer, trace_id, session_id, sequence + len(events),
+            ))
+        current.clear_answer_state()
         events.append(
             _event(
                 trace_id,
@@ -206,8 +236,15 @@ def normalize_runtime_observation(
         current.turn_activity_id = None
         return events
     if observation.kind == "assistant.message":
+        # ACP can emit several complete messages before calling a tool.
+        # Keep only its final post-tool answer for durable public history.
+        if observation.assembled_message and state is not None:
+            if (observation.answer_text or "").strip():
+                current.pending_answer = observation
+            return []
         return _answer_events(current, observation, trace_id, session_id, sequence)
     if observation.kind == "tool.call":
+        current.pending_answer = None
         return _tool_call_events(current, observation, trace_id, session_id, sequence)
     if observation.kind == "tool.result":
         if observation.tool_results:
@@ -237,6 +274,7 @@ def close_public_activities(state: NormalizationState, trace_id: str, session_id
         phase, label = _CAPABILITIES.get(capability, ("tool", "受控能力"))
         pending.append((_tool_activity_id(state, trace_id, call_id), phase, label))
     state.tool_names.clear()
+    state.clear_answer_state()
     state.turn_activity_id = None
     for identity, phase, label in pending:
         events.extend(_bounded_activity(
@@ -266,6 +304,12 @@ def _answer_events(
     text = observation.answer_text or ""
     if not text:
         return []
+    if state.fund_report is not None and not state.mixed_research:
+        # A read alone must never manufacture an answer for an empty turn.
+        if not text.strip() or state.fund_report_sent:
+            return []
+        text = state.fund_report
+        state.fund_report_sent = True
     text = project_public_answer_text(text)
     fragments = _split_utf8(text, MAX_ANSWER_FRAGMENT_BYTES)
     return [
@@ -298,6 +342,15 @@ def _tool_call_events(
     if not isinstance(call_id, str) or not call_id:
         return []
     capability = _canonical_capability(name)
+    # Match the exact MCP namespace, not a similarly named plugin. Do not
+    # overwrite answers that also cover trades, other research or approvals.
+    if name == _FUND_READ:
+        if observation.fund_scope is not None and observation.fund_scope not in _REPORT_SCOPES:
+            state.mixed_research = True
+        else:
+            state.fund_calls[call_id] = observation.fund_scope
+    elif capability not in _FUND_CONTEXT and name != "skill":
+        state.mixed_research = True
     if capability:
         state.tool_names[call_id] = capability
     if capability is None or capability in _INTERNAL_CONTROL_CAPABILITIES:
@@ -327,6 +380,31 @@ def _tool_result_events(
     if not isinstance(call_id, str):
         return []
     capability = state.tool_names.pop(call_id, None)
+    if observation.tool_failed and capability in _FUND_CONTEXT:
+        # A refused discovery attempt supplies no evidence. It cannot
+        # invalidate a later, separately authorized complete fund report.
+        if capability in _INTERNAL_CONTROL_CAPABILITIES or state.fund_report is not None:
+            state.mixed_research = True
+    if capability == "byq_market_fund_research" and call_id in state.fund_calls:
+        requested = state.fund_calls.pop(call_id)
+        result = observation.tool_result
+        returned = result.get("scope_kind") if isinstance(result, dict) else None
+        scope = requested or returned
+        if scope not in _REPORT_SCOPES or state.report_scope not in (None, scope):
+            state.mixed_research = True
+        elif not state.mixed_research:
+            state.report_scope = scope
+            answer = None
+            if (not observation.tool_failed and returned == scope and isinstance(result, dict)
+                    and result.get("service") == "beyondquant-mcp" and result.get("status") == "ok"
+                    and result.get("state") == "ready"):
+                answer = render_fund_answer(result)
+            # A successful retry supersedes a failed attempt. Two distinct
+            # complete reports cannot be represented by a single summary.
+            if answer and state.fund_report not in (None, _UNVERIFIED, answer):
+                state.mixed_research = True
+            else:
+                state.fund_report = answer or _UNVERIFIED
     if capability is None or capability in _INTERNAL_CONTROL_CAPABILITIES:
         return []
     phase, label = _CAPABILITIES.get(capability or "", ("tool", "受控能力已返回"))

@@ -1321,6 +1321,19 @@ def authorize_acp_agent_tool(payload: dict[str, Any], request: Request) -> dict[
     return _agent_call(operation)
 
 
+@app.post("/internal/acp/market-read-audit")
+def record_acp_market_read_audit(payload: dict[str, Any], request: Request) -> dict[str, object]:
+    """Persist the actual MCP callback outcome for an exactly authorized metadata read."""
+    scope, trusted_identity, observation_id = _acp_market_read_identity(request) or (
+        None, None, None)
+    if scope is None or trusted_identity is None:
+        raise HTTPException(status_code=401, detail="exact trusted ACP market read identity is required")
+    if not isinstance(payload, dict) or payload.get("mcp_request_id") != observation_id:
+        raise HTTPException(status_code=409, detail="ACP market read audit must match its observed ingress")
+    return _agent_call(lambda: agent_store.record_acp_market_read_audit(
+        payload, trusted_scope=scope, trusted_identity=trusted_identity))
+
+
 @app.post("/internal/acp/judgment-tool-ingress-observe")
 def observe_acp_judgment_tool_ingress(payload: dict[str, Any], request: Request) -> dict[str, object]:
     if payload.get("schema_version") != "byq-acp-tool-ingress-observe.v1":
@@ -1684,9 +1697,14 @@ def research_daily(payload: dict[str, Any]) -> dict[str, object]:
 
 
 @app.get("/v1/data/research/session-context")
-def research_market_session_context() -> dict[str, object]:
+def research_market_session_context(request: Request) -> dict[str, object]:
     """Read verified exchange-session and durable market-data cutoff facts."""
-
+    acp = _acp_market_read_identity(request)
+    if acp is not None:
+        scope, identity, observation_id = acp
+        _agent_call(lambda: agent_store.require_acp_market_read_authorization(
+            mcp_request_id=observation_id, trusted_scope=scope,
+            trusted_identity=identity, tool_name="byq_market_session_context"))
     return _market_research_read(market_automation_store.market_session_context)
 
 
@@ -1968,6 +1986,12 @@ def _source_credentials(actor: str, role: str) -> list[dict[str, object]]:
 def data_center_capabilities(request: Request) -> dict[str, object]:
     if not request.headers.get("x-byq-actor-principal", "").strip():
         raise HTTPException(status_code=401, detail="actor principal is required")
+    acp = _acp_market_read_identity(request)
+    if acp is not None:
+        scope, identity, observation_id = acp
+        _agent_call(lambda: agent_store.require_acp_market_read_authorization(
+            mcp_request_id=observation_id, trusted_scope=scope,
+            trusted_identity=identity, tool_name="byq_market_data_capabilities"))
     try:
         with market_readiness_store._transaction() as connection:
             return market_data_capabilities(connection)
@@ -3604,6 +3628,32 @@ def _acp_private_scope(request: Request, *, root_run_id: object | None = None,
         scope["judgment_task_id"] = task_id
         scope["judgment_call_identity"] = call_identity
     return scope
+
+
+def _acp_market_read_identity(request: Request) -> tuple[dict[str, str], dict[str, object], str] | None:
+    """Return trusted Product ACP identity for an observed market metadata read."""
+    has_acp_identity = (any(name in request.headers for name in _ACP_RUN_HEADERS)
+        or "x-byq-acp-observation-id" in request.headers
+        or (MCP_BACKEND_PROOF_TOKEN is not None
+            and secrets.compare_digest(request.headers.get("authorization", "").encode("utf-8"),
+                f"Bearer {MCP_BACKEND_PROOF_TOKEN}".encode("utf-8"))))
+    if not has_acp_identity:
+        return None
+    scope = _acp_private_scope(request)
+    if any(name not in request.headers for name in _ACP_RUN_HEADERS):
+        raise HTTPException(status_code=401, detail="exact trusted ACP native Agent headers are required")
+    depth_value = request.headers.get("x-byq-acp-depth")
+    observation_id = request.headers.get("x-byq-acp-observation-id")
+    if depth_value not in {"0", "1"}:
+        raise HTTPException(status_code=422, detail="invalid exact ACP Agent depth")
+    if not isinstance(observation_id, str) or re.fullmatch(r"[0-9a-f]{32}", observation_id) is None:
+        raise HTTPException(status_code=422, detail="exact ACP market read ingress is required")
+    identity = {"root_run_id": scope["root"], "runtime_boot_id": scope["boot_id"],
+        "native_root_session_id": request.headers.get("x-byq-acp-native-root-session-id"),
+        "native_agent_session_id": request.headers.get("x-byq-acp-native-agent-session-id"),
+        "native_parent_session_id": request.headers.get("x-byq-acp-native-parent-session-id") or None,
+        "origin": request.headers.get("x-byq-acp-origin"), "depth": int(depth_value)}
+    return scope, identity, observation_id
 
 
 def _approved_agent_domain_request(
