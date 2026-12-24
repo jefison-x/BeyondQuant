@@ -44,17 +44,20 @@ fi
 echo "== ACP Runtime Adapter has only its bounded runner and workspace mounts =="
 runtime_id=$("${compose[@]}" ps -q runtime-adapter)
 workspace_root="$DSH_SESSION_ROOT/$BYQ_ACP_PRODUCT_WORKSPACE_ID"
+legacy_root="/var/lib/byq/dsh-sessions/dsh-v0.2.0-rc.2-acp/$BYQ_ACP_PRODUCT_WORKSPACE_ID"
 actual_mounts=$(docker inspect "$runtime_id" --format '{{range .Mounts}}{{println .Destination}}{{end}}' | sed '/^$/d' | sort)
 expected_mounts=$(printf '%s\n' \
   /run/byq-acp-product-runner \
   /run/byq-acp-runner \
+  /var/lib/byq/approval-prompt-receipts \
+  "$legacy_root" \
   "$workspace_root" | sort)
 test "$actual_mounts" = "$expected_mounts"
 test -n "$BYQ_ACP_PRODUCT_WORKSPACE_ID"
 
 echo "== Runtime Adapter filesystem permissions =="
 "${compose[@]}" exec -T runtime-adapter sh -c \
-  "test -w '$workspace_root' && test ! -w /app && test ! -w /opt/byq"
+  "test -w '$workspace_root' && test ! -w '$legacy_root' && test -w /var/lib/byq/approval-prompt-receipts && test ! -w /app && test ! -w /opt/byq"
 
 "${compose[@]}" exec -T runtime-adapter sh -c \
   'test -f /opt/dsh-runtime/apps/cli/lib/bin.js && test ! -w /opt/dsh-runtime/apps/cli/lib/bin.js'
@@ -167,7 +170,7 @@ from urllib.request import urlopen
 with urlopen("http://127.0.0.1:8400/readyz", timeout=20) as response:
     readiness = json.load(response)
 assert readiness["runtime_adapter"] == "ready"
-assert readiness["release_id"] == "dsh-v0.2.0-rc.2"
+assert readiness["release_id"] == "dsh-v0.3.0-rc.4"
 assert readiness["release_identity"] == "matched"
 assert readiness["sdk"] == "deepseek-harness-sdk==not-applicable"
 assert readiness["runtime_bin"] == "deepseek-harness-runtime-bin==not-applicable"

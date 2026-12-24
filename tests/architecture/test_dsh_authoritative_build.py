@@ -88,10 +88,10 @@ class DshAuthoritativeBuildTests(unittest.TestCase):
                 )
 
     def test_compose_inputs_and_dockerfiles_use_the_shared_interface(self) -> None:
-        compose = (ROOT / "compose.dsh-acp-rc2-candidate.yml").read_text()
+        compose = (ROOT / "compose.dsh-acp.yml").read_text()
         default_override = (ROOT / "compose.override.yml").read_text()
         local_ci = (ROOT / "scripts/ci/local-ci.sh").read_text()
-        self.assertIn("compose.dsh-acp-rc2-candidate.yml", default_override)
+        self.assertIn("compose.dsh-acp.yml", default_override)
         self.assertIn('python3 "$REPO_ROOT/scripts/dsh/acp_build.py" --', local_ci)
         self.assertIn("BYQ_DSH_BUILD_ADAPTER_PROFILE_PATH", compose)
         self.assertIn("BYQ_DSH_BUILD_ORDINARY_RUNNER_PROFILE_PATH", compose)
@@ -193,10 +193,10 @@ class DshAuthoritativeBuildTests(unittest.TestCase):
         # build yields one image id shared by all three roles. Role selection is
         # a runtime parameter (BYQ_ACP_ROLE), not a distinct artifact.
         #
-        # The adopted default route is compose.dsh-acp-rc2-candidate.yml; the
+        # The adopted default route is compose.dsh-acp.yml; the
         # additive candidate overlay stays a separate isolated evaluation file.
         for source in (
-            ROOT / "compose.dsh-acp-rc2-candidate.yml",
+            ROOT / "compose.dsh-acp.yml",
             UNIFIED_OVERLAY,
         ):
             with self.subTest(route=source.name):
@@ -364,10 +364,21 @@ class DshAuthoritativeBuildTests(unittest.TestCase):
         self.assertEqual(runtime_environment["BYQ_DSH_MODEL"], "deepseek-v4.1-flash")
         workspace = env["BYQ_ACP_PRODUCT_WORKSPACE_ID"]
         expected_leaf = f"{session_root}/{workspace}"
+        self.assertEqual(family, "dsh-v0.3.0-rc.4-acp")
+        retired = [(name, mount) for name, service in services.items()
+                   for mount in service.get("volumes", []) if mount.get("source") == "byq_acp_product_sessions"]
+        self.assertEqual(len(retired), 1)
+        name, mount = retired[0]
+        self.assertEqual(name, "runtime-adapter")
+        self.assertEqual(mount["target"], f"/var/lib/byq/dsh-sessions/dsh-v0.2.0-rc.2-acp/{workspace}")
+        self.assertTrue(mount["read_only"])
+        self.assertTrue(mount["volume"]["nocopy"])
+        self.assertEqual(merged["volumes"]["byq_acp_product_sessions_rc4"]["name"],
+                         merged["volumes"]["byq_acp_product_sessions"]["name"] + "-rc4")
         self.assertFalse(any(mount.get("source") == "byq_dsh_sessions" for mount in runtime.get("volumes", [])))
-        self.assertTrue(any(mount.get("source") == "byq_acp_product_sessions" and mount.get("target") == expected_leaf for mount in runtime.get("volumes", [])))
+        self.assertTrue(any(mount.get("source") == "byq_acp_product_sessions_rc4" and mount.get("target") == expected_leaf for mount in runtime.get("volumes", [])))
         runner = services["acp-product-runner"]
-        self.assertTrue(any(mount.get("source") == "byq_acp_product_sessions" and mount.get("target") == expected_leaf for mount in runner.get("volumes", [])))
+        self.assertTrue(any(mount.get("source") == "byq_acp_product_sessions_rc4" and mount.get("target") == expected_leaf for mount in runner.get("volumes", [])))
         self.assertEqual(runner["environment"]["BYQ_ACP_PRODUCT_WORKSPACE_ID"], workspace)
         bindings = json.loads(runtime_environment["BYQ_ACP_PRODUCT_SLOT_BINDINGS"])
         self.assertEqual(set(bindings), {workspace})

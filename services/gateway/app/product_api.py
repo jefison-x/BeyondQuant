@@ -3110,7 +3110,7 @@ def _decorate_plugin_center(body: dict[str, object], runtime: dict[str, object])
     )
     release_id = runtime_state.get("release_id")
     if (runtime_state.get("release_identity") != "matched"
-            or release_id != "dsh-v0.2.0-rc.2"):
+            or release_id != "dsh-v0.3.0-rc.4"):
         release_id = None
     body["runtime"] = {
         "status": runtime_state.get("status", "unavailable"),

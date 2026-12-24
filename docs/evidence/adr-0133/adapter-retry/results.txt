@@ -1,0 +1,10 @@
+USAGE {"cache_read_tokens": 4, "cache_write_tokens": 2, "completeness": "known", "input_tokens": 23, "model_calls": 2, "output_tokens": 9, "reasoning_tokens": 0, "scope": "adapter_process_lifetime", "source": "sealed_provider_receipts", "total_tokens": 38, "unclassified_input_tokens": 0, "unknown_usage_calls": 0, "unverified_usage_roots": 0}
+PASS recover real adapter/product slot 2
+USAGE {"cache_read_tokens": 8, "cache_write_tokens": 4, "completeness": "known", "input_tokens": 50, "model_calls": 4, "output_tokens": 22, "reasoning_tokens": 0, "scope": "adapter_process_lifetime", "source": "sealed_provider_receipts", "total_tokens": 84, "unclassified_input_tokens": 0, "unknown_usage_calls": 0, "unverified_usage_roots": 0}
+PASS exhaust real adapter/product slot 4
+USAGE {"cache_read_tokens": 0, "cache_write_tokens": 0, "completeness": "partial", "input_tokens": 0, "model_calls": 1, "output_tokens": 0, "reasoning_tokens": 0, "scope": "adapter_process_lifetime", "source": "sealed_provider_receipts", "total_tokens": 0, "unclassified_input_tokens": 0, "unknown_usage_calls": 1, "unverified_usage_roots": 1}
+PASS missing-usage real adapter/product slot 1
+USAGE {"cache_read_tokens": 2, "cache_write_tokens": 1, "completeness": "known", "input_tokens": 11, "model_calls": 1, "output_tokens": 4, "reasoning_tokens": 0, "scope": "adapter_process_lifetime", "source": "sealed_provider_receipts", "total_tokens": 18, "unclassified_input_tokens": 0, "unknown_usage_calls": 0, "unverified_usage_roots": 0}
+PASS calls real adapter/product slot 1
+USAGE {"cache_read_tokens": 4, "cache_write_tokens": 2, "completeness": "known", "input_tokens": 23, "model_calls": 2, "output_tokens": 9, "reasoning_tokens": 0, "scope": "adapter_process_lifetime", "source": "sealed_provider_receipts", "total_tokens": 38, "unclassified_input_tokens": 0, "unknown_usage_calls": 0, "unverified_usage_roots": 0}
+PASS tool-limit real adapter/product slot 2

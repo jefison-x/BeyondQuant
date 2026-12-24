@@ -10,10 +10,9 @@ Named server-side seams and NOTHING ELSE:
   for a genuine research-judgment stage. A deterministic stage is refused: it
   MUST use zero model calls.
 * ``admit_research_stage_call`` is the durable model-call admission. The trusted
-  caller supplies only its call identity; the 1-based call index and the two-call
-  bound are derived from a persisted per-task/plan/stage counter under the
-  task-row lock. A caller can never choose, reset or exceed the count, and an
-  exact replay returns the same admission.
+  caller supplies only its call identity. The 1-based call index is derived from
+  a persisted per-task/plan/stage count under the task-row lock. No numeric
+  ceiling is imposed by default. An exact replay returns the same admission.
 * ``record_research_judgment_result`` is the ATOMIC trusted result operation used
   by the runtime-adapter consumer. In ONE transaction it validates a closed
   proposal, commits it through the deterministic reducer/plan CAS, records the
@@ -420,6 +419,8 @@ class ResearchJudgmentMixin:
             agent_store._lifecycle_lock(connection, "runtime-authority:current")
             authority = agent_store._require_current_runtime_boot(connection, boot_id, required=True)
             task = self._plan_task(connection, task_id, trusted_context, lock=True)
+            if task["status"] in {"cancelled", "failed", "completed"}:
+                raise InvalidTransition("terminal research task cannot start a judgment root")
             conversation = fetch_one(connection, """SELECT * FROM product_conversations
                 WHERE conversation_id=:conversation AND owner_principal=:owner
                   AND workspace_id=:workspace FOR SHARE""",
@@ -496,8 +497,6 @@ class ResearchJudgmentMixin:
                 raise ResearchNotFound("research execution plan not found")
             plan = validate_plan(plan_row["plan"])
             stage = self._require_model_stage(plan["stage"])
-            if task["status"] in {"cancelled", "failed", "completed"}:
-                raise InvalidTransition("terminal research task cannot start a judgment root")
             expected_attempt = make_attempt_binding(
                 plan["plan_version"], stage, plan["iteration"])
             if attempt != expected_attempt:
@@ -508,7 +507,7 @@ class ResearchJudgmentMixin:
                 {"task": task_id, "plan": plan["plan_version"], "stage": stage})
             used = int(counted["count"] if counted else 0)
             limit = stage_model_call_limit(stage)
-            if used >= limit:
+            if limit is not None and used >= limit:
                 raise StageModelCallLimitExceeded("research stage model call limit reached for this plan revision")
             call_index = used + 1
             now = _now()
@@ -563,6 +562,7 @@ class ResearchJudgmentMixin:
                                          agent_store) -> dict:
         """Create and durably bind the fixed-role native root AgentRun."""
         from .agent_research import AgentConflict, AgentNotFound, _runtime_boot_id
+        from .research import InvalidTransition
         from packages.contracts.research_judgment import validate_acp_judgment_agent_register_request
 
         request = validate_acp_judgment_agent_register_request(payload)
@@ -577,6 +577,9 @@ class ResearchJudgmentMixin:
             agent_store._lifecycle_lock(connection, "runtime-authority:current")
             authority = agent_store._require_current_runtime_boot(connection, boot_id, required=True)
             agent_store._lifecycle_lock(connection, "root:" + request["root_run_id"])
+            task = self._plan_task(connection, task_id, trusted_context, lock=True)
+            if task["status"] in {"cancelled", "failed", "completed"}:
+                raise InvalidTransition("terminal research task cannot register a judgment Agent")
             call = self._load_stage_call(connection, task_id, request["call_identity"], lock=True)
             if call is None or call["status"] != "admitted":
                 raise AgentConflict("exact admitted judgment call is not available for native registration")
@@ -822,7 +825,7 @@ class ResearchJudgmentMixin:
                 {"task": task["task_id"], "plan": plan["plan_version"], "stage": plan["stage"]})
             used = int(counted["count"]) if counted else 0
             limit = stage_model_call_limit(plan["stage"])
-            if used >= limit:
+            if limit is not None and used >= limit:
                 raise StageModelCallLimitExceeded(
                     "research stage model call limit reached for this plan revision")
             call_index = used + 1
@@ -962,6 +965,22 @@ class ResearchJudgmentMixin:
                     "claim_attempt": int(updated["claim_attempt"]),
                     "dispatch_intent_at": now.isoformat()}
 
+    def judgment_recovery_candidates(self, *, runtime_boot_id: str, agent_store, after: str) -> list[dict]:
+        """Prior admissions still open, including those whose plan already advanced."""
+        with self._transaction() as connection:
+            agent_store._lifecycle_lock(connection, "runtime-authority:current")
+            agent_store._require_current_runtime_boot(connection, runtime_boot_id, required=True)
+            return execute(connection, """SELECT j.task_id, j.call_identity, j.root_run_id,
+                j.runtime_boot_id, j.authority_epoch, j.owner_principal, j.workspace_id,
+                j.actor_principal, j.trace_id, j.session_id, j.dsh_run_id
+                FROM research_judgment_acp_roots j
+                JOIN agent_runtime_turns t ON t.root_run_id = j.root_run_id
+                  AND t.owner_principal = j.owner_principal AND t.workspace_id = j.workspace_id
+                  AND t.session_id = j.session_id AND t.trace_id = j.trace_id
+                WHERE j.runtime_boot_id <> :boot AND t.status = 'active'
+                  AND t.terminal_sequence IS NULL AND j.root_run_id > :after
+                ORDER BY j.root_run_id LIMIT 32""", {"boot": runtime_boot_id, "after": after})
+
     def list_judgment_turn_tasks(self) -> list[dict]:
         """Consumer selection: tasks whose current plan stage is a judgment stage.
 
@@ -1074,6 +1093,8 @@ class ResearchJudgmentMixin:
                         or not isinstance(row["result_json"], dict)):
                     raise AgentConflict("ACP judgment result retry differs from committed input")
                 return {**row["result_json"], "replayed": True}
+            if task["status"] in {"cancelled", "failed", "completed"}:
+                raise InvalidTransition("terminal research task cannot accept a judgment result")
             agent_store._require_lifecycle_workspace(
                 connection, binding["owner_principal"], binding["workspace_id"])
             root = fetch_one(connection, """SELECT * FROM agent_runtime_turns
@@ -1127,8 +1148,10 @@ class ResearchJudgmentMixin:
 
         request = validate_acp_judgment_settlement_request(payload)
         boot_id = _runtime_boot_id(runtime_boot_id)
-        if request["runtime_boot_id"] != boot_id:
-            raise AgentConflict("ACP judgment settlement boot differs from trusted Backend boot")
+        transferred = request["runtime_boot_id"] != boot_id
+        if transferred and (request["settlement_kind"] == "never_dispatched"
+                            or request["evidence"]["process_fence"] != "stopped"):
+            raise AgentConflict("recovered judgment requires a proven post-dispatch process fence")
         owner = trusted_context.get("owner_principal")
         workspace = trusted_context.get("workspace_id")
         if not isinstance(owner, str) or not isinstance(workspace, str):
@@ -1180,6 +1203,28 @@ class ResearchJudgmentMixin:
                 "terminal_outcome": request["terminal_outcome"],
                 "evidence": request["evidence"],
             })
+            # ADR-0098: admission stays bound to its original boot. Only the
+            # existing same-root authority transfer can authorize a new boot
+            # to settle an interrupted turn. It cannot submit a model result.
+            if transferred:
+                # Repeated restarts can advance the same locked root several
+                # times. Its admission never changes. Verify both the original
+                # and immediately preceding grants against the boot ledger.
+                previous = fetch_one(connection, """SELECT t.authority_boot_id,
+                        t.previous_authority_boot_id, t.previous_authority_epoch
+                    FROM agent_runtime_turns t
+                    JOIN agent_runtime_authority_boot_receipts p
+                      ON p.boot_id=t.previous_authority_boot_id AND p.epoch=t.previous_authority_epoch
+                    JOIN agent_runtime_authority_boot_receipts a
+                      ON a.boot_id=:original AND a.epoch=:epoch
+                    WHERE t.root_run_id=:root FOR UPDATE OF t""",
+                    {"root": binding["root_run_id"], "original": binding["runtime_boot_id"],
+                     "epoch": binding["authority_epoch"]})
+                if (previous is None or previous["authority_boot_id"] != boot_id
+                        or not binding["authority_epoch"] <= previous["previous_authority_epoch"] < authority["epoch"]
+                        or (previous["previous_authority_epoch"] == binding["authority_epoch"]
+                            and previous["previous_authority_boot_id"] != binding["runtime_boot_id"])):
+                    raise AgentConflict("judgment recovery lacks exact previous root authority")
             stored_digest = binding.get("settlement_digest")
             if stored_digest is not None:
                 receipt = binding.get("settlement_receipt_json")
@@ -1193,7 +1238,7 @@ class ResearchJudgmentMixin:
                 raise AgentConflict("committed ACP judgment result cannot be replaced by settlement")
             if call["status"] != "admitted":
                 raise AgentConflict("ACP judgment call is no longer available for settlement")
-            if int(authority["epoch"]) != int(binding["authority_epoch"]):
+            if not transferred and int(authority["epoch"]) != int(binding["authority_epoch"]):
                 raise AgentConflict("ACP judgment settlement authority epoch is no longer current")
 
             root = fetch_one(connection, """SELECT * FROM agent_runtime_turns
@@ -1406,8 +1451,21 @@ class ResearchJudgmentMixin:
                             and root["status"] != binding["settlement_terminal_outcome"])
                         or call["status"] == "admitted"):
                     raise AgentConflict("ACP judgment status terminal outcome conflicts with call settlement")
+            # A prior recovery can itself have crashed after transferring
+            # the root. Keep its current grant distinct from the admission.
+            recovery = {}
+            if root["authority_boot_id"] != binding["runtime_boot_id"]:
+                grant = fetch_one(connection, """SELECT epoch FROM agent_runtime_authority_boot_receipts
+                    WHERE boot_id=:boot""", {"boot": root["authority_boot_id"]})
+                if (grant is None or root["previous_authority_epoch"] is None
+                        or not binding["authority_epoch"] <= root["previous_authority_epoch"] < grant["epoch"]):
+                    raise AgentConflict("judgment root has inconsistent transferred authority")
+                recovery = {"root_authority_boot_id": root["authority_boot_id"],
+                            "root_authority_epoch": int(grant["epoch"])}
             return {
                 "schema_version": "byq-research-judgment-acp-status-receipt.v1",
+                **recovery,
+                **({"task_revoked": True} if task["status"] in {"cancelled", "failed", "completed"} else {}),
                 "task_id": task_id, "call_identity": request["call_identity"],
                 "attempt_binding": request["attempt_binding"],
                 "root_run_id": binding["root_run_id"],
@@ -1651,6 +1709,8 @@ class ResearchJudgmentMixin:
                 raise ValueError("research progress backtest job is not terminal")
             if not isinstance(job.get("result_artifact_id"), str):
                 raise ValueError("research progress backtest job has no durable result")
+            if job.get("finished_at") is None or job["finished_at"] < admission["admitted_at"]:
+                raise ValueError("research progress backtest job predates the admitted call")
             return _hash({"kind": "backtest_job", "id": job["job_id"], "status": job["status"],
                           "result_artifact_id": job["result_artifact_id"]})
         raise ValueError("research progress evidence kind is unknown")

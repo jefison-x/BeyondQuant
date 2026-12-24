@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from packages.contracts.domain_call_admission import ACTIONS, parse_observed_arguments
 from packages.contracts.product_turn_request import (
     OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID,
+    valid_official_product_retry_policy,
     OFFICIAL_PRODUCT_TURN_PROVIDER,
     OFFICIAL_PRODUCT_TURN_MODEL,
     product_turn_execution_limits,
@@ -86,6 +87,7 @@ _ACP_JUDGMENT_FORBIDDEN_ENV = frozenset({
     "BYQ_PRODUCT_TOKEN",
     "BYQ_NATIVE_ROOT_SESSION_ID",
     "BYQ_CONTINUATION_RESERVATION_ID",
+    "BYQ_RESEARCH_DATA_CONTINUATION_ID",
 })
 _INHERITED_RUNTIME_ENV = frozenset({
     # Minimum host environment needed to launch Node and validate TLS. Do not
@@ -148,14 +150,14 @@ def _write_continuation_guard(home: Path, guard_b64: str, *, root_run_id: str) -
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError, Exception) as exc:  # noqa: BLE001
         raise AcpTransportError("ACP continuation guard is invalid") from exc
-    if not isinstance(value, list) or len(value) not in {2, 3, 5}:
+    if not isinstance(value, list) or len(value) not in {2, 4, 5, 6}:
         raise AcpTransportError("ACP continuation guard is invalid")
-    if len(value) == 3:
+    if len(value) == 4:
         # The official Messages route is an independent closed ordinary
         # profile: one local DeepSeek provider, disabled OpenCode provider,
-        # and the same scoped ordinary-options tool guard.
+        # a root-local ACP default selection, and the scoped options guard.
         import ipaddress as _ipaddress
-        route, disabled, insert = value
+        route, disabled, selected_route, insert = value
         config = route.get("config") if isinstance(route, dict) else None
         models = config.get("models") if isinstance(config, dict) else None
         first_model = models[0] if isinstance(models, list) and len(models) == 1 else None
@@ -179,9 +181,13 @@ def _write_continuation_guard(home: Path, guard_b64: str, *, root_run_id: str) -
                 or not isinstance(config, dict)
                 or set(config) != {"apiKeyEnv", "baseURL", "retryPolicy", "models"}
                 or config.get("apiKeyEnv") != "DEEPSEEK_API_KEY"
-                or config.get("retryPolicy") != {"mode": "normal", "maxRetries": 0}
+                or not valid_official_product_retry_policy(config.get("retryPolicy"))
                 or not isinstance(disabled, dict)
                 or disabled != {"id": "llm-pi-ai", "disabled": True}
+                or selected_route != {"id": "acp", "config": {
+                    "provider": OFFICIAL_PRODUCT_TURN_PROVIDER,
+                    "model": OFFICIAL_PRODUCT_TURN_MODEL,
+                }}
                 or matched is None or not local or int(matched[2]) > 65535
                 or not isinstance(first_model, dict)
                 or first_model.get("id") != OFFICIAL_PRODUCT_TURN_MODEL):
@@ -351,9 +357,9 @@ def _write_continuation_guard(home: Path, guard_b64: str, *, root_run_id: str) -
 
 
 def _task_ready_guard_config(value: object) -> dict | None:
-    if not isinstance(value, list) or len(value) != 5:
+    if not isinstance(value, list) or len(value) not in {5, 6}:
         return None
-    insert = value[4]
+    insert = value[-1]
     entries = insert.get('insert') if isinstance(insert, dict) else None
     entry = entries[0] if isinstance(entries, list) and len(entries) == 1 else None
     config = entry.get('config') if isinstance(entry, dict) else None
@@ -364,9 +370,11 @@ def _validate_task_ready_overlay(value: object, *, root_run_id: str) -> dict:
     """Validate either closed task-ready overlay and return its exact profile."""
     import ipaddress as _ipaddress
 
-    if not isinstance(value, list) or len(value) != 5:
+    if not isinstance(value, list) or len(value) not in {5, 6}:
         raise AcpTransportError("ACP task-ready guard is invalid")
-    first, second, default_provider, route, insert = value
+    first, second, default_provider, route = value[:4]
+    selected_route = value[4] if len(value) == 6 else None
+    insert = value[-1]
     if (not isinstance(first, dict) or set(first) != {"id", "disabled"}
             or first.get("id") != "web-search-deepseek"
             or type(first.get("disabled")) is not bool or first["disabled"] is not True
@@ -381,8 +389,13 @@ def _validate_task_ready_overlay(value: object, *, root_run_id: str) -> dict:
     official = route == {"id": "llm-pi-ai", "disabled": True} and type(route.get("disabled")) is bool
     providers = None
     if official:
+        if selected_route != {"id": "acp", "config": {
+                "provider": "deepseek-official", "model": "deepseek-flash"}}:
+            raise AcpTransportError("ACP task-ready official provider selection is invalid")
         chat = default_provider["config"]
     else:
+        if selected_route is not None:
+            raise AcpTransportError("ACP task-ready provider selection is invalid")
         if (not isinstance(route, dict) or set(route) != {"id", "config"}
                 or route.get("id") != "llm-pi-ai"):
             raise AcpTransportError("ACP task-ready route is invalid")
@@ -605,9 +618,12 @@ def _read_private_guard_patch(
         finally:
             os.close(fd)
         value = json.loads(raw.decode("utf-8"))
-        if not isinstance(value, list) or len(value) not in {2, 3, 5}:
+        if not isinstance(value, list) or len(value) not in {2, 3, 4, 5, 6}:
             raise ValueError
-        guard = value[1] if len(value) == 2 else value[2] if len(value) == 3 else value[4]
+        # Every supported overlay keeps the guard insertion as its final
+        # element. Official-route overlays insert the ACP provider selector
+        # before the guard, so fixed legacy offsets would reject their archive.
+        guard = value[-1]
         insert = guard.get("insert") if isinstance(guard, dict) else None
         entry = insert[0] if isinstance(insert, list) and len(insert) == 1 else None
         config = entry.get("config") if isinstance(entry, dict) else None
@@ -908,6 +924,7 @@ class _AcpProcess:
     _fatal: BaseException | None = field(default=None, repr=False)
     _reader: threading.Thread | None = field(default=None, repr=False)
     _closed: bool = False
+    _forced_exit: bool = False
 
     def start(self) -> None:
         if self.process is not None:
@@ -1184,12 +1201,17 @@ class _AcpProcess:
             try:
                 process.wait(timeout=3.0)
             except (OSError, subprocess.TimeoutExpired):
+                self._forced_exit = True
                 self._terminate(process)
         if process.poll() is None:
             raise AcpTransportError("official DSH ACP process exit could not be confirmed")
         reader = self._reader
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=1.0)
+
+    @property
+    def clean_process_exit(self) -> bool:
+        return self.process is not None and self.process.poll() == 0 and not self._forced_exit
 
     @staticmethod
     def _terminate(process: subprocess.Popen[bytes]) -> None:
@@ -1246,6 +1268,7 @@ class AcpHarness:
     ) = field(default=None, repr=False)
     process: _AcpProcess | None = field(default=None, repr=False)
     slot_scope: dict[str, str] | None = field(default=None, repr=False)
+    clean_process_exit: bool = False
     native_session_ids: set[str] = field(default_factory=set, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
@@ -1264,9 +1287,9 @@ class _MessageAssembly:
 
 
 class DshAcpCompatibility:
-    """Compatibility boundary for official ``dsh-v0.2.0-rc.2`` ACP stdio."""
+    """Compatibility boundary for official ``dsh-v0.3.0-rc.4`` ACP stdio."""
 
-    family = "dsh-v0.2.0-rc.2-acp"
+    family = "dsh-v0.3.0-rc.4-acp"
 
     def __init__(self) -> None:
         mode = os.environ.get("BYQ_DSH_ACP_PROCESS_TRANSPORT", "local")
@@ -1548,6 +1571,7 @@ class DshAcpCompatibility:
                 transport = _AcpProcess(tuple(command), harness.session_root, environment)
             # Publish the handle before start so any startup failure retains a
             # closeable reference for the Runtime Adapter's fail-closed path.
+            harness.clean_process_exit = False
             harness.process = transport
             try:
                 transport.start()
@@ -1753,6 +1777,7 @@ class DshAcpCompatibility:
                 raise AcpTransportError("official DSH ACP process exit could not be confirmed")
             with harness.lock:
                 if harness.process is transport:
+                    harness.clean_process_exit = getattr(transport, "clean_process_exit", False) is True
                     harness.process = None
 
     @staticmethod

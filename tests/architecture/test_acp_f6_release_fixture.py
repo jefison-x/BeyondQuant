@@ -132,7 +132,7 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
             "COMPOSE_PROJECT_NAME": project, "BYQ_F6_CI_PROJECT": project,
             "BYQ_ACP_ROLE": "adapter", "BYQ_ACP_F6_RELEASE_FIXTURE": "1",
             "BYQ_F6_SYNTHETIC_RUNTIME": "1",
-            "BYQ_DSH_COMPATIBILITY_RELEASE": "dsh-v0.2.0-rc.2-acp",
+            "BYQ_DSH_COMPATIBILITY_RELEASE": "dsh-v0.3.0-rc.4-acp",
             "BYQ_DSH_PROVIDER": "opencode-go-chat", "BYQ_DSH_MODEL": "deepseek-v4.1-flash",
         }
         for retired in (None, "0", "1"):
@@ -167,6 +167,7 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
             "BYQ_CI_SCOPE": scope,
             "BYQ_ACP_PRODUCT_WORKSPACE_ID": "workspace_" + "b" * 32,
             "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME": project + "-acp-product-sessions",
+            "BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME": project + "-acp-approval-receipts",
             "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME": project + "-acp-product-state",
             "BYQ_ACP_PRODUCT_CONTROL_VOLUME_NAME": project + "-acp-product-control",
         }
@@ -174,6 +175,7 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
 
         volume_keys = (
             "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME",
+            "BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME",
             "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME",
             "BYQ_ACP_PRODUCT_CONTROL_VOLUME_NAME",
         )
@@ -212,13 +214,15 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
         f6_volumes = starts[0][1]["volumes"]
         self.assertEqual(f6_volumes, (
             project + "-f6-acp-product-sessions",
+            project + "-f6-acp-approval-receipts",
             project + "-f6-acp-product-state",
             project + "-f6-acp-product-control",
         ))
-        self.assertEqual(len(set(f6_volumes)), 3)
+        self.assertEqual(len(set(f6_volumes)), 4)
         self.assertTrue(set(f6_volumes).isdisjoint(admin_volumes))
         cleanup_source = (ROOT / "scripts/ci/cleanup-resources.sh").read_text(encoding="utf-8")
-        for suffix in ("sessions", "state", "control"):
+        self.assertIn('"$PROJECT-f6-acp-approval-receipts"', cleanup_source)
+        for suffix in ("sessions", "sessions-rc4", "state", "control"):
             self.assertIn(f'"$PROJECT-f6-acp-product-{suffix}"', cleanup_source)
         self.assertIn('resource_is_scope_owned "$kind" "$resource" || return 0', cleanup_source)
         self.assertEqual(starts[1][1]["volumes"], f6_volumes)
@@ -254,11 +258,19 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
                            image_ids["signal-sandbox"]), inspect_container.call_args_list)
 
     def test_failed_f6_driver_only_projects_closed_evidence_fields(self) -> None:
+        for stage, category in (
+            ("background_one_exact_task_ready_read", "background_root_events_missing"),
+            ("foreground_1_task_and_strategy_version", "agent_answer_not_persisted_before_deadline"),
+        ):
+            with self.subTest(stage=stage):
+                self._check_f6_projection(stage, category)
+
+    def _check_f6_projection(self, stage: str, category: str) -> None:
         digest = "a" * 64
         record = {
             "stage": "f6_evidence_saved", "phase": "primary", "status": "failed",
-            "sha256": digest, "failure_category": "background_root_events_missing",
-            "execution_observation": {"observer_stage": "background_one_exact_task_ready_read"},
+            "sha256": digest, "failure_category": category,
+            "execution_observation": {"observer_stage": stage},
             "cookie": "private-cookie-canary", "body": "private-body-canary",
         }
         output = io.StringIO()
@@ -270,8 +282,9 @@ class AcpF6ReleaseFixtureTests(unittest.TestCase):
         self.assertEqual(raised.exception.category, "f6_product_worker_chain_failed")
         self.assertTrue(output.getvalue().startswith("f6_driver_failure_diagnostic="))
         projected = json.loads(output.getvalue().split("=", 1)[1])
-        self.assertEqual(projected["observer_stage"], "background_one_exact_task_ready_read")
-        self.assertEqual(projected["failure_category"], "background_root_events_missing")
+        self.assertEqual(projected["observer_stage"], stage)
+        self.assertEqual(projected["failure_category"], category)
+        self.assertIsNone(projected["category_sha256"])
         self.assertEqual(projected["sha256"], digest)
         self.assertNotIn("private-cookie-canary", output.getvalue())
         self.assertNotIn("private-body-canary", output.getvalue())

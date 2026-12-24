@@ -584,3 +584,49 @@ test('task-ready-options v2 rejects profile, route, tool, option, limit, and ide
     assert.throws(() => createToolGuard(invalid, () => {}), /TASK_READY_GUARD_INVALID/);
   }
 });
+
+test('ordinary official recovery shares three retries across steps, never replays a write', async () => {
+  const { createRecoveryGuard } = await import('./byq-continuation-budget.js');
+  const agent = { session: { header: {} } };
+  const error = {
+    agent, provider: 'deepseek-official', failure: { code: 'INVALID_TOOL_ARGUMENTS' },
+    retryPolicy: { mode: 'normal', maxRetries: 3, retryableCodes: ['INVALID_TOOL_ARGUMENTS'] },
+    signal: new AbortController().signal,
+  };
+  const retry = async () => ({ kind: 'retry' });
+  const control = 'mcp__byq__byq_agent_authorize';
+  for (const [id, result, decision] of [
+    ['different', {isError: false}, {kind: 'accept'}],
+    ['auth', {isError: true}, {kind: 'accept'}],
+    ['auth', {isError: false}, {kind: 'block'}],
+  ]) {
+    const pending = createRecoveryGuard();
+    pending.beforeTool(control, 'auth');
+    assert.equal(await pending.recover(error, retry), undefined);
+    pending.afterTool(control, id, result, decision);
+    assert.equal(await pending.recover(error, retry), undefined);
+  }
+  const guard = createRecoveryGuard();
+  guard.beforeTool(control, 'auth');
+  guard.afterTool(control, 'auth', {isError: false}, {kind: 'accept'});
+  guard.beforeTool('web_search');
+  for (const read of ['fund_research', 'index_daily', 'valuation', 'fundamentals',
+                      'industry_comparison', 'macro_releases', 'session_context', 'data_capabilities']) {
+    guard.beforeTool('mcp__byq__byq_market_' + read);
+  }
+  for (const step of [1, 2, 2]) {
+    assert.deepEqual(await guard.recover({ ...error, step }, retry), { kind: 'retry' });
+    guard.beforeTool('mcp__byq__byq_market_daily');
+  }
+  assert.equal(await guard.recover({ ...error, step: 3 }, retry), undefined);
+  for (const name of ['mcp__byq__byq_strategy_version_create', 'mcp__byq__byq_backtest_task_execute', 'mcp__byq__byq_ml_training_create',
+                      'mcp__byq__byq_data_demand_create', 'byq_delegate_market_research', 'unknown']) {
+    const fresh = createRecoveryGuard();
+    fresh.beforeTool(name);
+    assert.equal(await fresh.recover(error, retry), undefined);
+  }
+  for (const invalid of [{signal: AbortSignal.abort()}, {retryPolicy: {maxRetries: 0}},
+                         {provider: 'other'}, {agent: {session: {header: {parentSession: 'root'}}}}]) {
+    assert.equal(await createRecoveryGuard().recover({...error, ...invalid}, retry), undefined);
+  }
+});

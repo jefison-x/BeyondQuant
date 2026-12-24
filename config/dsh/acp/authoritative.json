@@ -1,56 +1,56 @@
 {
   "schema_version": "byq-dsh-authoritative-version.v1",
-  "release_id": "dsh-v0.2.0-rc.2",
-  "source_commit": "639ed015397290b3745d163aafe02ffee4aa3f84",
-  "pnpm_lock_sha256": "80fe05eae33582ae26839afd05f1965f9b0e4be11034ddf9797af6085d5ba9b1",
+  "release_id": "dsh-v0.3.0-rc.4",
+  "source_commit": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+  "pnpm_lock_sha256": "e2566702685d96e83685703a4f8e2fc0c28c812199432428169f238a97335f62",
   "roles": {
-    "adapter": "dsh-v0.2.0-rc.2",
-    "ordinary_runner": "dsh-v0.2.0-rc.2",
-    "judgment_runner": "dsh-v0.2.0-rc.2"
+    "adapter": "dsh-v0.3.0-rc.4",
+    "ordinary_runner": "dsh-v0.3.0-rc.4",
+    "judgment_runner": "dsh-v0.3.0-rc.4"
   },
   "profiles": {
     "product": {
-      "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.patch.yml",
-      "sha256": "c1ab64c2de87a58ff18e9d4c848d596c16a621e33a4e0dce65dbb2545e9f6b84"
+      "path": "plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-product.patch.yml",
+      "sha256": "d009fc54eb276c55067d040afeb11c8f60215264403ad864f9eb409a8728db9c"
     },
     "product_identity": {
-      "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.identity.json",
-      "sha256": "ab301e72fe8b2ea65da6d410b922beecaedb48a11996c5d649e6ecc0b4b031ad"
+      "path": "plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-product.identity.json",
+      "sha256": "22c5083b4d99d57166e270d60ab06d473c8f288cfc9e43223689ba59f8b72995"
     },
     "judgment": {
-      "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-research-judgment.patch.yml",
-      "sha256": "fb83ce61744343441d1502c72ddfad35c44b7a3ab047ac9dc115e1901e1cc99e"
+      "path": "plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-research-judgment.patch.yml",
+      "sha256": "e52c4ad88bd6375bc66eb25955a7cd850ec78ea1db2f8326765d3cb9d4c95b7c"
     },
     "judgment_identity": {
-      "path": "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-research-judgment.identity.json",
-      "sha256": "10c2ffea694bccf2198ba6ded1c913c1e63fe24559e039ace04f766f408a6547"
+      "path": "plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-research-judgment.identity.json",
+      "sha256": "93d816f16a886d2db835f89ecf88f87a0252d06351cd4350d91d154eff1360e2"
     },
     "release_identity": {
-      "path": "config/dsh/acp-0.2.0-rc.2.identity.json",
-      "sha256": "e8af0d1cabf1cb85db9b57da85ba246e5c9691e77f9428664e6e36a3aea7ec67"
+      "path": "config/dsh/acp-0.3.0-rc.4.identity.json",
+      "sha256": "cb4c35c5191da9b51bbb7a8115f84201772dbdf6cd09061bb811ad3ab1eb926e"
     }
   },
   "capabilities": {
     "ordinary_root_reuse": {
-      "adr": "ADR-0096",
-      "evidence": "docs/evidence/dsh-acp-upgrade/PRODUCT-INTEGRATION-20261005.md"
+      "adr": "ADR-0133 / ADR-0136 / ADR-0137 (Accepted)",
+      "evidence": "docs/evidence/adr-0133/direct-training.md"
     },
     "f6_continuation": {
-      "adr": "ADR-0090 / ADR-0103 (Accepted)",
-      "evidence": "NOT_RUN"
+      "adr": "ADR-0133 / ADR-0136 / ADR-0137 (Accepted)",
+      "evidence": "docs/evidence/adr-0133/direct-training.md"
     },
     "judgment_acp_lifecycle": {
-      "adr": "ADR-0097/0098/0099 (Accepted)",
-      "evidence": "NOT_RUN"
+      "adr": "ADR-0133 / ADR-0136 / ADR-0137 (Accepted)",
+      "evidence": "docs/evidence/adr-0133/direct-training.md"
     },
     "interrupted_business_continuation_new_child": {
-      "adr": "ADR-0102 (Accepted)",
-      "evidence": "NOT_RUN"
+      "adr": "ADR-0133 / ADR-0136 / ADR-0137 (Accepted)",
+      "evidence": "docs/evidence/adr-0133/direct-training.md"
     }
   },
   "rollback": {
     "release_id": "dsh-0.1.5rc1",
     "offline_only": true,
-    "note": "Exact old SDK images/config retained as offline operations rollback; not a normal-path fallback."
+    "note": "Exact old SDK images and configuration are retained for offline operations only."
   }
 }

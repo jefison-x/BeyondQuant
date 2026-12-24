@@ -32,11 +32,11 @@ ENV_FILE = ROOT / ".env.dev"
 TEMPLATE = ROOT / ".env.example"
 VOLUME_SUFFIXES = (
     "postgres-data", "domain-state", "ml-model-state", "dsh-sessions",
-    "workflow-traces", "acp-product-sessions", "acp-product-state",
+    "workflow-traces", "acp-product-sessions", "acp-product-sessions-rc4", "acp-approval-receipts", "acp-product-state",
     "acp-product-control", "acp-judgment-sessions", "acp-runner-control",
     "acp-runner-state",
 )
-PRESERVED_VOLUME_SUFFIXES = ("dsh-sessions",)
+PRESERVED_VOLUME_SUFFIXES = ("dsh-sessions", "acp-product-sessions", "acp-product-sessions-rc4", "acp-approval-receipts")
 NETWORK_SUFFIXES = ("product", "signal-sandbox", "acp-judgment")
 SERVICES = {
     "core": ("postgres", "backend", "mcp", "runtime-adapter", "gateway"),
@@ -53,7 +53,7 @@ FORBIDDEN_OVERRIDES = (
     "BYQ_POSTGRES_VOLUME_NAME", "BYQ_DOMAIN_VOLUME_NAME", "BYQ_ML_MODEL_VOLUME_NAME",
     "BYQ_DSH_SESSIONS_VOLUME_NAME", "BYQ_WORKFLOW_TRACES_VOLUME_NAME",
     "BYQ_PRODUCT_NETWORK_NAME", "BYQ_SIGNAL_SANDBOX_NETWORK_NAME",
-    "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME", "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME",
+    "BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME", "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME", "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME",
     "BYQ_ACP_PRODUCT_CONTROL_VOLUME_NAME", "BYQ_ACP_JUDGMENT_SESSIONS_VOLUME_NAME",
     "BYQ_ACP_RUNNER_CONTROL_VOLUME_NAME", "BYQ_ACP_RUNNER_STATE_VOLUME_NAME",
     "BYQ_ACP_JUDGMENT_NETWORK_NAME", "BYQ_DSH_RUNTIME_DOCKERFILE",
@@ -216,7 +216,7 @@ def validated_config(values: dict[str, str]) -> dict:
 
     def has_workspace_mount(mounts: list[dict[str, object]]) -> bool:
         return any(
-            mount.get("source") == "byq_acp_product_sessions"
+            mount.get("source") == "byq_acp_product_sessions_rc4"
             and mount.get("target") == expected_mount
             for mount in mounts
             if isinstance(mount, dict)

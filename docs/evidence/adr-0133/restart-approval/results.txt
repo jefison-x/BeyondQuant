@@ -1,0 +1,2 @@
+PASS prepared claim, both processes killed/restarted, one model call, original root confirmed
+PASS accepted before acknowledgement, both processes restarted, original root backfilled, zero extra model calls

@@ -130,16 +130,27 @@ def test_official_task_ready_overlay_is_root_bound_and_uses_only_selected_provid
         'retryPolicy': {'mode': 'normal', 'maxRetries': 0}, 'models': [expected_model],
     }}
     assert overlay[3] == {'id': 'llm-pi-ai', 'disabled': True}
+    assert overlay[4] == {'id': 'acp', 'config': {
+        'provider': 'deepseek-official', 'model': 'deepseek-flash'}}
     home = tmp_path / 'valid'
     home.mkdir(mode=0o700)
     _prepare_private_product_home(home)
     encode = lambda value: base64.b64encode(json.dumps(value).encode()).decode()
     _write_continuation_guard(home, encode(overlay), root_run_id='a' * 32)
     saved = json.loads((home / 'continuation-guard.patch.json').read_text())
-    config = saved[4]['insert'][0]['config']
+    config = saved[5]['insert'][0]['config']
     assert config['executionProfile'] == carrier['execution_profile']
     assert config['journalPath'] == str(home / ('continuation-tool-guard-' + 'a' * 32 + '.jsonl'))
     assert 'deadlineEpochMs' not in config
+    bad_selection = json.loads(json.dumps(overlay))
+    bad_selection[4]['config']['provider'] = 'opencode-go-chat'
+    bad_selection_home = tmp_path / 'bad-selection'
+    bad_selection_home.mkdir(mode=0o700)
+    _prepare_private_product_home(bad_selection_home)
+    with pytest.raises(AcpTransportError, match='provider selection'):
+        _write_continuation_guard(
+            bad_selection_home, encode(bad_selection), root_run_id='a' * 32)
+    assert not (bad_selection_home / 'continuation-guard.patch.json').exists()
     overlay[2]['config']['retryPolicy']['maxRetries'] = False
     bad_home = tmp_path / 'invalid'
     bad_home.mkdir(mode=0o700)
@@ -352,6 +363,9 @@ def test_v2_connection_failure_before_first_send_is_known_predispatch(monkeypatc
         assert len(completed) == 1
         assert completed[0]["status"] == 502
         assert completed[0]["reason"] != "provider_outcome_unknown"
+        from app.acp_usage import provider_totals
+        totals = provider_totals(gate.receipts(), messages=False)
+        assert totals["model_calls"] == totals["unknown_usage_calls"] == 0
     finally:
         proxy.close()
 
@@ -817,6 +831,57 @@ def test_product_turn_released_slot_with_journal_failure_does_not_dispatch_waite
         proxy.close()
         server.shutdown()
         server.server_close()
+
+
+def test_official_ordinary_overlay_selects_the_resolved_provider_before_session_new(tmp_path):
+    import base64
+    from app.compat.dsh_acp import (
+        AcpTransportError, _prepare_private_product_home, _write_continuation_guard,
+    )
+    from packages.contracts.agent_execution_options import default_agent_execution_options
+    from packages.contracts.product_turn_request import (
+        OFFICIAL_PRODUCT_TURN_MODEL, OFFICIAL_PRODUCT_TURN_PROVIDER,
+        official_product_turn_execution_profile,
+    )
+    from app.continuation_budget import create_acp_product_execution_overlay
+
+    profile = official_product_turn_execution_profile(
+        default_agent_execution_options(), revision=4, owner_principal="owner-a",
+        session_id="session-a", trace_id="trace-a", root_run_id="a" * 32,
+        runtime_boot_id="b" * 32, runtime_generation="generation-" + "c" * 32,
+    )
+    options = dict(
+        proxy_base_url="http://127.0.0.1:41337",
+        provider_session_id="11111111-2222-4333-8444-555555555555",
+        provider=OFFICIAL_PRODUCT_TURN_PROVIDER, model=OFFICIAL_PRODUCT_TURN_MODEL,
+        execution_profile=profile,
+    )
+
+    overlay = json.loads(create_acp_product_execution_overlay(**options, interactive=True))
+    assert overlay[0]["config"]["retryPolicy"] == {
+        "mode": "normal", "maxRetries": 3, "retryableCodes": ["INVALID_TOOL_ARGUMENTS"],
+    }
+    background = json.loads(create_acp_product_execution_overlay(**options, interactive=False))
+    assert background[0]["config"]["retryPolicy"] == {"mode": "normal", "maxRetries": 0}
+    assert background[1:] == overlay[1:]
+    for index, value in enumerate((background, overlay)):
+        home = tmp_path / str(index)
+        home.mkdir(mode=0o700)
+        _prepare_private_product_home(home)
+        _write_continuation_guard(home, base64.b64encode(json.dumps(value).encode()).decode(),
+                                  root_run_id="a" * 32)
+    for change in ({"maxRetries": True}, {"maxRetries": 3.0}, {"maxRetries": 4},
+                   {"retryableCodes": ["INVALID_TOOL_ARGUMENTS", "TRANSPORT"]},
+                   {"retryableCodes": ["EMPTY_RESPONSE"]}, {"mode": "always"}):
+        altered = json.loads(json.dumps(overlay))
+        altered[0]["config"]["retryPolicy"].update(change)
+        with pytest.raises(AcpTransportError, match="official ordinary provider"):
+            _write_continuation_guard(home, base64.b64encode(json.dumps(altered).encode()).decode(),
+                                      root_run_id="a" * 32)
+    assert overlay[2] == {"id": "acp", "config": {
+        "provider": OFFICIAL_PRODUCT_TURN_PROVIDER,
+        "model": OFFICIAL_PRODUCT_TURN_MODEL,
+    }}
 
 
 def test_product_turn_serialized_waiter_queue_is_bounded_and_fails_closed():

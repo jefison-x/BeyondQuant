@@ -2,7 +2,7 @@
 #
 # Purpose: demonstrate that one image can serve the adapter / product / judgment
 # roles while every per-service boundary below stays identical to the accepted
-# compose.dsh-acp-rc2-candidate.yml (user, caps, read_only, no-new-privileges,
+# compose.dsh-acp.yml (user, caps, read_only, no-new-privileges,
 # networks, volumes/sockets, per-role secrets and env). Only the build is shared:
 # all three services build the same unified Dockerfile and reference one image
 # tag, so a single build yields one image digest for all three roles.
@@ -47,6 +47,7 @@ services:
       - "10006"
     user: "10002:10002"
     environment:
+      BYQ_APPROVAL_RECEIPT_ROOT: /var/lib/byq/approval-prompt-receipts
       BYQ_ACP_ROLE: adapter
       BYQ_RUNTIME_AUTHORITY_TOKEN: ${BYQ_RUNTIME_AUTHORITY_TOKEN:?BYQ_RUNTIME_AUTHORITY_TOKEN must be set for ACP}
       BYQ_DSH_COMPATIBILITY_RELEASE: ${BYQ_DSH_BUILD_COMPATIBILITY_FAMILY:?ACP resolver compatibility family is required}
@@ -69,6 +70,7 @@ services:
       BYQ_ACP_JUDGMENT_RUNNER_SOCKET: /run/byq-acp-runner/control.sock
       BYQ_ACP_JUDGMENT_RUNNER_CONTROL_SECRET: ${BYQ_ACP_JUDGMENT_RUNNER_CONTROL_SECRET:?a separate runner control secret is required}
     volumes:
+      - byq_acp_approval_receipts:/var/lib/byq/approval-prompt-receipts
       - byq_acp_runner_control:/run/byq-acp-runner
       - byq_acp_product_control:/run/byq-acp-product-runner
       - type: volume
@@ -154,6 +156,8 @@ networks:
     internal: true
 
 volumes:
+  byq_acp_approval_receipts:
+    name: ${BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME:-${COMPOSE_PROJECT_NAME:-beyondquant}-acp-approval-receipts}
   byq_acp_product_sessions:
     name: ${BYQ_ACP_SINGLE_IMAGE_PRODUCT_SESSIONS_VOLUME_NAME:-beyondquant-single-image-acp-product-sessions}
   byq_acp_product_state:

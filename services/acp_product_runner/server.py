@@ -58,6 +58,7 @@ from packages.contracts.acp_product_prebind import (
 )
 from packages.contracts.product_turn_request import (
     OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID,
+    valid_official_product_retry_policy,
     OFFICIAL_PRODUCT_TURN_MODEL,
     PRODUCT_TURN_LIMITS,
     product_turn_execution_output_cap,
@@ -88,8 +89,8 @@ REJECT = 0x82
 STDOUT = 0x83
 EXIT = 0x84
 
-PINNED_DSH_COMMIT = "639ed015397290b3745d163aafe02ffee4aa3f84"
-PRODUCT_SESSION_BASE = Path("/var/lib/byq/dsh-sessions/dsh-v0.2.0-rc.2-acp")
+PINNED_DSH_COMMIT = "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
+PRODUCT_SESSION_BASE = Path("/var/lib/byq/dsh-sessions/dsh-v0.3.0-rc.4-acp")
 PRODUCT_STATE_ROOT = Path("/var/lib/byq/acp-product-runner-state")
 CONTROL_DIRECTORY = Path("/run/byq-acp-product-runner")
 CONTROL_SOCKET = CONTROL_DIRECTORY / "control.sock"
@@ -156,9 +157,11 @@ def _reject_constant(_value):
 
 
 def _validate_task_ready_guard(value: object) -> dict:
-    if not isinstance(value, list) or len(value) != 5:
+    if not isinstance(value, list) or len(value) not in {5, 6}:
         raise ProductSlotError("task-ready guard is invalid")
-    first, second, default_provider, route, insert = value
+    first, second, default_provider, route = value[:4]
+    selected_route = value[4] if len(value) == 6 else None
+    insert = value[-1]
     if (not isinstance(first, dict) or set(first) != {"id", "disabled"}
             or first.get("id") != "web-search-deepseek"
             or type(first.get("disabled")) is not bool or first["disabled"] is not True
@@ -205,6 +208,8 @@ def _validate_task_ready_guard(value: object) -> dict:
 
     route_pair = (profile["provider"], profile["model"])
     if route_pair == (TASK_READY_GO_PROVIDER, TASK_READY_GO_MODEL):
+        if selected_route is not None or len(value) != 5:
+            raise ProductSlotError("task-ready provider selection is invalid")
         route_config = route.get("config") if isinstance(route, dict) else None
         providers = route_config.get("providers") if isinstance(route_config, dict) else None
         chat = providers.get("opencode-go-chat") if isinstance(providers, dict) else None
@@ -241,6 +246,11 @@ def _validate_task_ready_guard(value: object) -> dict:
                          or default_config["maxTokens"] != output_cap))):
             raise ProductSlotError("task-ready registered provider output cap is invalid")
     elif route_pair == (TASK_READY_OFFICIAL_PROVIDER, TASK_READY_OFFICIAL_MODEL):
+        if (len(value) != 6 or selected_route != {"id": "acp", "config": {
+                "provider": TASK_READY_OFFICIAL_PROVIDER,
+                "model": TASK_READY_OFFICIAL_MODEL,
+        }}):
+            raise ProductSlotError("task-ready official provider selection is invalid")
         config = default_provider["config"]
         retry_policy = config.get("retryPolicy")
         models = config.get("models")
@@ -289,7 +299,7 @@ def _validate_guard(encoded: object) -> dict:
                            parse_constant=_reject_constant)
     except (UnicodeError, ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise ProductSlotError("continuation guard is invalid") from exc
-    if (isinstance(value, list) and len(value) == 3
+    if (isinstance(value, list) and len(value) == 4
             and isinstance(value[0], dict) and value[0].get("id") == "llm-deepseek"):
         route = value[0]
         route_config = route.get("config") if set(route) == {"id", "config"} else None
@@ -298,8 +308,7 @@ def _validate_guard(encoded: object) -> dict:
         if (not isinstance(route_config, dict) or set(route_config) != expected_config_keys
                 or route_config.get("apiKeyEnv") != "DEEPSEEK_API_KEY"
                 or not _valid_local_proxy_url(route_config.get("baseURL"))
-                or route_config.get("retryPolicy") != {"mode": "normal", "maxRetries": 0}
-                or type(route_config.get("retryPolicy", {}).get("maxRetries")) is not int
+                or not valid_official_product_retry_policy(route_config.get("retryPolicy"))
                 or not isinstance(models, list) or len(models) != 1
                 or not isinstance(models[0], dict)):
             raise ProductSlotError("official product-turn route overlay is invalid")
@@ -309,7 +318,12 @@ def _validate_guard(encoded: object) -> dict:
                 or disabled_default.get("id") != "llm-pi-ai"
                 or disabled_default.get("disabled") is not True):
             raise ProductSlotError("official product-turn default provider is not disabled")
-        insert = value[2]
+        selected_route = value[2]
+        if selected_route != {"id": "acp", "config": {
+                "provider": "deepseek-official", "model": OFFICIAL_PRODUCT_TURN_MODEL,
+        }}:
+            raise ProductSlotError("official product-turn provider selection is invalid")
+        insert = value[3]
         entries = insert.get("insert") if isinstance(insert, dict) \
             and set(insert) == {"insert"} else None
         entry = entries[0] if isinstance(entries, list) and len(entries) == 1 else None
@@ -418,9 +432,10 @@ def _validate_guard(encoded: object) -> dict:
         if chat["models"] != [expected_model]:
             raise ProductSlotError("ordinary output parameter does not match options")
         return value
-    if not isinstance(value, list) or len(value) != 5:
+    if not isinstance(value, list) or len(value) not in {5, 6}:
         raise ProductSlotError("continuation guard is invalid")
-    disable_a, disable_b, disable_ds, route, insert = value
+    disable_a, disable_b, disable_ds, route = value[:4]
+    insert = value[-1]
     task_ready_config = (insert.get("insert")[0].get("config")
                          if isinstance(insert, dict)
                          and isinstance(insert.get("insert"), list)
@@ -430,6 +445,8 @@ def _validate_guard(encoded: object) -> dict:
     if (isinstance(task_ready_config, dict)
             and task_ready_config.get("guardMode") == "task-ready-options"):
         return _validate_task_ready_guard(value)
+    if len(value) != 5:
+        raise ProductSlotError("continuation guard is invalid")
     if (not isinstance(disable_a, dict) or set(disable_a) != {"id", "disabled"}
             or disable_a["id"] != "web-search-deepseek" or disable_a["disabled"] is not True):
         raise ProductSlotError("continuation guard is invalid")
@@ -710,6 +727,9 @@ def _minimal_child_environment(env: dict[str, str], home: Path,
     # forbidden pop so no Product-supplied value (present or future allowlist
     # expansion) can redirect the fixed launcher.
     result["BYQ_DSH_RUNTIME_ROOT"] = str(runtime_root)
+    # rc4's native ACP dependency must load the read-only binary directly.
+    # This fixed launcher setting wins over any slot-provided environment.
+    result["NARB_DISABLE_NATIVE_CACHE"] = "1"
     return result
 
 
@@ -1979,25 +1999,22 @@ class _ProductRequestHandler(_helpers._RunnerRequestHandler):
         task_ready_config = None
         if guard is not None:
             try:
-                candidate_config = guard[4]["insert"][0]["config"]
-                if candidate_config.get("guardMode") == "task-ready-options":
-                    task_ready_config = candidate_config
+                insert = guard[-1]
+                entries = insert.get("insert") if isinstance(insert, dict) else None
+                candidate = entries[0] if isinstance(entries, list) and len(entries) == 1 else None
+                candidate_config = candidate.get("config") if isinstance(candidate, dict) else None
+                profile = candidate_config.get("executionProfile") if isinstance(candidate_config, dict) else None
+                if isinstance(candidate_config, dict):
+                    if candidate_config.get("guardMode") == "task-ready-options":
+                        task_ready_config = candidate_config
+                    elif (candidate_config.get("guardMode") == "ordinary-options"
+                          and isinstance(profile, dict)):
+                        if profile.get("profile_id") == OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID:
+                            official_config = candidate_config
+                        else:
+                            ordinary_config = candidate_config
             except (IndexError, KeyError, TypeError, AttributeError):
-                task_ready_config = None
-            try:
-                candidate_config = guard[1]["insert"][0]["config"]
-                if candidate_config.get("guardMode") == "ordinary-options":
-                    ordinary_config = candidate_config
-            except (IndexError, KeyError, TypeError, AttributeError):
-                ordinary_config = None
-            try:
-                candidate_config = guard[2]["insert"][0]["config"]
-                if (candidate_config.get("guardMode") == "ordinary-options"
-                        and candidate_config.get("executionProfile", {}).get("profile_id")
-                        == OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID):
-                    official_config = candidate_config
-            except (IndexError, KeyError, TypeError, AttributeError):
-                official_config = None
+                pass
         if task_ready_config is not None:
             if task_ready_config["rootRunId"] != scope["root_run_id"]:
                 raise ProductSlotError("task-ready guard root differs from signed Product scope")
@@ -2058,6 +2075,10 @@ class _ProductRequestHandler(_helpers._RunnerRequestHandler):
             if (not isinstance(raw_env, dict) or "DEEPSEEK_API_KEY" not in raw_env
                     or "OPENCODE_API_KEY" in raw_env):
                 raise ProductSlotError("official START credential does not match selected provider")
+            if (guard[0]["config"]["retryPolicy"]["maxRetries"]
+                    and ("BYQ_RESEARCH_DATA_CONTINUATION_ID" in raw_env
+                         or "BYQ_CONTINUATION_RESERVATION_ID" in raw_env)):
+                raise ProductSlotError("background execution cannot enable model retries")
             max_runtime = profile["options"]["max_runtime_seconds"]
             if max_runtime is None:
                 if deadline_at_ms is not None:

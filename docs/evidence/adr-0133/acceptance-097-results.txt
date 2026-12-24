@@ -1,0 +1,92 @@
+[check]
+PASS installed release, Node, lock, runner pins and BYQ module hashes
+PASS installed ACP product valid
+PASS installed ACP product invalid
+PASS installed ACP product presets
+PASS installed ACP judgment valid
+PASS installed ACP judgment invalid
+PASS installed PDF registration, address guard and skills directory
+PASS isolated ACP recipe delegate-market-research
+PASS isolated ACP recipe delegate-factor-research
+PASS isolated ACP recipe delegate-strategy-research
+PASS isolated ACP recipe delegate-backtest-analysis
+PASS isolated ACP recipe delegate-ml-research
+
+[funds]
+FUND_STEP 015915.OF 1
+FUND_STEP 015915.OF 2
+FUND_STEP 015915.OF 3
+FUND_STEP 015915.OF 4
+FUND_STEP 015915.OF 5
+FUND_STEP 512480.SH 1
+FUND_STEP 512480.SH 2
+FUND_STEP 512480.SH 3
+FUND_STEP 512480.SH 4
+FUND_STEP 512480.SH 5
+FUND_EVIDENCE nav {'n': 2, 'prompts': 1, 'answers': 1} {'runs': 1, 'authorized': 1, 'successes': 1}
+LIVE_VERIFIED {"id": "nav", "submitted": true, "answer_matches": true, "tool_evidence": true, "tool_count": 1, "elapsed_ms": 8792, "failure": null, "success": true}
+FUND_EVIDENCE etf {'n': 2, 'prompts': 1, 'answers': 1} {'runs': 1, 'authorized': 1, 'successes': 1}
+LIVE_VERIFIED {"id": "etf", "submitted": true, "answer_matches": true, "tool_evidence": true, "tool_count": 1, "elapsed_ms": 4631, "failure": null, "success": true}
+LIVE_SUMMARY passed=2 started=2
+
+[offline]
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS separate Gateway restored 1 registered session(s) via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original conversation while job pending
+PASS Chrome exited before completion
+PASS settled with no Chrome process; logging in again
+BROWSER PASS: automatic answer, no new turn, reload retained both; data hint not observed
+PASS distinct submissions 1 direct replies 1 lost replies reconciled by original key 0
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[multi]
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS restarted release Adapter before Gateway migration
+PASS separate Gateway restored 2 registered session(s) via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original conversation while job pending
+PASS sibling retained S22 with neither R17 nor R18
+BROWSER PASS: automatic answer, no new turn, reload retained both; data hint not observed
+PASS distinct submissions 1 direct replies 1 lost replies reconciled by original key 0
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[upgrade]
+PASS Chrome opened original conversation while repair pending
+PASS Gateway collected actual rc2 release and retained original registration
+PASS Chrome opened original conversation while repair pending
+PASS Data Worker main loop imported one synthetic daily response and settled verified demand
+POST 503
+PASS pending receipt held, unavailable Adapter preserved unsent follow-up
+POST 202
+PASS delayed waiting receipt delivered after hint removal
+PASS manual follow-up, late receipt, draft, order and reload
+PASS distinct submissions 2 direct replies 2 lost replies reconciled by original key 0
+PASS durable reattachment and ACK before automatic read
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS one verified answer persisted for the original data demand
+PASS one submission, claim, bind and daily read; two AgentRuns, authorizations and audits, six settled ingresses
+
+[compact]
+PASS dsh-v0.2.0-rc.2-acp {'turn': 1, 'requests': 32, 'summaries': 20, 'ordinary': 12}
+PASS dsh-v0.3.0-rc.4-acp {'turn': 2, 'requests': 15, 'summaries': 2, 'ordinary': 13}
+PASS dsh-v0.3.0-rc.4-acp {'turn': 3, 'requests': 1, 'summaries': 0, 'ordinary': 1}
+
+[retry]
+PASS control policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 6 tool_calls 4 trace_redacted True
+PASS lost-control policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 5 tool_calls 4 trace_redacted True
+PASS mixed policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 2 tool_calls 0 trace_redacted True
+PASS round-cap policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 8 tool_calls 4 trace_redacted True
+PASS write policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 2 tool_calls 1 trace_redacted True
+PASS lost-write policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 2 tool_calls 1 trace_redacted True
+PASS empty policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 1 tool_calls 0 trace_redacted True
+PASS network-drop policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 1 tool_calls 0 trace_redacted True
+PASS cancelled after one request, next prompt recovered on its second request
+PASS cancel policy {'maxRetries': 3, 'mode': 'normal', 'retryableCodes': ['INVALID_TOOL_ARGUMENTS']} requests 3 tool_calls 0 trace_redacted True
+
+[backend]
+113 passed, 1 warning in 434.19s (0:07:14)

@@ -67,7 +67,9 @@ def _judgment_journal(environment: dict, identity: dict, task_id: str,
     authority_token = environment.get("BYQ_RUNTIME_AUTHORITY_TOKEN", "")
     if not authority_token:
         raise ValueError("runtime authority service credential is unavailable")
-    control_root = _judgment_control_root(environment, identity["workspace_id"], task_id)
+    # Recovery must never provision or chmod a missing/untrusted task directory.
+    control_root = (Path(environment.get("DSH_SESSION_ROOT", "/var/lib/byq/dsh-sessions"))
+                    / identity["workspace_id"] / "research-judgment-control" / task_id)
     journal_headers = {"authorization": f"Bearer {authority_token}"}
     for name in ("x-byq-owner-principal", "x-byq-workspace-id", "x-byq-runtime-boot-id"):
         if isinstance(trusted_headers.get(name), str) and trusted_headers[name]:
@@ -79,7 +81,7 @@ def _judgment_journal(environment: dict, identity: dict, task_id: str,
 
 def recover_acp_judgment_root(*, task_id: str, identity: dict, call_identity: str,
                               trusted_headers: dict, environment: dict,
-                              timeout: float = 15.0) -> dict:
+                              timeout: float = 15.0, expected_binding: dict | None = None) -> dict:
     """Reconcile one in-flight dedicated root after a restart without replay."""
 
     from .research_judgment_acp_runner_client import RunnerClient
@@ -97,12 +99,29 @@ def recover_acp_judgment_root(*, task_id: str, identity: dict, call_identity: st
     # absent/invalid receipt leaves the fence unproven (needs_attention).
     cleanup_receipt = None
     snapshot = journal.snapshot()
+    if expected_binding is not None:
+        from .research_judgment_boundary import derive_call_identity
+        begin = (snapshot or {}).get("begin") or {}
+        if (begin.get("task_id") != task_id or begin.get("call_identity") != call_identity
+                or derive_call_identity(task_id, begin.get("attempt_binding")) != call_identity
+                or {**begin["root"], "task_id": task_id, "call_identity": call_identity} != expected_binding):
+            raise ValueError("prior judgment journal does not match Backend admission")
     if isinstance(snapshot, dict) and isinstance(snapshot.get("begin"), dict):
         try:
             cleanup_receipt = RunnerClient.from_environment().cleanup_receipt(
                 judgment_runner_scope(snapshot["begin"]))
         except (ValueError, OSError):
             cleanup_receipt = None
+    if snapshot and snapshot.get("phase") in {"result_prepared", "result_committed", "prompt_may_have_dispatched"}:
+        from .research_judgment_acp_control import recover_authority
+        if snapshot["begin"].get("call_identity") != call_identity:
+            raise ValueError("recovery call identity changed")
+        recovered = recover_authority(
+            backend_url=backend_url, task_id=task_id, begin=snapshot["begin"], headers=trusted_headers,
+            cleanup_receipt=cleanup_receipt, journal=journal, snapshot=snapshot,
+            timeout=timeout)
+        if recovered is not None:
+            return recovered
     return _recover(journal=journal, backend_url=backend_url, task_id=task_id,
                     trusted_headers=trusted_headers, timeout=timeout,
                     cleanup_receipt=cleanup_receipt)
@@ -179,7 +198,8 @@ def run_acp_judgment_root(*, task_id: str, identity: dict, attempt: str,
     return run_judgment_acp_root(
         task_id=task_id, call_identity=call_identity, attempt=attempt,
         journal=journal, resolution=resolution, backend_url=backend_url,
-        trusted_headers=trusted_headers, proxy_factory=proxy_factory,
+        trusted_headers=trusted_headers, authority_headers=journal_headers,
+        proxy_factory=proxy_factory,
         acp=acp, mcp_url=mcp_url, mcp_product_url=mcp_product_url,
         signing_master=signing_master, session_root=DEFAULT_JUDGMENT_SESSION_ROOT,
         timeout=timeout, cancel_event=cancel_event)

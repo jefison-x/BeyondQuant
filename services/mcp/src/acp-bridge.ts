@@ -9,7 +9,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const MCP_REQUEST_ID = /^[0-9a-f]{32}$/;
 const AUDIT_ID = /^agent_audit_[0-9a-f]{32}$/;
 const BOOTSTRAP_INGRESS_TOOLS = new Set(["byq_health", "byq_agent_roles", "byq_agent_context"]);
-const ROOT_REGISTRATION_RETRY_DELAYS_MS = [100, 250, 500] as const;
+// Gateway may still be persisting the active root after a cold session upgrade.
+// Only the exact pre-effect refusal below can use this 3.85 s wait budget.
+const ROOT_REGISTRATION_RETRY_DELAYS_MS = [100, 250, 500, 1000, 2000] as const;
 const ROOT_NOT_REGISTERED_DETAIL = "ACP root is not yet registered by Backend";
 
 export type AcpAgentBindReceipt = {

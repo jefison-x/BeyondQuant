@@ -26,8 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROJECT_PATTERN = re.compile(r"byq-ci-stack-[A-Za-z0-9][A-Za-z0-9_-]{0,80}\Z")
 PORT_PATTERN = re.compile(r"127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
 WORKSPACE_PATTERN = re.compile(r"workspace_[0-9a-f]{32}\Z")
-ACP_RELEASE = "dsh-v0.2.0-rc.2"
-ACP_FAMILY = "dsh-v0.2.0-rc.2-acp"
+ACP_RELEASE = "dsh-v0.3.0-rc.4"
+ACP_FAMILY = "dsh-v0.3.0-rc.4-acp"
 CAPTURED_RUNNING_SERVICES = (
     "backend", "gateway", "runtime-adapter", "mcp", "frontend",
     "signal-sandbox", "signal-worker", "acp-product-runner",
@@ -100,7 +100,11 @@ def _run(args: list[str], *, env: dict[str, str], cwd: Path = ROOT,
                     and node.func.id == "require" and len(node.args) > 1
                     and isinstance(node.args[1], ast.Constant) and type(node.args[1].value) is str
                 }
-                categories.update({"worker_cleanup_failed", "exact_execution_options_stop_not_proven"})
+                categories.update({
+                    "agent_answer_not_persisted_before_deadline",
+                    "worker_cleanup_failed",
+                    "exact_execution_options_stop_not_proven",
+                })
                 if len(result.stdout) <= 1048576:
                     records = [json.loads(line) for line in result.stdout.splitlines()
                                if len(line) <= 16384 and line.startswith('{"')
@@ -533,11 +537,13 @@ def run() -> dict:
         # sharing these names would let the F6 user overwrite admin slot state.
         product_volume_keys = (
             "BYQ_ACP_PRODUCT_SESSIONS_VOLUME_NAME",
+            "BYQ_ACP_APPROVAL_RECEIPTS_VOLUME_NAME",
             "BYQ_ACP_PRODUCT_STATE_VOLUME_NAME",
             "BYQ_ACP_PRODUCT_CONTROL_VOLUME_NAME",
         )
         expected_admin_volume_names = (
             project + "-acp-product-sessions",
+            project + "-acp-approval-receipts",
             project + "-acp-product-state",
             project + "-acp-product-control",
         )
@@ -546,10 +552,11 @@ def run() -> dict:
                  "admin_product_volume_binding_invalid")
         f6_volume_names = (
             project + "-f6-acp-product-sessions",
+            project + "-f6-acp-approval-receipts",
             project + "-f6-acp-product-state",
             project + "-f6-acp-product-control",
         )
-        _require(len(set(f6_volume_names)) == 3
+        _require(len(set(f6_volume_names)) == 4
                  and set(f6_volume_names).isdisjoint(expected_admin_volume_names),
                  "f6_product_volume_binding_invalid")
         fixture_env.update(dict(zip(product_volume_keys, f6_volume_names, strict=True)))

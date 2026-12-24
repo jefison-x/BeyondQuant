@@ -95,7 +95,7 @@ def stage_input_for(case: dict, stage: str) -> dict:
         "evidence": [{"kind": "metric_summary", "id": f"case_{case['case_id']}",
                       "summary": f"offline_synthetic {case['category']} state"}],
         "allowed_tools": sorted(STAGE_ALLOWED_TOOLS[stage]),
-        "model_call_limit": 2, "escalation_allowed": True,
+        "model_call_limit": None, "escalation_allowed": True,
     })
 
 

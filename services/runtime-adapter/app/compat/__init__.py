@@ -2,7 +2,7 @@
 
 from .types import RuntimeCompatibility, RuntimeObservation
 
-ACP_COMPATIBILITY_FAMILY = "dsh-v0.2.0-rc.2-acp"
+ACP_COMPATIBILITY_FAMILY = "dsh-v0.3.0-rc.4-acp"
 
 
 def compatibility_for_release(release: str) -> RuntimeCompatibility:

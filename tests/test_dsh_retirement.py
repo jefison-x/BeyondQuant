@@ -27,7 +27,7 @@ class RetirementTests(unittest.TestCase):
         self.assertNotIn('baseline-benchmark.json', ci)
         self.assertIn('scripts/dsh/acp_build.py', ci)
         self.assertIn('BYQ_DSH_BUILD_COMPATIBILITY_FAMILY', (ROOT / 'compose.yml').read_text())
-        self.assertIn('compose.dsh-acp-rc2-candidate.yml', (ROOT / 'compose.override.yml').read_text())
+        self.assertIn('compose.dsh-acp.yml', (ROOT / 'compose.override.yml').read_text())
 
     def test_old_execution_entries_are_removed_and_archived(self):
         for name in ('Dockerfile', 'Dockerfile.u6', 'Dockerfile.u7', 'Dockerfile.post-u8'):

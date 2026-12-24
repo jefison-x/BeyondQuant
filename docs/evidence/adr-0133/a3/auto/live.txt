@@ -1,0 +1,9 @@
+model {'turn': 1, 'requests': 1, 'priorPairs': 0}
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS separate Gateway restored existing registration via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original R17 while SignalJob pending
+READY
+BROWSER PASS: automatic answer, no new turn, reload retained both; data hint not observed
+PASS Gateway scheduled and settled original reservation once
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once

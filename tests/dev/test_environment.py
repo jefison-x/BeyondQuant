@@ -58,7 +58,7 @@ class DevEnvironmentTests(unittest.TestCase):
         leaf = f"{resolved['BYQ_DSH_BUILD_SESSION_ROOT']}/{workspace}"
         unified = "services/acp_unified/Dockerfile"
         image = "byq-dev-test-acp-unified"
-        mount = {"source": "byq_acp_product_sessions", "target": leaf}
+        mount = {"source": "byq_acp_product_sessions_rc4", "target": leaf}
         payload = {"services": {
             "runtime-adapter": {
                 "build": {"dockerfile": unified},
@@ -242,6 +242,22 @@ class DevEnvironmentTests(unittest.TestCase):
         with patch.object(env, "call", return_value=CompletedProcess([], 1, "", "Cannot connect to Docker daemon")):
             with self.assertRaisesRegex(env.DevError, "Docker inventory failed"):
                 env.docker_json(["volume", "inspect", "exact-volume"], {}, absent_ok=True)
+
+    def test_inventory_protects_both_acp_versions_and_approval_receipts(self):
+        project = env.scope()
+        protected = {f"{project}-{suffix}" for suffix in (
+            "acp-product-sessions", "acp-product-sessions-rc4", "acp-approval-receipts",
+        )}
+
+        def inspect(args, _values, absent_ok=False):
+            if args[0] == "volume" and args[2] in protected:
+                return [{"Name": args[2], "Labels": {"com.docker.compose.project": project}}]
+            return None
+
+        with patch.object(env, "docker_lines", return_value=[]), patch.object(env, "docker_json", side_effect=inspect):
+            inventory = env.inventory({})
+        self.assertEqual(set(inventory["preserved_volumes"]), protected)
+        self.assertFalse(inventory["volumes"])
 
     def test_inventory_rejects_unowned_exact_volume(self):
         project = env.scope()

@@ -1,0 +1,11 @@
+PostgreSQL-backed revoked permissions and late task completion
+.........                                                                [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.13/site-packages/starlette/testclient.py:51
+  /usr/local/lib/python3.13/site-packages/starlette/testclient.py:51: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+[byq-timing] pytest_setup=0.00 (n=9) pytest_call=12.66 (n=9) pytest_teardown=0.00 (n=9) session_wall=14.26
+[byq-timing] schema_resets=9 schema_reset_seconds=9.03 store_bootstraps=73 store_bootstrap_seconds=1.53
+9 passed, 1 warning in 14.24s

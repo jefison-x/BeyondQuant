@@ -70,7 +70,7 @@ def test_foreground_explicit_plan_creates_one_bounded_plan_without_permission_gr
         dispatch = store.plan_continuation_dispatch(task, trusted_context=context)
         assert dispatch["kind"] == "judgment_turn"
         assert dispatch["stage"] == "strategy_draft"
-        assert dispatch["model_call_limit"] == 2
+        assert dispatch["model_call_limit"] is None
         assert dispatch["bounded_projection_only"] is True
         # The bounded judgment role exposes only read-only tools.
         assert all(tool.startswith("byq_") for tool in dispatch["allowed_tools"])

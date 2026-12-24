@@ -18,7 +18,7 @@ import sys
 
 
 PROJECT = re.compile(r"byq-ci-stack-[A-Za-z0-9][A-Za-z0-9_-]{0,80}\Z")
-ACP_FAMILY = "dsh-v0.2.0-rc.2-acp"
+ACP_FAMILY = "dsh-v0.3.0-rc.4-acp"
 
 
 def _reject() -> None:

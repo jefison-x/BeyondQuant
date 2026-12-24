@@ -28,7 +28,7 @@ def _recording_transport(responses):
 
 def test_admit_then_submit_the_closed_result_inside_the_bounded_persona():
     transport, calls = _recording_transport([
-        {"call_identity": "turn-a", "call_index": 1, "model_call_limit": 2,
+        {"call_identity": "turn-a", "call_index": 1, "model_call_limit": None,
          "stage": "backtest_analysis", "stage_input": {"stage": "backtest_analysis"}},
         {"schema_version": "research-judgment-result-receipt.v1", "progress": {"continue": False},
          "proposal": {"stage": "iteration_comparison"}},

@@ -6,6 +6,8 @@ import base64
 import json
 import secrets
 import threading
+import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -66,11 +68,18 @@ def test_root_prompt_names_only_the_stage_allowed_tools():
     begin = {**BEGIN, "stage_input": {
         "allowed_tools": ["byq_agent_context", "byq_research_get"]}}
     prompt = build_judgment_root_prompt(begin)
-    assert "`byq_agent_context`" in prompt and "`byq_research_get`" in prompt
+    assert "byq_agent_context" not in prompt and "`byq_research_get`" in prompt
+    assert begin["stage_input"]["allowed_tools"] == ["byq_agent_context", "byq_research_get"]
     assert "Do not create any subagent" in prompt
     assert '"durable_evidence": {"kind": "none"}' in prompt
     with pytest.raises(ResearchJudgmentError, match="allowed tools"):
         build_judgment_root_prompt({k: v for k, v in BEGIN.items() if k != "stage_input"})
+
+
+@pytest.mark.parametrize("tools", [[], ["byq_agent_context"], [None], ["byq_research_get"] * 2])
+def test_judgment_rejects_empty_or_invalid_runtime_tool_scope(tools):
+    with pytest.raises(ResearchJudgmentError, match="allowed tools"):
+        build_judgment_root_prompt({**BEGIN, "stage_input": {"allowed_tools": tools}})
 
 
 def test_scope_is_exactly_the_six_runner_fields_and_digests():
@@ -151,6 +160,110 @@ def test_overlay_is_the_single_selected_route_bound_to_the_proxy():
     assert deepseek["config"]["retryPolicy"] == {"mode": "normal", "maxRetries": 0}
     assert deepseek["config"]["apiKeyEnv"] == "DEEPSEEK_API_KEY"
     assert {"id": "llm-pi-ai", "disabled": True} in overlay
+
+
+def test_live_overlay_binds_tool_guard_to_frozen_settings():
+    public = {"schema_version": "byq-acp-judgment-provider-profile.v2",
+              "provider_route": "deepseek-official", "model": "deepseek-v4-flash",
+              "limits": {"deadline_at_ms": None, "max_output_tokens": None},
+              "root_run_id": "b" * 32, "call_identity": CALL,
+              "execution_settings": {"revision": 5, "options": {"max_tool_calls": 2}}}
+    profile = AcpJudgmentProviderProfile(json.dumps(public).encode(), "upstream-secret")
+    start = build_judgment_runner_start(
+        BEGIN, profile, mcp_url="http://mcp:8000",
+        mcp_product_url="http://mcp-product:8000", signing_master=MASTER,
+        proxy_base_url=PROXY_BASE, proxy_token=PROXY_TOKEN)
+    overlay = json.loads(base64.b64decode(start.overlay_b64))
+    guard = overlay[-1]["insert"][0]["config"]
+    assert guard["journal_path"] == start.expected_cwd + "/judgment-tool-guard.jsonl"
+    assert guard["max_tool_calls"] == 2 and guard["options_revision"] == 5
+    assert guard["allowed_tools"] == ["byq_research_get"]
+    assert BEGIN["stage_input"]["allowed_tools"] == ["byq_agent_context", "byq_research_get"]
+    with pytest.raises(ResearchJudgmentError, match="allowed tools"):
+        judgment_runner_overlay_b64(profile, proxy_base_url=PROXY_BASE,
+            provider_session_id="11111111-2222-4333-8444-555555555555",
+            guard_path=start.expected_cwd + "/judgment-tool-guard.jsonl",
+            allowed_tools=["byq_agent_context"])
+    digest = guard.pop("profile_sha256")
+    import hashlib
+    assert digest == hashlib.sha256(json.dumps(
+        guard, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def test_settings_get_requires_exact_authority_scope(monkeypatch):
+    root = BEGIN["root"]
+    headers = {"authorization": "Bearer synthetic-authority",
+               "x-byq-owner-principal": root["owner_principal"],
+               "x-byq-workspace-id": root["workspace_id"],
+               "x-byq-runtime-boot-id": root["runtime_boot_id"]}
+    projection = {"schema_version": "agent-execution-options.v1", "scope": "user",
+                  "owner_principal": root["owner_principal"], "revision": 4,
+                  "options": {}, "updated_at": None}
+    calls = []
+    class Response:
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return projection
+    monkeypatch.setattr(turn.httpx, "get", lambda url, **kw: calls.append((url, kw)) or Response())
+    result = turn._load_judgment_execution_settings("http://backend", headers, BEGIN, 8)
+    assert result["revision"] == 4
+    assert calls[0][0] == "http://backend/v1/users/agent-execution-options"
+    assert calls[0][1]["headers"]["Authorization"] == headers["authorization"]
+    assert calls[0][1]["follow_redirects"] is False
+    with pytest.raises(ResearchJudgmentError):
+        turn._load_judgment_execution_settings("http://backend",
+            {**headers, "x-byq-workspace-id": "wrong"}, BEGIN, 8)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("timeout,cancel", [(None, True), (1, False)])
+def test_silent_prompt_is_cancelled_by_owner_or_explicit_no_progress(timeout, cancel):
+    cancelled = threading.Event()
+    owner_cancel = threading.Event()
+    class Transport:
+        cwd = "/tmp"
+        environment = {}
+        _start = SimpleNamespace(no_progress_seconds=timeout)
+        def begin_activity_tracking(self, native):
+            self.last_activity_at = time.monotonic()
+        def cancel_active_turn(self):
+            cancelled.set()
+    class Compatibility:
+        def prepare_prompt(self, *args):
+            return object()
+        def run_prepared_prompt(self, *args):
+            assert cancelled.wait(3), "silent ACP prompt was not cancelled"
+            return "completed"
+    transport = Transport()
+    driver = turn.IsolatedJudgmentAcpDriver(
+        runner_client=None, compatibility=Compatibility(), provider="deepseek-official",
+        model="deepseek-flash")
+    timer = threading.Timer(0.05, owner_cancel.set) if cancel else None
+    if timer:
+        timer.start()
+    try:
+        with pytest.raises(ResearchJudgmentError, match="cancelled|no-progress"):
+            driver.prompt(transport, "native", "fixture",
+                          cancel_event=owner_cancel if cancel else None)
+    finally:
+        if timer:
+            timer.join()
+
+
+def test_activity_tracking_ignores_foreign_and_nonprogress_updates(monkeypatch):
+    from app.research_judgment_acp_transport import JudgmentRunnerProcess
+    transport = JudgmentRunnerProcess((), Path("/tmp"), {}, runner_client=None, start=None)
+    transport.begin_activity_tracking("native")
+    previous = transport.last_activity_at
+    transport._handle_notification("session/update", {"sessionId": "foreign", "update": {
+        "sessionUpdate": "agent_thought_chunk"}})
+    transport._handle_notification("session/update", {"sessionId": "native", "update": {
+        "sessionUpdate": "available_commands_update"}})
+    assert transport.last_activity_at == previous
+    transport._handle_notification("session/update", {"sessionId": "native", "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}})
+    assert transport.last_activity_at > previous
 
 
 def test_open_start_failure_is_wrapped_with_the_proven_fence(monkeypatch):
@@ -321,6 +434,7 @@ def _run(tmp_path, monkeypatch, *, acp, fail_register=False, journal=None,
     if journal is None:
         journal = _FakeJournal(tmp_path / "journal.json")
     journal.path.write_text("{}")
+    monkeypatch.setattr(turn, "_load_judgment_execution_settings", lambda *a: {})
     monkeypatch.setattr(turn, "build_provider_profile", lambda *a, **k: _profile())
     monkeypatch.setattr(turn._control, "begin_root_once",
                         lambda **k: {**BEGIN, "created": True})
@@ -544,3 +658,13 @@ def test_diagnostic_write_failure_does_not_block_the_settlement(tmp_path, monkey
         _run(tmp_path, monkeypatch, journal=journal,
              acp=_FakeAcp(fail_prompt=True), captured=captured)
     assert captured and captured[-1]["settlement_kind"] == "outcome_unknown"
+
+
+def test_settlement_usage_never_converts_partial_dispatch_to_a_known_total():
+    row = dict(phase="completed", index=1, actual_input_tokens=12, actual_output_tokens=3,
+               actual_cache_read_tokens=4, actual_cache_write_tokens=2)
+    assert turn._settlement_usage([row, dict(row, index=2)]) == dict(
+        status="known", input_tokens=36, output_tokens=6, total_tokens=42)
+    for changed in (dict(index=1), dict(index=2, phase="may_have_dispatched"),
+                    dict(index=2, actual_input_tokens="unknown"), dict(index=2, actual_output_tokens=False)):
+        assert turn._settlement_usage([row, dict(row, **changed)]) == {"status": "unknown"}

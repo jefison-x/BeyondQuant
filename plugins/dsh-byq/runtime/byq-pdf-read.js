@@ -41,7 +41,7 @@ export async function loadPdfSdk(runtimeRoot = process.env.BYQ_DSH_RUNTIME_ROOT)
   const requireFromDsh = createRequire(resolve(runtimeRoot, "apps/cli/lib/bin.js"));
   const load = specifier => import(pathToFileURL(requireFromDsh.resolve(specifier)).href);
   const [network, policy, proxy, tools] = await Promise.all([
-    load("@deepseek-ai/dsh-web-fetch-http/src/network.ts"),
+    import("./pdf-network.mjs"),
     load("@deepseek-ai/dsh-web-fetch-http/src/policy.ts"),
     load("@deepseek-ai/dsh-http-proxy"),
     load("@deepseek-ai/dsh-tools"),

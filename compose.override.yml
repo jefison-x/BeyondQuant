@@ -1,2 +1,2 @@
 include:
-  - path: compose.dsh-acp-rc2-candidate.yml
+  - path: compose.dsh-acp.yml

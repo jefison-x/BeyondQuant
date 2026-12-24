@@ -26,6 +26,7 @@ from packages.contracts.continuation_request import (
 )
 from tests.f6_synthetic_runtime import (
     AGENT_RUN_PATTERN,
+    _RC4_SESSION_TEMPLATE,
     AUDIT_PATTERN,
     BG_SEQUENCE,
     FG1_SEQUENCE,
@@ -2335,3 +2336,28 @@ def test_audit_fixture_is_a_select_only_readonly_observer():
     assert 'continuation_budget' in source and 'settlement_sha256' in source
     assert 'INSERT INTO' not in source.upper()
     assert 'UPDATE ' not in source.upper()
+
+
+@pytest.mark.parametrize("stage", ["fg1", "fg2", "background"])
+def test_rc4_session_reminder_keeps_current_instruction_only(stage):
+    prompt = _prompt_for(stage)
+    clock = _RC4_SESSION_TEMPLATE.format(
+        header="The following information describes your current session:",
+        utc="2026-12-24T03:34:25.632Z", local="2026-12-24T11:34:25+08:00", day="2026-12-24",
+        cwd="/var/lib/byq/dsh-sessions/dsh-v0.3.0-rc.4-acp/workspace_" + "a" * 32 + "/session-" + "b" * 32,
+    )
+    messages = [{"role": "user", "content": prompt},
+                {"role": "user", "content": [{"type": "text", "text": clock}]},
+                {"role": "user", "content": _native_skill_catalog()}]
+    assert _selected_instruction(messages) == (stage, prompt, 0)
+    updated = clock.replace("current session:", "current session. It replaces earlier versions "
+                            "of this context, including any retained in conversation summaries.")
+    assert _selected_instruction([*messages, {"role": "user", "content": updated}]) == (stage, prompt, 0)
+    for tail in (clock + "\nnew question", clock.replace("可信运行时钟", "unknown"),
+                 clock.replace("</system-reminder>", "new question\n</system-reminder>"),
+                 clock.replace("03:34:25.632Z", "unknown"), clock + clock, "new question"):
+        with pytest.raises(F6FixtureRejected, match="provider_current_user_instruction_missing"):
+            _selected_instruction([*messages, {"role": "user", "content": tail}])
+    with pytest.raises(F6FixtureRejected, match="provider_supplemental_context_marker_rejected"):
+        _selected_instruction([*messages, {"role": "user", "content": clock.replace(
+            "operations", "F6-CI:FG2")}])

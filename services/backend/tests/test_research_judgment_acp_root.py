@@ -1286,3 +1286,151 @@ def test_dispatch_intent_is_refused_after_the_lease_expires():
             task, call_identity, payload("worker-b"), trusted_context=context)["intent"] is True
     finally:
         _close(research, agents, catalog)
+
+
+@pytest.mark.parametrize("commit_before_revocation", [False, True])
+def test_revoked_task_rejects_new_judgment_work_and_preserves_exact_receipts(commit_before_revocation):
+    catalog, research, agents, task, context, headers, plan = _setup("backtest_analysis")
+    boot = headers["x-byq-runtime-boot-id"]
+    try:
+        begin = research.begin_acp_judgment_root(
+            task, _begin_request(task, plan), trusted_context=context,
+            runtime_boot_id=boot, agent_store=agents)
+        root = begin["root"]
+        native = str(uuid4())
+        registration = {"schema_version": "byq-research-judgment-acp-agent-register.v1",
+            "call_identity": begin["call_identity"], "root_run_id": root["root_run_id"],
+            "runtime_boot_id": boot, "native_root_session_id": native}
+        bound = research.register_acp_judgment_root_agent(
+            task, registration, trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+        request = {"schema_version": "byq-research-judgment-acp-result.v1",
+            "call_identity": begin["call_identity"], "attempt_binding": begin["attempt_binding"],
+            "root_run_id": root["root_run_id"], "runtime_boot_id": boot,
+            "authority_epoch": root["authority_epoch"], "dsh_run_id": root["dsh_run_id"],
+            "agent_run_id": bound["agent_run_id"], "native_root_session_id": native,
+            "durable_evidence": {"kind": "none"},
+            "proposal": {"schema_version": "research-proposal.v1", "task_id": task,
+                "plan_version": plan["plan_version"], "task_version": plan["task_version"],
+                "stage": plan["stage"], "iteration": plan["iteration"],
+                "proposal_kind": "backtest_analysis", "evidence_sufficient": True,
+                "escalate": False, "summary": "Synthetic bounded judgment"}}
+        if commit_before_revocation:
+            committed = research.record_acp_judgment_root_result(
+                task, request, trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+        research.transition("research_task", task, "cancelled", "revoke-judgment-task")
+        before = research._fetch_one("SELECT status,version,progress FROM research_tasks WHERE task_id=:task",
+                                     {"task": task})
+        with pytest.raises(InvalidTransition, match="terminal research task"):
+            research.begin_acp_judgment_root(
+                task, _begin_request(task, plan), trusted_context=context,
+                runtime_boot_id=boot, agent_store=agents)
+        with pytest.raises(InvalidTransition, match="terminal research task"):
+            research.register_acp_judgment_root_agent(
+                task, registration, trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+        scope = {"owner": root["owner_principal"], "workspace": root["workspace_id"],
+            "actor": root["actor_principal"], "session": root["session_id"],
+            "trace": root["trace_id"], "generation": root["dsh_run_id"],
+            "boot_id": boot, "root": root["root_run_id"], "judgment_task_id": task,
+            "judgment_call_identity": begin["call_identity"]}
+        identity = {"root_run_id": root["root_run_id"], "runtime_boot_id": boot,
+            "native_root_session_id": native, "native_agent_session_id": native,
+            "native_parent_session_id": None, "origin": "root", "depth": 0}
+        with pytest.raises(AgentConflict, match="terminal research task"):
+            agents.observe_acp_tool_ingress({"schema_version": "byq-acp-tool-ingress-observe.v1",
+                "mcp_request_id": uuid4().hex, **identity, "tool_name": "byq_research_get",
+                "arguments": {"entity_type": "research_task", "entity_id": task}}, trusted_scope=scope)
+        if commit_before_revocation:
+            assert research.record_acp_judgment_root_result(
+                task, request, trusted_context=context, runtime_boot_id=boot,
+                agent_store=agents) == {**committed, "replayed": True}
+            with pytest.raises(AgentConflict, match="retry differs"):
+                research.record_acp_judgment_root_result(
+                    task, {**request, "proposal": {**request["proposal"], "summary": "different"}},
+                    trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+        else:
+            with pytest.raises(InvalidTransition, match="terminal research task"):
+                research.record_acp_judgment_root_result(
+                    task, request, trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+        status = research.get_acp_judgment_root_status(task, {
+            "schema_version": "byq-research-judgment-acp-status.v1",
+            "call_identity": begin["call_identity"], "attempt_binding": begin["attempt_binding"]},
+            trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+        assert status["task_revoked"] is True
+        assert (status["result_receipt"] is not None) == commit_before_revocation
+        assert research._fetch_one("SELECT status,version,progress FROM research_tasks WHERE task_id=:task",
+                                   {"task": task}) == before
+        if not commit_before_revocation:
+            receipt = research.settle_acp_judgment_root(
+                task, _settlement_request(task, begin, headers, settlement_kind="outcome_unknown",
+                                          terminal_outcome="interrupted", process_fence="stopped"),
+                trusted_context=context, runtime_boot_id=boot, agent_store=agents)
+            assert receipt["attention"]["state"] == "task_terminal_preserved"
+    finally:
+        _close(catalog, research, agents)
+
+
+def test_restarted_judgment_requires_exact_transfer_before_interrupted_settlement():
+    catalog, research, agents, task, context, headers, plan = _setup()
+    try:
+        original = headers["x-byq-runtime-boot-id"]
+        begin = research.begin_acp_judgment_root(
+            task, _begin_request(task, plan), trusted_context=context,
+            runtime_boot_id=original, agent_store=agents)
+        root = begin["root"]
+        previous, epoch = original, root["authority_epoch"]
+        request = _settlement_request(task, begin, headers, settlement_kind="outcome_unknown",
+                                      terminal_outcome="interrupted")
+        for _ in range(2):
+            current = uuid4().hex
+            authority = agents.rotate_runtime_authority(current)
+            with pytest.raises(AgentConflict):
+                research.settle_acp_judgment_root(
+                    task, request, trusted_context=context, runtime_boot_id=current, agent_store=agents)
+            agents.transfer_runtime_root_authority(
+                root["root_run_id"], previous_boot_id=previous, previous_authority_epoch=epoch,
+                boot_id=current, authority_epoch=authority["authority_epoch"],
+                owner_principal=root["owner_principal"], workspace_id=root["workspace_id"],
+                session_id=root["session_id"], trace_id=root["trace_id"])
+            previous, epoch = current, authority["authority_epoch"]
+            status = research.get_acp_judgment_root_status(
+                task, _status_request(begin), trusted_context=context,
+                runtime_boot_id=current, agent_store=agents)
+            assert status["runtime_boot_id"] == original
+            assert (status["root_authority_boot_id"], status["root_authority_epoch"]) == (current, epoch)
+        for refused in (_settlement_request(task, begin, headers),
+                        _settlement_request(task, begin, headers, settlement_kind="outcome_unknown",
+                                            terminal_outcome="interrupted", process_fence="unproven")):
+            with pytest.raises(AgentConflict):
+                research.settle_acp_judgment_root(
+                    task, refused, trusted_context=context, runtime_boot_id=current, agent_store=agents)
+        receipt = research.settle_acp_judgment_root(
+            task, request, trusted_context=context, runtime_boot_id=current, agent_store=agents)
+        assert receipt["terminal_outcome"] == "interrupted"
+        assert receipt["runtime_boot_id"] == original
+    finally:
+        _close(catalog, research, agents)
+
+
+def test_recovery_inventory_excludes_live_boot_and_requires_current_authority():
+    catalog, research, agents, task, context, headers, plan = _setup()
+    try:
+        original = headers["x-byq-runtime-boot-id"]
+        begin = research.begin_acp_judgment_root(
+            task, _begin_request(task, plan), trusted_context=context,
+            runtime_boot_id=original, agent_store=agents)
+        root = begin["root"]
+
+        def candidates(boot, after=""):
+            return [row for row in research.judgment_recovery_candidates(
+                runtime_boot_id=boot, agent_store=agents, after=after) if row["task_id"] == task]
+
+        assert not candidates(original)
+        current = uuid4().hex
+        agents.rotate_runtime_authority(current)
+        with pytest.raises(AgentUnauthorized):
+            candidates(original)
+        row, = candidates(current)
+        assert row == {**root, "task_id": task, "call_identity": begin["call_identity"]}
+        assert not candidates(current, root["root_run_id"])
+    finally:
+        _close(catalog, research, agents)

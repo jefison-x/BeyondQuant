@@ -158,14 +158,14 @@ SETTLEMENT_BEGIN = {
     "status": "admitted", "task_id": TASK, "call_identity": SETTLEMENT_CALL,
     "attempt_binding": "1:strategy_draft:1", "plan_version": 1, "task_version": 1,
     "stage": "strategy_draft", "iteration": 1, "call_index": 1,
-    "model_call_limit": 2,
+    "model_call_limit": None,
     "stage_input": {
         "schema_version": "research-stage-input.v1", "task_id": TASK,
         "plan_version": 1, "task_version": 1, "stage": "strategy_draft",
         "iteration": 1, "status": "active", "objective": "synthetic",
         "stage_instruction": "synthetic", "proposal_kinds": ["strategy_draft"],
         "evidence": [], "allowed_tools": ["byq_agent_context"],
-        "model_call_limit": 2, "escalation_allowed": False,
+        "model_call_limit": None, "escalation_allowed": False,
     },
     "root": {
         "root_run_id": ROOT, "owner_principal": "user_synthetic",
@@ -558,3 +558,20 @@ def test_register_root_agent_rejects_non_uuid_session_before_any_request():
             root_run_id=ROOT, runtime_boot_id=BOOT, native_root_session_id="not-a-uuid",
             headers={}, transport=post)
     assert calls == []
+
+
+@pytest.mark.parametrize("change,revoked", [
+    ({}, True), ({"task_revoked": False}, False), ({"authority_epoch": 2}, False),
+    ({"agent_run_id": "agent_run_" + "2" * 32}, False), ({"result_receipt": RECEIPT}, False),
+    ({"root_authority_status": "closed"}, False),
+])
+def test_late_result_only_settles_with_exact_revocation_readback(change, revoked):
+    from app.research_judgment_acp_control import JudgmentResultRevoked
+    request = _request()
+    status = dict(_status(request), stage_call_status="admitted", task_revoked=True,
+                  result_receipt=None, result_request_sha256=None, settlement_receipt=None,
+                  settlement_digest=None)
+    status.update(change)
+    with pytest.raises(JudgmentResultRevoked if revoked else AcpJudgmentOutcomeUnknown):
+        submit_result_once(backend_url="http://backend", task_id=TASK, request=request,
+                           headers={}, transport=lambda url, *_: status if url.endswith("/status") else None)

@@ -36,8 +36,8 @@ class DshAuthoritativeVersionTests(unittest.TestCase):
 
     def test_current_manifest_resolves_fixed_build_and_compatibility(self) -> None:
         selected = load_authoritative_version(ROOT)
-        self.assertEqual(selected["release_id"], "dsh-v0.2.0-rc.2")
-        self.assertEqual(selected["compatibility_family"], "dsh-v0.2.0-rc.2-acp")
+        self.assertEqual(selected["release_id"], "dsh-v0.3.0-rc.4")
+        self.assertEqual(selected["compatibility_family"], "dsh-v0.3.0-rc.4-acp")
         self.assertFalse(selected["sdk_online_fallback"])
         self.assertEqual(set(selected["roles"]), {"adapter", "ordinary_runner", "judgment_runner"})
 
@@ -65,7 +65,7 @@ class DshAuthoritativeVersionTests(unittest.TestCase):
     def test_rejects_path_escape_and_symlink(self) -> None:
         root, manifest = self._fixture()
         manifest["profiles"]["product"]["path"] = (
-            "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/../../../../outside.yml"
+            "plugins/dsh-byq/profiles/acp-0.3.0-rc.4/../../../../outside.yml"
         )
         self._write(root, manifest)
         with self.assertRaises(AuthoritativeVersionError):

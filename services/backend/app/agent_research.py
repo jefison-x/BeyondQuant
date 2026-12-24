@@ -817,7 +817,7 @@ ROLE_CATALOG: tuple[AgentRole, ...] = (
     ),
     AgentRole(
         role_id="ml_researcher",
-        version="1.4.0",
+        version="1.5.0",
         description="Creates closed-profile ML research, materializes exact human-authorized approvals, manages trusted training/prediction, and executes derived backtest tasks without accessing model objects.",
         allowed_tools=(
             "byq_agent_context",
@@ -827,6 +827,8 @@ ROLE_CATALOG: tuple[AgentRole, ...] = (
             "byq_agent_roles",
             "byq_research_task_create",
             "byq_research_get",
+            "byq_agent_approval_request",
+            "byq_agent_approval_get",
             "byq_ml_capabilities",
             "byq_ml_workspace_get",
             "byq_ml_strategy_create",
@@ -1121,6 +1123,7 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
         "ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS resource_type TEXT",
         "ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS resource_id TEXT",
         "ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS continuation_status TEXT NOT NULL DEFAULT 'not_requested'",
+        "ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS continuation_root_id TEXT",
         "ALTER TABLE agent_approvals ADD COLUMN IF NOT EXISTS continuation_attempt INTEGER NOT NULL DEFAULT 0",
         # ADR-0085 §3/P2: a plan-bound human approval durably binds the EXACT plan
         # command at request time (plan/task version, action, resource, parameter
@@ -1145,7 +1148,8 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
     ]
 
     from .session_replacement import SCHEMA_DDL as SESSION_REPLACEMENT_DDL
-    SCHEMA_DDL = SCHEMA_DDL + DOMAIN_CALL_DDL + SESSION_REPLACEMENT_DDL
+    from .acp_task_access import SCHEMA_DDL as TASK_ACCESS_DDL
+    SCHEMA_DDL = SCHEMA_DDL + DOMAIN_CALL_DDL + SESSION_REPLACEMENT_DDL + TASK_ACCESS_DDL
 
     def __init__(self, database_url: str | None = None) -> None:
         try:
@@ -6002,6 +6006,9 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
             if ingress["status"] != "pending":
                 raise AgentConflict("ACP authorization ingress is already settled without its exact audit result")
 
+            if identity["origin"] == "subagent":
+                from .acp_task_access import require_task
+                require_task(connection, agent_run_id, identity["runtime_boot_id"], "byq_agent_authorize", arguments)
             result, context, denied = self._authorize_agent_action_in_transaction(connection, arguments,
                 trusted_owner=scope["owner"], trusted_actor=scope["actor"],
                 trusted_session_id=scope["session"], trusted_dsh_run_id=scope["generation"],
@@ -6075,6 +6082,9 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 connection, identity, trusted_scope, "byq_agent_audit", payload, new_dispatch=False)
             agent_run_id = self._acp_tool_ingress_agent_run(
                 connection, identity, scope, "byq_agent_audit", bootstrap=False)
+            if identity["origin"] == "subagent":
+                from .acp_task_access import require_task
+                require_task(connection, agent_run_id, identity["runtime_boot_id"], "byq_agent_audit", payload)
             ingress = fetch_one(connection, """SELECT * FROM agent_acp_tool_ingress_observations
                 WHERE mcp_request_id=:id FOR UPDATE""", {"id": mcp_request_id})
             if ingress is None:
@@ -6704,8 +6714,152 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
             "offset": offset,
         }
 
+    def dispatch_approved_training(self, scope, create_training, policy):
+        """Serialize approval dispatch. A prior uncertain model turn is never replayed."""
+        approval_id = _entity_id(scope.get("approval_id"), field="approval_id", prefix="agent_approval")
+        params = {"approval": approval_id, "owner": scope.get("owner_principal"),
+                  "conversation": scope.get("conversation_id"),
+                  "workspace": scope.get("workspace_id"), "session": scope.get("session_id"),
+                  "trace": scope.get("trace_id"), "version": ROLE_BY_ID["ml_researcher"].version}
+        with self._transaction() as connection:
+            row = fetch_one(connection, """
+                SELECT a.*, r.root_run_id, r.session_id, r.trace_id, r.workspace_id,
+                       r.actor_principal AS source_actor, r.dsh_run_id,
+                       w.identity_json, w.identity_json->>'task_id' AS task_id, w.idempotency_key AS training_key,
+                       w.state AS watch_state, w.training_run_id
+                FROM agent_approvals a
+                JOIN agent_runs r ON r.run_id=a.run_id
+                JOIN agent_acp_ml_approval_sources s ON s.watch_id=a.resource_id
+                    AND s.root_run_id=r.root_run_id AND s.approval_key=a.idempotency_key
+                JOIN agent_acp_tool_ingress_observations o ON o.mcp_request_id=s.observation_id
+                    AND o.root_run_id=r.root_run_id AND o.agent_run_id=r.run_id
+                    AND o.owner_principal=r.owner_principal AND o.workspace_id=r.workspace_id
+                    AND o.session_id=r.session_id AND o.trace_id=r.trace_id
+                    AND o.origin='root' AND o.tool_name='byq_ml_training_create'
+                    AND o.status='settled' AND o.settlement_json->>'outcome'='settled'
+                JOIN ml_training_receipt_watches w ON w.watch_id=s.watch_id
+                    AND w.owner_principal=r.owner_principal AND w.workspace_id=r.workspace_id
+                JOIN research_tasks t ON t.task_id=w.identity_json->>'task_id'
+                    AND t.owner_principal=r.owner_principal AND t.workspace_id=r.workspace_id
+                JOIN product_conversations c ON c.conversation_id=t.conversation_id
+                    AND c.owner_principal=r.owner_principal AND c.workspace_id=r.workspace_id
+                JOIN users u ON u.username=t.owner_principal AND u.status='active'
+                JOIN workspaces ws ON ws.workspace_id=t.workspace_id AND ws.owner_user_id=u.user_id
+                    AND ws.status='active' AND ws.kind='personal'
+                JOIN workspace_memberships m ON m.workspace_id=ws.workspace_id AND m.user_id=u.user_id
+                    AND m.status='active' AND m.role='owner'
+                WHERE a.approval_id=:approval AND a.owner_principal=:owner
+                  AND r.owner_principal=:owner AND c.conversation_id=:conversation
+                  AND a.workspace_id=r.workspace_id AND r.workspace_id=:workspace
+                  AND r.session_id=:session AND r.trace_id=:trace
+                  AND a.action='byq_ml_training_create' AND a.resource_type='ml_training_submission'
+                  AND a.status='approved' AND a.execution_outcome='authorized' AND a.decision_by=a.owner_principal
+                  AND a.decision_by NOT LIKE 'byq-product-agent-%'
+                  AND a.actor_principal=r.actor_principal AND r.role_id='ml_researcher'
+                  AND r.role_version=:version AND r.parent_run_id IS NULL
+                  AND ((r.status='completed' AND r.authority_status='closed')
+                       OR (r.status='active' AND r.authority_status='active'))
+                  AND c.runtime_session_id=r.session_id AND c.trace_id=r.trace_id AND t.trace_id=r.trace_id
+                  AND c.status='active' AND c.execution_state IS NULL
+                  AND t.status NOT IN ('cancelled','failed','completed')
+                FOR UPDATE OF a FOR SHARE OF r,u,ws,m,t,c
+                """, params)
+            if not row:
+                raise AgentForbidden("approved training scope is unavailable")
+            if "byq_ml_training_create" not in ROLE_BY_ID["ml_researcher"].allowed_tools:
+                raise AgentForbidden("training role permission was withdrawn")
+            assignment = fetch_one(connection, """SELECT * FROM agent_acp_task_assignments
+                WHERE run_id=:run FOR SHARE""", {"run": row["run_id"]})
+            if assignment and (
+                    assignment["withdrawn_at"] is not None
+                    or assignment["owner_principal"] != row["owner_principal"]
+                    or assignment["workspace_id"] != row["workspace_id"]
+                    or assignment["task_id"] != row["task_id"]
+                    or assignment["role_id"] != "ml_researcher"
+                    or assignment["role_version"] != ROLE_BY_ID["ml_researcher"].version):
+                raise AgentForbidden("training task assignment was withdrawn or changed")
+            role = ROLE_BY_ID["ml_researcher"]
+            base = {"authorized": False, "decision": "approval_required",
+                    "approval_level": approval_level_for_tool("byq_ml_training_create", known_tools=role.allowed_tools),
+                    "run_id": row["run_id"], "role_id": role.role_id, "action": "byq_ml_training_create"}
+            effective, _ = policy.evaluate_authorization_in_transaction(connection, row["owner_principal"], base)
+            if effective.get("decision") != "approval_required":
+                raise AgentForbidden("current owner policy denies training")
+            state = row["continuation_status"]
+            if state == "submitted" and row["watch_state"] == "confirmed":
+                return {"state": "submitted", "training_run_id": row["training_run_id"]}
+            # A confirmed business receipt is authoritative even if the process
+            # stopped after the business commit and before the approval update.
+            if row["watch_state"] == "confirmed" and row["training_run_id"]:
+                run_id = row["training_run_id"]
+            elif (state == "queued" and row["continuation_attempt"] == 0
+                  and row["watch_state"] == "prepared"):
+                context = {"owner_principal": row["owner_principal"], "workspace_id": row["workspace_id"],
+                           "actor_principal": row["source_actor"], "session_id": row["session_id"],
+                           "trace_id": row["trace_id"], "dsh_run_id": row["dsh_run_id"]}
+                payload = {**{k: row["identity_json"][k] for k in (
+                    "task_id", "ml_strategy_artifact_id", "stock_pool_snapshot_id")},
+                    "experiment_id": row["identity_json"].get("experiment_id"),
+                    "trace_id": row["trace_id"], "idempotency_key": row["training_key"],
+                    "agent_approval_id": approval_id}
+                result = create_training(payload, context)
+                run_id = result["training_run"]["training_run_id"]
+            else:
+                return {"state": "uncertain" if state in ("submitting", "outcome_unknown") else "blocked"}
+            execute(connection, """UPDATE agent_approvals SET continuation_status='submitted',
+                continuation_root_id=NULL, updated_at=now() WHERE approval_id=:approval""", params)
+            return {"state": "submitted", "training_run_id": run_id}
+
+    def pending_training_receipts(self, conversation_id, *, trusted_context, approval_id=None):
+        """Return only authorized queued or claimed ML turns for this registered delivery context."""
+        with self._transaction() as connection:
+            return execute(connection, """
+                WITH claims AS (
+                SELECT a.approval_id, a.continuation_attempt, s.root_run_id
+                FROM agent_approvals a
+                JOIN agent_runs r ON r.run_id=a.run_id
+                JOIN agent_acp_ml_approval_sources s ON s.watch_id=a.resource_id
+                    AND s.root_run_id=r.root_run_id AND s.approval_key=a.idempotency_key
+                JOIN ml_training_receipt_watches w ON w.watch_id=s.watch_id
+                    AND w.owner_principal=r.owner_principal AND w.workspace_id=r.workspace_id
+                JOIN research_tasks t ON t.task_id=w.identity_json->>'task_id'
+                    AND t.owner_principal=r.owner_principal AND t.workspace_id=r.workspace_id
+                JOIN product_conversations c ON c.conversation_id=t.conversation_id
+                    AND c.owner_principal=r.owner_principal AND c.workspace_id=r.workspace_id
+                JOIN users u ON u.username=t.owner_principal AND u.status='active'
+                JOIN workspaces ws ON ws.workspace_id=t.workspace_id AND ws.owner_user_id=u.user_id
+                    AND ws.status='active'
+                JOIN workspace_memberships m ON m.workspace_id=ws.workspace_id AND m.user_id=u.user_id
+                    AND m.status='active' AND m.role='owner'
+                WHERE a.action='byq_ml_training_create' AND a.resource_type='ml_training_submission'
+                    AND a.status='approved' AND a.execution_outcome='authorized'
+                    AND (CAST(:approval AS text) IS NULL OR a.approval_id=:approval)
+                    AND ((a.continuation_status='queued' AND a.continuation_attempt=0)
+                         OR (a.continuation_status IN ('submitting','outcome_unknown')
+                             AND a.continuation_attempt>0))
+                    AND a.continuation_root_id IS NULL AND w.state IN ('prepared','confirmed')
+                    AND a.owner_principal=:owner AND r.owner_principal=:owner
+                    AND r.workspace_id=:workspace AND r.session_id=:session AND r.trace_id=:trace
+                    AND r.role_id='ml_researcher' AND r.parent_run_id IS NULL AND r.role_version=:role_version
+                    AND ((r.status='completed' AND r.authority_status='closed')
+                         OR (r.status='active' AND r.authority_status='active'))
+                    AND c.runtime_session_id=:session AND c.trace_id=:trace AND t.trace_id=:trace
+                    AND c.conversation_id=:conversation AND c.status='active'
+                    AND c.execution_state IS NULL AND t.status NOT IN ('cancelled','failed','completed')
+                ORDER BY s.receipt_checked_at NULLS FIRST, a.approval_id
+                LIMIT 8 FOR UPDATE OF s SKIP LOCKED)
+                UPDATE agent_acp_ml_approval_sources source SET receipt_checked_at=clock_timestamp()
+                FROM claims WHERE source.root_run_id=claims.root_run_id
+                RETURNING claims.approval_id, claims.continuation_attempt""", {
+                    "approval": approval_id, "role_version": ROLE_BY_ID["ml_researcher"].version,
+                    "conversation": conversation_id, "owner": trusted_context["owner_principal"],
+                    "workspace": trusted_context["workspace_id"], "session": trusted_context["session_id"],
+                    "trace": trusted_context["trace_id"],
+                })
+
     def set_continuation_status(
         self, approval_id: object, status: object, *, trusted_owner: str, expected_attempt: int | None = None,
+        continuation_root_id: str | None = None,
     ) -> dict[str, object]:
         approval_id = _entity_id(approval_id, field="approval_id", prefix="agent_approval")
         next_status = _text(status, field="continuation_status", max_length=32)
@@ -6723,6 +6877,11 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 raise AgentNotFound("agent approval not found")
             if row["owner_principal"] != trusted_owner:
                 raise AgentUnauthorized("agent approval is not owned by this principal")
+            if continuation_root_id is not None and (
+                    next_status != "submitted" or row["action"] != "byq_ml_training_create"
+                    or not isinstance(continuation_root_id, str) or not 1 <= len(continuation_root_id) <= 128
+                    or continuation_root_id.strip() != continuation_root_id):
+                raise ValueError("invalid training continuation receipt")
             current = str(row.get("continuation_status") or "not_requested")
             updated_at = row.get("updated_at")
             stale_submission = False
@@ -6768,8 +6927,8 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 attempt = int(row.get("continuation_attempt") or 0) + (1 if next_status == "submitting" else 0)
                 execute(
                     connection,
-                    "UPDATE agent_approvals SET continuation_status=:status, continuation_attempt=:attempt, updated_at=:updated_at WHERE approval_id=:approval_id",
-                    {"status": next_status, "attempt": attempt, "updated_at": _now(), "approval_id": approval_id},
+                    "UPDATE agent_approvals SET continuation_status=:status, continuation_attempt=:attempt, continuation_root_id=:root, updated_at=:updated_at WHERE approval_id=:approval_id",
+                    {"status": next_status, "attempt": attempt, "root":continuation_root_id, "updated_at": _now(), "approval_id": approval_id},
                 )
             updated = fetch_one(
                 connection,

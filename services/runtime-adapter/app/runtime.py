@@ -106,6 +106,7 @@ from packages.contracts.continuation_request import (
 
 from .contracts import WorkflowTraceEvent, make_workflow_trace_event, validate_workflow_trace_event
 from . import session_isolation, session_replacement
+from .acp_usage import provider_totals
 from .child_lease import ChildLease
 from .normalization import close_public_activities
 from .compat import (
@@ -333,6 +334,7 @@ class ActiveRun:
     child_leases: dict[str, ChildLease] = field(default_factory=dict)
     finished_children: set[str] = field(default_factory=set)
     last_root_sequence: int = -1
+    has_public_answer: bool = False
     observed_registrations: set[str] = field(default_factory=set, repr=False)
     domain_calls: set[str] = field(default_factory=set, repr=False)
     domain_stop_code: str | None = field(default=None, repr=False)
@@ -381,6 +383,7 @@ class RuntimeGeneration:
     continuation_request_gate: Any = field(default=None, repr=False)
     continuation_request_proxy: Any = field(default=None, repr=False)
     continuation_proxy_closed: bool = True
+    provider_usage_recorded: bool = False
     ordinary_execution_profile: dict[str, object] | None = field(default=None, repr=False)
     active_run: ActiveRun | None = None
     normalization: NormalizationState = field(default_factory=NormalizationState)
@@ -692,6 +695,8 @@ class RuntimeAdapter:
             "reasoning_tokens": 0,
             "model_calls": 0,
         }
+        if self._acp:
+            self._usage_totals.update(unknown_usage_calls=0, unverified_usage_roots=0, unclassified_input_tokens=0)
 
     @property
     def runtime_command(self) -> tuple[str, ...]:
@@ -1140,9 +1145,12 @@ class RuntimeAdapter:
                     + usage["output_tokens"]
                     + usage["cache_read_tokens"]
                     + usage["cache_write_tokens"]
+                    + usage.get("unclassified_input_tokens", 0)
                 ),
                 "scope": "adapter_process_lifetime",
-                "source": "normalized_dsh_token_usage",
+                "source": "sealed_provider_receipts" if self._acp else "normalized_dsh_token_usage",
+                **({"completeness": "partial" if usage["unknown_usage_calls"]
+                    or usage["unverified_usage_roots"] else "known"} if self._acp else {}),
             },
             "raw_dsh_events": False,
         }
@@ -1186,7 +1194,7 @@ class RuntimeAdapter:
         """Match the installed ACP source and lock to its deployment identity."""
 
         fallback = {
-            "release_id": "dsh-v0.2.0-rc.2" if self._acp else "unknown",
+            "release_id": "dsh-v0.3.0-rc.4" if self._acp else "unknown",
             "installed_sdk": "not-applicable",
             "installed_runtime_bin": "not-applicable",
             "status": "unavailable",
@@ -1202,8 +1210,8 @@ class RuntimeAdapter:
             return fallback
         if (not isinstance(value, dict)
                 or value.get("schema_version") != "dsh-acp-deployment-identity.v1"
-                or value.get("release_id") != "dsh-v0.2.0-rc.2"
-                or value.get("source_commit") != "639ed015397290b3745d163aafe02ffee4aa3f84"
+                or value.get("release_id") != "dsh-v0.3.0-rc.4"
+                or value.get("source_commit") != "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
                 or value.get("pnpm_lock_sha256") != lock_hash
                 or not (self._runtime_root / "apps/cli/lib/bin.js").is_file()):
             return fallback
@@ -1413,6 +1421,29 @@ class RuntimeAdapter:
             self._compatibility.close(harness)
             raise
 
+    def _approval_receipts(self):
+        from .approval_prompt_receipts import ApprovalPromptReceipts
+        root = os.environ.get("BYQ_APPROVAL_RECEIPT_ROOT")
+        if not root or not Path(root).is_absolute():
+            raise SessionConflict("durable approval receipt storage is unavailable")
+        return ApprovalPromptReceipts(Path(root))
+
+    @staticmethod
+    def _approval_scope(record):
+        scope = (record.owner_principal, record.workspace_id, record.trace_id)
+        if not all(isinstance(value, str) and value for value in scope):
+            raise SessionConflict("approval continuation requires a registered Product scope")
+        return scope
+
+    def prepare_approval_prompt(self, session_id, idempotency_key, content_sha256):
+        record = self._get(session_id)
+        with record.lock:
+            try:
+                return self._approval_receipts().prepare(
+                    session_id, idempotency_key, content_sha256, self._approval_scope(record))
+            except ValueError as exc:
+                raise SessionConflict(str(exc)) from exc
+
     def submit_prompt(
         self, session_id: str, content: str, *, require_model_key: bool = False,
         idempotency_key: str | None = None,
@@ -1421,6 +1452,32 @@ class RuntimeAdapter:
         research_data_continuation_id: str | None = None,
     ) -> str:
         record = self._get(session_id)
+        from .approval_prompt_receipts import KEY as APPROVAL_PROMPT_KEY
+        approval_key = (idempotency_key if isinstance(idempotency_key, str)
+                        and APPROVAL_PROMPT_KEY.fullmatch(idempotency_key) else None)
+        # Data repair and approval wakeups also use the ordinary execution
+        # profile. Never infer interactive retry eligibility from that profile.
+        interactive = (self._root_scoped and require_model_key is True and continuation_budget is None
+                       and research_data_continuation_id is None and approval_key is None
+                       and isinstance(idempotency_key, str)
+                       and re.fullmatch(r"message_[0-9a-f]{32}", idempotency_key) is not None)
+        approval_digest = None
+        approval_scope = None
+        if approval_key:
+            if continuation_budget is not None or research_data_continuation_id is not None:
+                raise ValueError("approval continuation cannot use another continuation scope")
+            if not require_model_key:
+                raise ValueError("approval continuation requires model admission")
+            approval_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            approval_scope = self._approval_scope(record)
+            try:
+                receipt = self._approval_receipts().prepare(
+                    session_id, approval_key, approval_digest, approval_scope)
+            except ValueError as exc:
+                raise SessionConflict(str(exc)) from exc
+            if receipt["state"] == "accepted":
+                return receipt["run_id"]
+
         if research_data_continuation_id is not None:
             if re.fullmatch(r"rdcontinuation_[0-9a-f]{32}", research_data_continuation_id) is None:
                 raise ValueError("research data continuation identity is invalid")
@@ -1494,6 +1551,12 @@ class RuntimeAdapter:
                     existing_content, existing_run_id = existing
                     if existing_content != identity_content:
                         raise SessionConflict("prompt idempotency key was reused with different content")
+                    if approval_key:
+                        receipt = self._approval_receipts().inspect(
+                            session_id, approval_key, approval_digest, approval_scope)
+                        if receipt["state"] != "accepted":
+                            raise SessionConflict("approval continuation admission is not yet durable")
+                        return receipt["run_id"]
                     return existing_run_id
             if (research_data_continuation_id is not None
                     and not self._research_data_continuation_ready(record, record.process_root_id)):
@@ -1547,9 +1610,8 @@ class RuntimeAdapter:
             if (self._acp_product_slots and not record.process_used
                     and budget is None and task_ready_budget is None):
                 # ADR-0111: the first ordinary submit starts the ACP product slot.
-                # The create_session harness carries no provider budget. This ACP
-                # candidate qualifies ONLY the OpenCode Go / `deepseek-v4.1-flash`
-                # route; any other resolved model is rejected BEFORE any proxy or
+                # The create_session harness carries no provider budget. Reject
+                # routes outside the two qualified providers before any proxy or
                 # process start (no unbudgeted egress, no silent switch). Any
                 # failure (including group admission/start) closes the proxy.
                 first_provider = str(record.model_resolution.get('provider') or self._provider)
@@ -1596,7 +1658,7 @@ class RuntimeAdapter:
                         provider_session_id=str(uuid.uuid5(uuid.NAMESPACE_URL,
                             "beyondquant:provider-session:" + record.session_id)),
                         provider=first_provider, model=first_model,
-                        execution_profile=first_profile)).decode('ascii')
+                        interactive=interactive, execution_profile=first_profile)).decode('ascii')
                     first_search_key = (
                         self._resolve_search_credential(
                             owner_principal=record.owner_principal,
@@ -1940,9 +2002,7 @@ class RuntimeAdapter:
                         # options stop before the provider proxy or slot START.
                         # F6 continuation requests stay on their separate closed
                         # legacy profile branch above.
-                        # This ACP candidate qualifies ONLY the OpenCode Go
-                        # / `deepseek-v4.1-flash` route; any other resolved model is
-                        # rejected before any proxy is created (no unbudgeted egress,
+                        # Reject unqualified routes before proxy creation (no unbudgeted egress,
                         # no silent switch). All construction stays inside this try so
                         # a failure closes an opened proxy.
                         runtime_provider = str(record.model_resolution.get('provider') or self._provider)
@@ -1969,7 +2029,7 @@ class RuntimeAdapter:
                                 proxy_base_url=request_proxy.base_url,
                                 provider_session_id=product_provider_session_id,
                                 provider=runtime_provider, model=runtime_model,
-                                execution_profile=product_execution_profile)).decode('ascii')
+                                interactive=interactive, execution_profile=product_execution_profile)).decode('ascii')
                     search_api_key = None
                     if (self._acp_product_slots and budget is None
                             and task_ready_budget is None
@@ -1985,6 +2045,7 @@ class RuntimeAdapter:
                         workspace_id=record.workspace_id, model_resolution=record.model_resolution,
                         runtime_generation=generation, root_run_id=root_id, continuation_budget=budget,
                         task_ready_overlay_b64=task_ready_overlay_b64,
+                        research_data_continuation_id=research_data_continuation_id,
                         task_ready_reservation_id=(
                             _task_ready_reservation_id(task_ready_budget)
                             if task_ready_budget is not None else None
@@ -2217,16 +2278,54 @@ class RuntimeAdapter:
             prompt_runtime_session_id = record.runtime_session_id
             prompt_generation = record.runtime_generation
             prompt_executor_epoch = record.executor_epoch
-        worker = threading.Thread(
-            target=self._run_prompt,
-            args=(record, run, effective_content, prompt_harness, prompt_runtime_session_id,
-                  prompt_generation, prompt_executor_epoch),
-            name=f"byq-dsh-session-{session_id}",
-            daemon=True,
-        )
+        # The worker records acceptance immediately before crossing the
+        # provider boundary. Before this point a prepared receipt is safe to
+        # retry after the existing runtime cleanup fence has been satisfied.
+        admitted = threading.Event()
+        admission_errors = []
+        accepted = False
+
+        def before_dispatch():
+            nonlocal accepted
+            try:
+                self._approval_receipts().accept(
+                    session_id, approval_key, approval_digest, approval_scope, run.run_id)
+                accepted = True
+            except BaseException as exc:
+                admission_errors.append(SessionConflict(str(exc)) if isinstance(exc, ValueError) else exc)
+                raise
+            finally:
+                admitted.set()
+
+        def run_with_receipt():
+            try:
+                self._run_prompt(record, run, effective_content, prompt_harness,
+                                 prompt_runtime_session_id, prompt_generation, prompt_executor_epoch,
+                                 before_dispatch=before_dispatch)
+            finally:
+                # Preparation or cancellation can end the worker before
+                # admission. Wake the submitting thread without claiming success.
+                admitted.set()
+
+        if approval_key:
+            worker = threading.Thread(
+                target=run_with_receipt, name=f"byq-dsh-session-{session_id}", daemon=True)
+        else:
+            worker = threading.Thread(
+                target=self._run_prompt,
+                args=(record, run, effective_content, prompt_harness, prompt_runtime_session_id,
+                      prompt_generation, prompt_executor_epoch),
+                name=f"byq-dsh-session-{session_id}", daemon=True)
+
         try:
             worker.start()
-        except Exception:
+            if approval_key:
+                admitted.wait()
+                if admission_errors:
+                    raise admission_errors[0]
+                if not accepted:
+                    raise SessionConflict("approval worker did not durably accept the prompt")
+        except BaseException:
             with record.lock:
                 if record.active_run is run:
                     record.active_run = None
@@ -2246,6 +2345,20 @@ class RuntimeAdapter:
         return run.run_id
 
     def reconcile_prompt(self, session_id: str, idempotency_key: str, content_sha256: str) -> dict[str, object]:
+        from .approval_prompt_receipts import KEY as APPROVAL_PROMPT_KEY
+        if isinstance(idempotency_key, str) and APPROVAL_PROMPT_KEY.fullmatch(idempotency_key):
+            try:
+                try:
+                    record = self._get(session_id)
+                except KeyError:
+                    scope = None
+                else:
+                    scope = self._approval_scope(record)
+                return self._approval_receipts().inspect(session_id, idempotency_key, content_sha256, scope)
+            except ValueError as exc:
+                raise SessionConflict(str(exc)) from exc
+            except SessionConflict:
+                return {"schema_version": "prompt-receipt.v1", "state": "outcome_unknown"}
         try:
             record = self._get(session_id)
         except KeyError:
@@ -2263,7 +2376,7 @@ class RuntimeAdapter:
     def _run_prompt(
         self, record: RuntimeSession, run: ActiveRun, content: str,
         harness: Any, runtime_session_id: str,
-        generation_id: str = "", executor_epoch: int = 0,
+        generation_id: str = "", executor_epoch: int = 0, *, before_dispatch=None,
     ) -> None:
         try:
             with record.lock:
@@ -2278,6 +2391,11 @@ class RuntimeAdapter:
                     # any model prompt is sent; a failed plugin cannot silently
                     # fall back to an unguarded runtime.
                     self._read_continuation_tool_guard(record)
+                if before_dispatch is not None:
+                    # No atomic transaction spans the filesystem and the
+                    # provider. After this durable point an interrupted call
+                    # is unknown and must never be replayed automatically.
+                    before_dispatch()
             try:
                 finish_reason = self._compatibility.run_prepared_prompt(
                     prepared, content,
@@ -2455,6 +2573,13 @@ class RuntimeAdapter:
             known_budget_block = self._known_ordinary_budget_block(record, generation_id, run)
             known_runtime_stop = self._known_ordinary_postdispatch_runtime_limit(
                 record, generation_id, run)
+            # ACP also reports end_turn when a tool guard stops a turn. A
+            # completed provider request is not evidence of an assistant reply.
+            if (self._acp and finish_reason == "completed" and not run.has_public_answer
+                    and not run.domain_stop_code and not budget_blocked and not settlement_failed):
+                finish_reason = "failed"
+                run.model_failure_code = "model-run-failed"
+                run.model_failure_retryable = False
             if (finish_reason != "completed" or run.domain_stop_code
                     or budget_blocked or settlement_failed):
                 allow_new_root = (known_budget_block or known_runtime_stop) and not budget_blocked
@@ -4522,6 +4647,7 @@ class RuntimeAdapter:
                 or record.terminal_receipts.get(root_run_id) != receipt
                 or record.pending_terminal_receipts
                 or not generation.native_session_close_confirmed
+                or getattr(generation.harness, "clean_process_exit", False) is not True
                 or not generation.process_closed or not generation.process_exit_confirmed
                 or generation.process_closing or not generation.continuation_proxy_closed
                 or record.status != SessionStatus.IDLE
@@ -7268,6 +7394,28 @@ class RuntimeAdapter:
             generation.continuation_proxy_closed = False
         else:
             generation.continuation_proxy_closed = True
+            if self._acp:
+                self._record_provider_usage(generation)
+
+    def _record_provider_usage(self, generation: RuntimeGeneration) -> None:
+        # Error, cancellation and normal teardown can close the same proxy.
+        # Serialize the once-only merge independently of the session lifetime.
+        gate = generation.continuation_request_gate
+        if gate is None or generation.provider_usage_recorded:
+            return
+        try:
+            totals = provider_totals(gate.receipts(), messages=gate.official_messages)
+            if gate.settlement_state() == UNKNOWN_OR_UNPAIRED:
+                totals["unverified_usage_roots"] = 1
+        except (TypeError, KeyError, AttributeError, ValueError):
+            # Accounting evidence must never turn an unknown result into success
+            # or prevent the normal settlement and terminal fences from running.
+            totals = {"unverified_usage_roots": 1}
+        with self._lock:
+            if not generation.provider_usage_recorded:
+                for key, count in totals.items():
+                    self._usage_totals[key] += count
+                generation.provider_usage_recorded = True
 
     def _budget_receipt(self, record: RuntimeSession) -> dict:
         reservation = record.continuation_budget
@@ -7438,6 +7586,7 @@ class RuntimeAdapter:
         continuation_budget: dict | None = None,
         task_ready_overlay_b64: str | None = None,
         task_ready_reservation_id: str | None = None,
+        research_data_continuation_id: str | None = None,
         continuation_proxy_url: str | None = None,
         continuation_deadline_epoch_ms: int | None = None,
         product_turn_overlay_b64: str | None = None,
@@ -7496,6 +7645,12 @@ class RuntimeAdapter:
                 environment["OPENCODE_API_KEY"] = model_api_key
             else:
                 raise ModelCredentialUnavailable("selected model provider is unavailable")
+        # Only the exact Backend-bound root carries this narrowing selector.
+        if research_data_continuation_id is not None:
+            if (task_ready_reservation_id is not None or continuation_budget is not None
+                    or not re.fullmatch(r"rdcontinuation_[0-9a-f]{32}", research_data_continuation_id)):
+                raise ValueError("invalid or ambiguous data continuation")
+            environment["BYQ_RESEARCH_DATA_CONTINUATION_ID"] = research_data_continuation_id
         composition = self._composition
         max_tokens = None
         guard_b64 = None
@@ -7924,8 +8079,16 @@ class RuntimeAdapter:
             )
             if run is not None and runtime_activity:
                 run.last_runtime_activity_at = time.monotonic()
+            current_root = (run is not None and source_run is run and observation.root_session
+                            and runtime_activity)
+            if current_root and observation.kind in {"turn.start", "tool.call"}:
+                # Text before a tool call may only describe the intended work.
+                run.has_public_answer = False
             for event in events:
                 self._publish(record, event)
+                if (current_root and event["kind"] == "agent.output.delta"
+                        and event["payload"]["delta"].strip()):
+                    run.has_public_answer = True
 
     @staticmethod
     def _domain_stop_result(value):
@@ -8148,7 +8311,7 @@ class RuntimeAdapter:
     def _record_usage(self, record: RuntimeSession, observation: RuntimeObservation) -> None:
         """Aggregate a bounded compatibility observation without retaining DSH data."""
 
-        if not observation.root_session or observation.kind != "assistant.message":
+        if self._acp or not observation.root_session or observation.kind != "assistant.message":
             return
         message_id = observation.message_id
         usage = observation.usage

@@ -1,0 +1,13 @@
+WARNING:byq.backtest.worker:requeued 1 stale backtest job(s)
+INFO:byq.backtest.worker:backtest job backtest_23ac0638a0c84a7e858a4ce7f90f37aa: completed
+PASS approval_required, real sandbox, explicit execute, idempotent execute, killed claim, native worker recovery, attempts=2, trades=1
+.
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.13/site-packages/starlette/testclient.py:51
+  /usr/local/lib/python3.13/site-packages/starlette/testclient.py:51: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+[byq-timing] pytest_setup=0.01 (n=1) pytest_call=5.81 (n=1) pytest_teardown=0.00 (n=1) session_wall=9.21
+[byq-timing] schema_resets=1 schema_reset_seconds=1.48 store_bootstraps=45 store_bootstrap_seconds=1.94
+1 passed, 1 warning in 9.17s

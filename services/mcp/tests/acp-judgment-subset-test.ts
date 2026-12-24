@@ -255,7 +255,7 @@ const backend = createServer(async (request, response) => {
     }
     if (request.url === `/v1/research/tasks/${judgmentClaims.task_id}/stage-input`) {
       return send({ schema_version: "research-stage-input.v1", task_id: judgmentClaims.task_id,
-        stage: "strategy_draft", plan_version: 1, task_version: 1,
+        stage: "strategy_draft", plan_version: 1, task_version: 1, model_call_limit: null,
         proposal_kinds: [], allowed_tools: [], evidence: [] });
     }
     if (request.url === "/internal/acp/judgment-tool-ingress-settle") {
@@ -382,6 +382,8 @@ try {
         new URL(`http://127.0.0.1:${admissionPort}/mcp/v1`), {
           authProvider: { token: async () => judgmentToken },
         }));
+      assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(),
+        READ_ONLY.filter(name => name !== "byq_agent_context"));
       const rejected = await client.callTool({ name: "byq_research_stage_input_get",
         arguments: { task_id: judgmentClaims.task_id } });
       assert.equal(rejected.isError, true);

@@ -9,6 +9,7 @@ import queue
 import threading
 import traceback
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -30,6 +31,7 @@ from .runtime import (
     RuntimeAuthorityUnavailable,
     SessionConflict,
 )
+from .research_judgment_restart import restart_reconciliation
 from .research_judgment_api import router as research_judgment_router
 from .process_secrecy import guard_candidate_adapter_process
 
@@ -68,7 +70,18 @@ class PromptRequest(BaseModel):
 
 guard_candidate_adapter_process()
 adapter = RuntimeAdapter()
-app = FastAPI(title="BeyondQuant DSH Runtime Adapter", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        with restart_reconciliation(adapter):
+            yield
+    finally:
+        adapter.close()
+
+
+app = FastAPI(lifespan=lifespan, title="BeyondQuant DSH Runtime Adapter", version="0.1.0")
 # ADR-0085 P4: the INTERNAL bounded research-judgment entry. It is not part of
 # the Product API and never exposes a generic write route.
 app.include_router(research_judgment_router)
@@ -236,8 +249,16 @@ def replace_missing_binding(session_id: str, payload: dict,
             authorization.encode(), f"Bearer {expected}".encode()):
         raise HTTPException(status_code=401, detail="replacement authority required")
     try:
+        from . import session_replacement
+        workspace_id = payload.get("workspace_id") if isinstance(payload, dict) else None
+        binding_path = adapter._acp_binding_path(session_id, workspace_id) if isinstance(workspace_id, str) else None
+        if binding_path is not None and not session_replacement.has_proof(binding_path):
+            from .session_rc4_migration import has_legacy_binding, migrate
+            if (not os.path.lexists(binding_path)
+                    or has_legacy_binding(session_id, workspace_id)):
+                return migrate(adapter, session_id, payload)
         return adapter.replace_missing_binding(session_id, payload)
-    except (KeyError, ValueError, SessionConflict, OSError) as exc:
+    except (KeyError, ValueError, TypeError, SessionConflict, OSError) as exc:
         raise HTTPException(status_code=409, detail="session replacement is unproven") from exc
     except RuntimeAuthorityUnavailable as exc:
         raise HTTPException(status_code=503, detail="runtime authority unavailable") from exc
@@ -354,6 +375,19 @@ def acknowledge_domain_call_receipt(session_id: str, payload: dict) -> dict:
         raise HTTPException(status_code=409, detail="private evidence receipt is unavailable or mismatched") from exc
 
 
+@app.post("/internal/runtime/sessions/{session_id}/prompts/reconcile", dependencies=[Depends(require_chat_admission)])
+def prepare_approval_prompt_receipt(
+    session_id: str, idempotency_key: str = Query(min_length=8, max_length=128),
+    content_sha256: str = Query(pattern="^[0-9a-f]{64}$"),
+) -> dict[str, object]:
+    try:
+        return adapter.prepare_approval_prompt(session_id, idempotency_key, content_sha256)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="runtime session is unavailable") from exc
+    except (ValueError, SessionConflict) as exc:
+        raise HTTPException(status_code=409, detail="approval receipt identity conflicts") from exc
+
+
 @app.get("/internal/runtime/sessions/{session_id}/prompts/reconcile")
 def reconcile_prompt_receipt(
     session_id: str, idempotency_key: str = Query(min_length=8, max_length=128),
@@ -450,8 +484,3 @@ async def events(session_id: str, replay: bool = False) -> StreamingResponse:
             adapter.unsubscribe(session_id, subscriber)
 
     return StreamingResponse(stream(), media_type="text/event-stream")
-
-
-@app.on_event("shutdown")
-def shutdown() -> None:
-    adapter.close()

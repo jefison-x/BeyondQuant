@@ -1,4 +1,4 @@
-"""Unwired, single-route outbound proxy for one ADR-0097 judgment root.
+"""Single-route outbound proxy for one ADR-0097 judgment root.
 
 The selected route, model, credential, limits and journal must come from a
 trusted admitted invocation. This module does not open the ACP entry itself.
@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .research_judgment_acp_journal import AcpJudgmentJournal
@@ -30,6 +31,11 @@ from .research_judgment_acp_provider_routes import (
 from .research_judgment_acp_provider_usage import MAX_SSE_BYTES, parse_acp_provider_stream
 from .research_judgment_acp_control import AcpJudgmentOutcomeUnknown
 from .research_request_gate import _response_socket, resolve_declared_output_tokens
+
+
+# The private worker accepts at most this much decoded request data.
+# Enforce the existing IPC boundary before allocating the request body.
+MAX_WORKER_BODY_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -44,12 +50,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _read_bounded(response, deadline_monotonic: float) -> bytes:
+def _read_bounded(response, deadline_monotonic: float | None) -> bytes:
     chunks: list[bytes] = []
     total = 0
     while True:
-        remaining = deadline_monotonic - time.monotonic()
-        if remaining <= 0:
+        remaining = None if deadline_monotonic is None else deadline_monotonic - time.monotonic()
+        if remaining is not None and remaining <= 0:
             raise TimeoutError("provider response deadline expired")
         if getattr(response, "fp", object()) is None:
             if getattr(response, "length", None) not in (None, 0):
@@ -74,11 +80,11 @@ def _read_bounded(response, deadline_monotonic: float) -> bytes:
 
 
 def _send_https(url: str, headers: dict[str, str], body: bytes,
-                deadline_monotonic: float) -> ProviderHttpResponse:
+                deadline_monotonic: float | None) -> ProviderHttpResponse:
     if not url.startswith("https://"):
         raise ValueError("provider upstream must use HTTPS")
-    remaining = deadline_monotonic - time.monotonic()
-    if remaining <= 0:
+    remaining = None if deadline_monotonic is None else deadline_monotonic - time.monotonic()
+    if remaining is not None and remaining <= 0:
         raise TimeoutError("provider request deadline expired")
     request = urllib.request.Request(url, data=body, method="POST", headers=headers)
     # Disable environment proxy selection and all redirects. The exact route
@@ -102,7 +108,7 @@ class _IsolatedHttpsTransport:
         self._command = command or (sys.executable, "-m", "app.research_judgment_acp_provider_worker")
         self._require_private_ready = command is None
         self._lock = threading.Lock()
-        self._active = None
+        self._active = set()
         self._aborted = False
 
     @staticmethod
@@ -138,7 +144,7 @@ class _IsolatedHttpsTransport:
             raise AcpJudgmentOutcomeUnknown("provider transport process did not stop")
 
     @staticmethod
-    def _wait_private_worker(process, deadline_monotonic: float) -> None:
+    def _wait_private_worker(process, deadline_monotonic: float | None) -> None:
         """Never deliver a provider credential before the worker disables /proc."""
         assert process.stdout is not None
         marker = b"BYQ_ACP_WORKER_PRIVATE_V1\n"
@@ -148,8 +154,8 @@ class _IsolatedHttpsTransport:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             while len(received) < len(marker):
-                remaining = deadline_monotonic - time.monotonic()
-                if remaining <= 0:
+                remaining = None if deadline_monotonic is None else deadline_monotonic - time.monotonic()
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError("provider worker private startup expired")
                 if not selector.select(remaining):
                     raise TimeoutError("provider worker private startup expired")
@@ -161,7 +167,7 @@ class _IsolatedHttpsTransport:
                     raise OSError("provider worker private startup is invalid")
 
     @staticmethod
-    def _exchange(process, payload: bytes, deadline_monotonic: float) -> bytes:
+    def _exchange(process, payload: bytes, deadline_monotonic: float | None) -> bytes:
         """Pump private stdin/stdout with an absolute deadline and memory cap."""
         assert process.stdin is not None and process.stdout is not None
         stdin, stdout = process.stdin, process.stdout
@@ -174,8 +180,8 @@ class _IsolatedHttpsTransport:
             selector.register(stdin, selectors.EVENT_WRITE)
             selector.register(stdout, selectors.EVENT_READ)
             while selector.get_map():
-                remaining = deadline_monotonic - time.monotonic()
-                if remaining <= 0:
+                remaining = None if deadline_monotonic is None else deadline_monotonic - time.monotonic()
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError("provider transport deadline expired")
                 events = selector.select(remaining)
                 if not events:
@@ -199,7 +205,7 @@ class _IsolatedHttpsTransport:
                             result.extend(chunk)
                             if len(result) > output_limit:
                                 raise OSError("provider worker response exceeds bound")
-        remaining = max(0.0, deadline_monotonic - time.monotonic())
+        remaining = None if deadline_monotonic is None else max(0.0, deadline_monotonic - time.monotonic())
         try:
             process.wait(timeout=remaining)
         except subprocess.TimeoutExpired as error:
@@ -207,7 +213,7 @@ class _IsolatedHttpsTransport:
         return bytes(result)
 
     def __call__(self, url: str, headers: dict[str, str], body: bytes,
-                 deadline_monotonic: float) -> ProviderHttpResponse:
+                 deadline_monotonic: float | None) -> ProviderHttpResponse:
         payload = json.dumps({
             "url": url, "headers": headers,
             "body_b64": base64.b64encode(body).decode("ascii"),
@@ -220,13 +226,13 @@ class _IsolatedHttpsTransport:
             if not self._lock.acquire(timeout=2):
                 raise AcpJudgmentOutcomeUnknown("provider transport start did not settle")
             try:
-                if self._aborted or time.monotonic() >= deadline_monotonic:
+                if self._aborted or (deadline_monotonic is not None and time.monotonic() >= deadline_monotonic):
                     raise TimeoutError("provider transport is closed or expired")
                 process = subprocess.Popen(
                     self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, close_fds=True,
                     env=self._worker_environment())
-                self._active = process
+                self._active.add(process)
             finally:
                 self._lock.release()
             if self._aborted:
@@ -257,8 +263,7 @@ class _IsolatedHttpsTransport:
                 if process.stdout is not None:
                     process.stdout.close()
                 with self._lock:
-                    if self._active is process:
-                        self._active = None
+                    self._active.discard(process)
 
     def abort(self) -> None:
         # This flag must become visible even if Popen itself is stuck while
@@ -267,10 +272,10 @@ class _IsolatedHttpsTransport:
         if not self._lock.acquire(timeout=2):
             raise AcpJudgmentOutcomeUnknown("provider transport start did not stop")
         try:
-            process = self._active
+            processes = tuple(self._active)
         finally:
             self._lock.release()
-        if process is not None:
+        for process in processes:
             self._stop(process)
 
 
@@ -308,7 +313,7 @@ class _Handler(BaseHTTPRequestHandler):
         proxy: AcpJudgmentProviderProxy = self.server.proxy  # type: ignore[attr-defined]
         # A following model call may arrive as soon as DSH reads the terminal
         # bytes. Keep it waiting until delivery and durable settlement finish.
-        with proxy._dispatch_lock:
+        with (nullcontext() if "max_concurrent" in proxy.limits else proxy._dispatch_lock):
             with proxy._client_lock:
                 proxy._active_client = self.connection
             try:
@@ -334,15 +339,17 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             self._fail()
             return
-        if length <= 0 or length > proxy.limits["max_input_bytes"]:
+        if not 0 < length <= MAX_WORKER_BODY_BYTES or (
+                proxy.limits["max_input_bytes"] is not None and length > proxy.limits["max_input_bytes"]):
             self._fail()
             return
         chunks: list[bytes] = []
         left = length
         try:
             while left:
-                remaining = proxy.deadline_monotonic - time.monotonic()
-                if remaining <= 0:
+                remaining = (None if proxy.deadline_monotonic is None
+                             else proxy.deadline_monotonic - time.monotonic())
+                if remaining is not None and remaining <= 0:
                     raise TimeoutError("provider request body deadline expired")
                 self.connection.settimeout(remaining)
                 chunk = self.rfile.read(min(left, 64 * 1024))
@@ -375,7 +382,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise OSError("provider proxy closed before dispatch")
             response = proxy.transport(
                 url, headers, body,
-                min(proxy.deadline_monotonic, time.monotonic() + 120))
+                (proxy.deadline_monotonic if "max_concurrent" in proxy.limits else
+                 min(proxy.deadline_monotonic, time.monotonic() + 120)))
             if (not isinstance(response, ProviderHttpResponse)
                     or type(response.status) is not int or response.status != 200
                     or not isinstance(response.body, bytes)
@@ -388,10 +396,11 @@ class _Handler(BaseHTTPRequestHandler):
                     or receipt.actual_output_tokens > attempt["declared_output_tokens"]
                     or proxy.closed):
                 raise ValueError("provider terminal or usage is unproven")
-            remaining = proxy.deadline_monotonic - time.monotonic()
-            if remaining <= 0:
+            remaining = (None if proxy.deadline_monotonic is None
+                         else proxy.deadline_monotonic - time.monotonic())
+            if remaining is not None and remaining <= 0:
                 raise TimeoutError("provider delivery deadline expired")
-            self.connection.settimeout(min(remaining, 2.0))
+            self.connection.settimeout(2.0 if remaining is None else min(remaining, 2.0))
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.send_header("content-length", str(len(response.body)))
@@ -458,8 +467,9 @@ class AcpJudgmentProviderProxy:
             raise ValueError("local proxy token must differ from provider credential")
         self.limits = dict(limits)
         self.transport = transport or _IsolatedHttpsTransport()
-        self.deadline_monotonic = time.monotonic() + max(
-            0.0, (self.limits["deadline_at_ms"] - time.time() * 1000) / 1000)
+        deadline = self.limits["deadline_at_ms"]
+        self.deadline_monotonic = (None if deadline is None else time.monotonic() + max(
+            0.0, (deadline - time.time() * 1000) / 1000))
         from .research_judgment_acp_provider_overlay import valid_local_proxy_bind_host
         if not valid_local_proxy_bind_host(bind_host):
             raise ValueError("exact private ACP provider bind address required")

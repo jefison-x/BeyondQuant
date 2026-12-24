@@ -236,6 +236,7 @@ from packages.contracts.product_turn_request import (
     PRODUCT_TURN_PROVIDER,
     PRODUCT_TURN_UPSTREAM_BASE_URL,
     OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID,
+    official_product_retry_policy,
     OFFICIAL_PRODUCT_TURN_PROVIDER,
     OFFICIAL_PRODUCT_TURN_MODEL,
     validate_official_product_turn_execution_profile,
@@ -296,7 +297,7 @@ def create_acp_product_budget_overlay(*, proxy_base_url: str, provider_session_i
 
 def create_acp_product_execution_overlay(*, proxy_base_url: str, provider_session_id: str,
                                          provider: str, model: str,
-                                         execution_profile: dict) -> bytes:
+                                         execution_profile: dict, interactive: bool = False) -> bytes:
     """Pin one ordinary root to its trusted ADR-0111 option revision.
 
     Numeric `None` values remain absent from the DSH model config. An explicit
@@ -329,10 +330,15 @@ def create_acp_product_execution_overlay(*, proxy_base_url: str, provider_sessio
         overlay = [
             {'id': 'llm-deepseek', 'config': {
                 'apiKeyEnv': 'DEEPSEEK_API_KEY', 'baseURL': proxy_base_url,
-                'retryPolicy': {'mode': 'normal', 'maxRetries': 0},
+                'retryPolicy': official_product_retry_policy(interactive=interactive),
                 'models': [model_config],
             }},
             {'id': 'llm-pi-ai', 'disabled': True},
+            # DSH constructs an ACP session with the profile's configured
+            # provider. Keep the authoritative profile immutable and select
+            # this root's already-qualified route in its private patch before
+            # session/new, so it never boots the profile's OpenCode default.
+            {'id': 'acp', 'config': {'provider': provider, 'model': model}},
         ]
     else:
         providers = {
@@ -402,6 +408,7 @@ def create_acp_task_ready_execution_overlay(
                 'models': [model_config],
             }},
             {'id': 'llm-pi-ai', 'disabled': True},
+            {'id': 'acp', 'config': {'provider': profile['provider'], 'model': profile['model']}},
         ]
     else:
         provider_overlay = [

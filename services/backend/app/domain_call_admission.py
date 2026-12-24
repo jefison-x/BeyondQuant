@@ -803,6 +803,14 @@ class DomainCallEvidenceMixin:
             raise AgentConflict("judgment tool ingress does not match its exact bound root")
         if not new_dispatch:
             return
+        # Serialize new tool dispatch against the task's terminal transition.
+        # Existing ingress settlements remain possible after revocation.
+        task = fetch_one(connection, """SELECT status FROM research_tasks
+            WHERE task_id=:task AND owner_principal=:owner AND workspace_id=:workspace
+            FOR SHARE""", {"task": binding["task_id"], "owner": binding["owner_principal"],
+                            "workspace": binding["workspace_id"]})
+        if task is None or task["status"] in {"cancelled", "failed", "completed"}:
+            raise AgentConflict("terminal research task cannot authorize judgment tools")
         call = fetch_one(connection, """SELECT status FROM research_judgment_stage_calls
             WHERE task_id=:task AND call_identity=:identity""",
             {"task": binding["task_id"], "identity": binding["call_identity"]})
@@ -852,7 +860,7 @@ class DomainCallEvidenceMixin:
             raise AgentConflict("ACP runtime boot is no longer current Backend authority") from error
 
     def _acp_tool_ingress_agent_run(self, connection, identity: dict, scope: dict,
-                                    tool_name: str, *, bootstrap: bool) -> str | None:
+                                    tool_name: str, *, bootstrap: bool, arguments=None) -> str | None:
         """Resolve the exact bound AgentRun admission shared by observe and abort."""
         from .agent_research import (AgentConflict, AgentForbidden, RESEARCH_JUDGMENT_ROLE_ID,
             _ALL_ROLE_BY_ID)
@@ -928,6 +936,13 @@ class DomainCallEvidenceMixin:
         role = _ALL_ROLE_BY_ID.get(run["role_id"])
         if role is None or (not bootstrap and tool_name not in role.allowed_tools):
             raise AgentForbidden("ACP Agent role is not authorized for this MCP tool")
+        # ML roots need the approval protocol for an exact prepared submission.
+        # This does not add decision or execution authority to any role.
+        if (run["role_id"] == "ml_researcher"
+                and identity["origin"] == "root" and judgment_root is None
+                and tool_name in {"byq_agent_approval_request", "byq_agent_approval_get", "byq_ml_training_create"}):
+            from .acp_task_access import require_training_approval_scope
+            require_training_approval_scope(connection, run, tool_name, arguments)
         if judgment_root is not None and run["run_id"] != judgment_root["agent_run_id"]:
             raise AgentConflict("research-judgment ingress AgentRun does not match its root binding")
         return run["run_id"]
@@ -1308,6 +1323,9 @@ class DomainCallEvidenceMixin:
                 WHERE root_run_id=:root AND native_agent_session_id=:native_agent AND status='pending'""",
                 {"receipt": json.dumps(receipt, allow_nan=False), "root": identity["root_run_id"],
                  "native_agent": identity["native_agent_session_id"]})
+            if identity["origin"] == "subagent":
+                from .acp_task_access import assign_created_task
+                assign_created_task(connection, run, identity["runtime_boot_id"])
             return receipt
 
     def get_acp_agent_binding(self, *, root_run_id: object, native_agent_session_id: object,
@@ -1429,7 +1447,10 @@ class DomainCallEvidenceMixin:
                 return prior["receipt_json"]
 
             agent_run_id = self._acp_tool_ingress_agent_run(
-                connection, identity, scope, tool_name, bootstrap=bootstrap)
+                connection, identity, scope, tool_name, bootstrap=bootstrap, arguments=payload["arguments"])
+            if identity["origin"] == "subagent" and not bootstrap:
+                from .acp_task_access import require_task
+                require_task(connection, agent_run_id, authority["boot_id"], tool_name, payload["arguments"])
 
             sequence_row = fetch_one(connection, """SELECT GREATEST(
                 COALESCE((SELECT MAX(sequence) FROM agent_acp_tool_ingress_observations WHERE root_run_id=:root),0),
@@ -1561,7 +1582,7 @@ class DomainCallEvidenceMixin:
                     or root.get("authority_boot_id") != authority["boot_id"]):
                 raise AgentConflict("ACP tool ingress abort root is not active under current authority")
             agent_run_id = self._acp_tool_ingress_agent_run(
-                connection, identity, scope, tool_name, bootstrap=bootstrap)
+                connection, identity, scope, tool_name, bootstrap=bootstrap, arguments=payload["arguments"])
             sequence_row = fetch_one(connection, """SELECT GREATEST(
                 COALESCE((SELECT MAX(sequence) FROM agent_acp_tool_ingress_observations WHERE root_run_id=:root),0),
                 COALESCE((SELECT MAX(sequence) FROM agent_acp_domain_call_observations WHERE root_run_id=:root),0)
@@ -2182,6 +2203,13 @@ class DomainCallEvidenceMixin:
                        or run.get("authority_status", "active") != "active"
                        or task["status"] in {"cancelled", "failed", "completed"} or conversation["status"] != "active"):
             raise AgentConflict("domain call execution authority is no longer active")
+        if active and run["parent_run_id"] and fetch_one(connection, """
+                SELECT 1 FROM agent_acp_native_agent_registrations
+                WHERE root_run_id=:root AND agent_run_id=:run AND origin='subagent'""",
+                {"root": context["root"], "run": run["run_id"]}):
+            # Domain observation and execution have a separate proof path.
+            from .acp_task_access import require_task
+            require_task(connection, run["run_id"], context["boot_id"], evidence["action"], evidence)
         if active:
             authority = self._require_current_runtime_boot(connection, context.get("boot_id"))
             if authority is not None and (
@@ -2326,9 +2354,11 @@ class DomainCallEvidenceMixin:
                     raise AgentConflict("domain call claim is no longer executable")
                 # This is a BYQ validation/artifact transaction, never a model,
                 # provider, training job, or general-purpose task callback.
+                from .acp_task_access import new_resource_candidate
+                fresh = bool(claim.get("acp_observation_id")) and new_resource_candidate(connection, row)
                 result = {"state": "succeeded", "result": operation(connection)}
-                execute(connection, "UPDATE agent_domain_call_claims SET status='succeeded',result_json=CAST(:result AS jsonb) WHERE claim_id=:id",
-                        {"id": claim["claim_id"], "result": json.dumps(result, allow_nan=False)})
+                execute(connection, "UPDATE agent_domain_call_claims SET status='succeeded',fresh_resource=:fresh,result_json=CAST(:result AS jsonb) WHERE claim_id=:id",
+                        {"id": claim["claim_id"], "fresh": fresh, "result": json.dumps(result, allow_nan=False)})
             return result
         except DomainValidationRejected as error:
             # The failed artifact transaction has rolled back. Persist only a

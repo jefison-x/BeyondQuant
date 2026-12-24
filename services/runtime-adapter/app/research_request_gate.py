@@ -232,6 +232,7 @@ def parse_response_usage(body: bytes, *, official_messages: bool = False) -> dic
     messages_input: int | None = None
     messages_output: int | None = None
     messages_cache_read: int | None = None
+    messages_cache_write: int | None = None
     messages_started = False
     messages_final_usage = False
     messages_stopped = False
@@ -274,6 +275,9 @@ def parse_response_usage(body: bytes, *, official_messages: bool = False) -> dic
                     messages_input = candidate
                 else:
                     messages_stream_invalid = True
+                candidate = start_usage.get("cache_creation_input_tokens")
+                if type(candidate) is int and candidate >= 0:
+                    messages_cache_write = candidate
                 candidate = start_usage.get("cache_read_input_tokens")
                 if type(candidate) is int and candidate >= 0:
                     messages_cache_read = candidate
@@ -292,6 +296,9 @@ def parse_response_usage(body: bytes, *, official_messages: bool = False) -> dic
                 if type(candidate) is int and candidate >= 0:
                     messages_output = candidate
                     messages_final_usage = True
+                candidate = delta_usage.get("cache_creation_input_tokens")
+                if type(candidate) is int and candidate >= 0:
+                    messages_cache_write = candidate
                 candidate = delta_usage.get("cache_read_input_tokens")
                 if type(candidate) is int and candidate >= 0:
                     messages_cache_read = candidate
@@ -306,6 +313,7 @@ def parse_response_usage(body: bytes, *, official_messages: bool = False) -> dic
             and messages_stopped and messages_final_usage
             and messages_input is not None and messages_output is not None):
         return {
+            **({"actual_cache_write_tokens": messages_cache_write} if messages_cache_write is not None else {}),
             "actual_input_tokens": messages_input if messages_input is not None else UNKNOWN,
             "actual_cache_read_tokens": (
                 messages_cache_read if messages_cache_read is not None else UNKNOWN),
@@ -826,7 +834,7 @@ class ResearchRequestGate:
 
     def complete(
         self, receipt: dict, *, status: int, body: bytes,
-        outcome_unknown: bool = False,
+        outcome_unknown: bool = False, dispatched: bool = True,
     ) -> dict:
         """Record actual usage and decide whether the response may be forwarded.
 
@@ -839,7 +847,7 @@ class ResearchRequestGate:
 
         if self.continuation_mode:
             return self._complete_continuation_request(
-                receipt, status=status, body=body, outcome_unknown=outcome_unknown)
+                receipt, status=status, body=body, outcome_unknown=outcome_unknown, dispatched=dispatched)
         elapsed_ms = max(0, int((self._monotonic() - receipt.get("_started", self._monotonic()))
                                 * 1000))
         actual = parse_response_usage(body, official_messages=self.official_messages)
@@ -1118,7 +1126,7 @@ class ResearchRequestGate:
         return receipt
 
     def _complete_continuation_request(
-        self, receipt: dict, *, status: int, body: bytes, outcome_unknown: bool,
+        self, receipt: dict, *, status: int, body: bytes, outcome_unknown: bool, dispatched: bool,
     ) -> dict:
         elapsed_ms = max(0, int((self._monotonic()
             - receipt.get("_started", self._monotonic())) * 1000))
@@ -1160,6 +1168,8 @@ class ResearchRequestGate:
         with self._cond:
             self._inflight = max(0, self._inflight - 1)
             completed = {k: v for k, v in receipt.items() if not k.startswith("_")}
+            if not dispatched:
+                completed["dispatched"] = False
             completed.update({
                 "phase": "completed", "status": status, "forwarded": reason is None,
                 "reason": reason or "within_request_budget",
@@ -1570,7 +1580,7 @@ class _GateProxyHandler(BaseHTTPRequestHandler):
             return
         remaining = gate.remaining_seconds()
         if remaining is not None and remaining <= 0:
-            gate.complete(receipt, status=0, body=b"")
+            gate.complete(receipt, status=0, body=b"", dispatched=False)
             self._failure("deadline_exceeded")
             return
         request = urllib.request.Request(
@@ -1581,6 +1591,7 @@ class _GateProxyHandler(BaseHTTPRequestHandler):
         data = b""
         content_type = "application/json"
         timed_out = False
+        dispatched = True
         transport_outcome_unknown = False
         upstream_connections = []
         try:
@@ -1652,6 +1663,7 @@ class _GateProxyHandler(BaseHTTPRequestHandler):
                     # The bounded connection/TLS setup expired before the
                     # first socket write, so no provider request was sent.
                     status = 502
+                    dispatched = False
             elif gate.continuation_mode:
                 transport_outcome_unknown = True
             else:
@@ -1666,6 +1678,7 @@ class _GateProxyHandler(BaseHTTPRequestHandler):
                     for connection in upstream_connections))
             data = b""
             if not transport_outcome_unknown:
+                dispatched = False
                 status = 502
         finally:
             for connection in upstream_connections:
@@ -1675,7 +1688,7 @@ class _GateProxyHandler(BaseHTTPRequestHandler):
                 receipt,
                 status=0 if timed_out or transport_outcome_unknown else status,
                 body=data,
-                outcome_unknown=transport_outcome_unknown,
+                outcome_unknown=transport_outcome_unknown, dispatched=dispatched,
             )
         except RequestGateBlocked as error:
             # The durable completion row could not be persisted. Never forward a

@@ -127,7 +127,7 @@ def _connect(path: Path) -> tuple[socket.socket, str]:
 
 
 def _start(connection: socket.socket, challenge: str, *, scope: dict[str, object] | None = None,
-           environment: dict[str, str] | None = None) -> tuple[str, str]:
+           environment: dict[str, str] | None = None, unlimited: bool = False) -> tuple[str, str]:
     selected_scope = SCOPE if scope is None else scope
     nonce = "a" * 64
     request = {
@@ -139,7 +139,7 @@ def _start(connection: socket.socket, challenge: str, *, scope: dict[str, object
         "proxy_token_env": "DEEPSEEK_API_KEY",
         "proxy_token": PROXY_TOKEN,
         "overlay_b64": OVERLAY,
-        "deadline_at_ms": int(time.time() * 1000) + 15_000,
+        "deadline_at_ms": None if unlimited else int(time.time() * 1000) + 15_000,
     }
     request["mac"] = runner.sign_start_message(request, CONTROL_SECRET)
     runner._send_json(connection, runner.START, request)
@@ -156,10 +156,10 @@ def _verified_reply(connection: socket.socket, expected_type: int,
     return reply
 
 
-def _open_ready(path: Path, *, scope: dict[str, object] | None = None) -> tuple[
+def _open_ready(path: Path, *, unlimited: bool = False, scope: dict[str, object] | None = None) -> tuple[
         socket.socket, str, str, dict[str, object]]:
     connection, challenge = _connect(path)
-    nonce, digest = _start(connection, challenge, scope=scope)
+    nonce, digest = _start(connection, challenge, scope=scope, unlimited=unlimited)
     ready = _verified_reply(connection, runner.READY,
                             {"v", "challenge", "nonce", "scope_digest", "cwd", "mac"})
     assert ready["v"] == runner.PROTOCOL_VERSION
@@ -169,7 +169,8 @@ def _open_ready(path: Path, *, scope: dict[str, object] | None = None) -> tuple[
     return connection, challenge, nonce, ready
 
 
-def test_authenticated_stdio_relay_and_signed_cleanup(tmp_path: Path,
+@pytest.mark.parametrize("unlimited", [False, True])
+def test_authenticated_stdio_relay_and_signed_cleanup(tmp_path: Path, unlimited: bool,
                                                        monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fake_popen_for_current_uid(monkeypatch)
     code = (
@@ -184,7 +185,7 @@ def test_authenticated_stdio_relay_and_signed_cleanup(tmp_path: Path,
     socket_path = tmp_path / "control" / "control.sock"
     try:
         assert (socket_path.parent.stat().st_mode & 0o777) == 0o710
-        connection, challenge, nonce, ready = _open_ready(socket_path)
+        connection, challenge, nonce, ready = _open_ready(socket_path, unlimited=unlimited)
         leaf = tmp_path / "sessions" / str(ready["scope_digest"])
         assert ready["cwd"] == str(leaf)
         connection.settimeout(3)
@@ -449,3 +450,16 @@ def test_cleanup_receipt_is_persisted_atomically_and_signed(tmp_path):
     assert runner.sign_runner_reply(raw, CONTROL_SECRET) == mac
     assert raw["cleanup"] == "proven" and raw["scope_digest"] == digest
     assert raw["runner_instance_id"] == "f" * 64
+
+
+def test_rc4_child_environment_disables_native_cache_even_when_caller_overrides(tmp_path):
+    home = tmp_path / "home"
+    child = runner._minimal_child_environment(
+        {"NARB_DISABLE_NATIVE_CACHE": "0", "BYQ_WORKSPACE_ID": "workspace_01"},
+        "DEEPSEEK_API_KEY", PROXY_TOKEN, home, tmp_path / "sessions",
+        Path("/opt/dsh-runtime"),
+    )
+
+    assert child["NARB_DISABLE_NATIVE_CACHE"] == "1"
+    assert child["BYQ_DSH_RUNTIME_ROOT"] == "/opt/dsh-runtime"
+    assert child["BYQ_WORKSPACE_ID"] == "workspace_01"

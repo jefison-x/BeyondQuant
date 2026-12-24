@@ -1,0 +1,49 @@
+PASS installed release, Node, lock, runner pins and BYQ module hashes
+PASS installed rc4 continuation guard
+PASS installed ACP product valid
+PASS installed ACP product invalid
+PASS installed ACP product presets
+PASS installed ACP judgment valid
+PASS installed ACP judgment invalid
+PASS installed PDF registration, address guard and skills directory
+PASS isolated ACP recipe delegate-market-research
+PASS isolated ACP recipe delegate-factor-research
+PASS isolated ACP recipe delegate-strategy-research
+PASS isolated ACP recipe delegate-backtest-analysis
+PASS isolated ACP recipe delegate-ml-research
+PASS native ACP signed MCP assigned read and withdrawal market_researcher
+PASS native market_researcher
+PASS native ACP signed MCP assigned read and withdrawal factor_researcher
+PASS native factor_researcher
+PASS native ACP signed MCP assigned read and withdrawal strategy_researcher
+PASS native strategy_researcher
+PASS native ACP signed MCP assigned read and withdrawal backtest_analyst
+PASS native backtest_analyst
+PASS native ACP signed MCP assigned read and withdrawal ml_researcher
+PASS native ml_researcher
+PASS Chrome opened original conversation while repair pending
+PASS Gateway collected actual rc2 release and retained original registration
+PASS Chrome opened original conversation while repair pending
+PASS Data Worker main loop imported one synthetic daily response and settled verified demand
+POST 503
+PASS pending receipt held, unavailable Adapter preserved unsent follow-up
+READY
+POST 202
+PASS delayed waiting receipt delivered after hint removal
+PASS manual follow-up, late receipt, draft, order and reload
+PASS durable reattachment and ACK before automatic read
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS one verified answer persisted for the original data demand
+PASS one submission, claim, bind and daily read; two AgentRuns, authorizations and audits, six settled ingresses
+Backend authorization-writes/run-all.sh
+111 passed, 6 deselected, 1 warning in 212.91s (0:03:32)
+Backend tests/test_acp_domain_call_proof.py -k ml_native_root
+1 passed, 34 deselected in 2.88s
+Backend business-probe.sh regression
+42 passed, 1 warning in 177.15s (0:02:57)
+Gateway tests/test_chat_admission.py tests/test_task_continuation_delivery.py
+130 passed, 1 warning in 0.80s
+Runtime Adapter tests/test_business_recovery.py
+6 passed in 0.92s
+PASS Gateway approval: exact continuation acknowledged once (runtime transport stub)
+PASS explicit domain contract probe: one training run, confirmed watch, validated model

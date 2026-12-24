@@ -96,8 +96,8 @@ class D15CandidateTests(unittest.TestCase):
         self.assertTrue((ROOT / "config/dsh/releases" / f"{ROLLBACK}.json").exists())
         from scripts.dsh.authoritative_version import load_authoritative_version
         current = load_authoritative_version(ROOT)
-        self.assertEqual(current["release_id"], "dsh-v0.2.0-rc.2")
-        self.assertEqual(current["compatibility_family"], "dsh-v0.2.0-rc.2-acp")
+        self.assertEqual(current["release_id"], "dsh-v0.3.0-rc.4")
+        self.assertEqual(current["compatibility_family"], "dsh-v0.3.0-rc.4-acp")
 
     def test_compat_boundary_exposes_candidate_without_wiring_native_adoption(self) -> None:
         # Replay the D15-era source at its promotion commit. The current online
@@ -118,7 +118,7 @@ class D15CandidateTests(unittest.TestCase):
         from scripts.dsh.authoritative_version import load_authoritative_version
         self.assertEqual(
             load_authoritative_version(ROOT)["compatibility_family"],
-            "dsh-v0.2.0-rc.2-acp",
+            "dsh-v0.3.0-rc.4-acp",
         )
 
     def test_ledger_covers_interfaces_with_consistent_counts(self) -> None:

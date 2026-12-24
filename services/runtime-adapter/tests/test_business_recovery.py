@@ -165,7 +165,7 @@ def test_acp_recovery_rejects_unproven_trace_gap_after_closed_before_ack(
     monkeypatch.setenv("BYQ_DSH_PROCESS_OWNERSHIP", "root-turn")
     monkeypatch.setenv("DSH_SESSION_ROOT", str(session_root))
 
-    adapter = RuntimeAdapter(compatibility_for_release("dsh-v0.2.0-rc.2-acp"))
+    adapter = RuntimeAdapter(compatibility_for_release("dsh-v0.3.0-rc.4-acp"))
     monkeypatch.setattr(adapter, "require_current_backend_authority", lambda: 8)
     monkeypatch.setattr(adapter, "_resolve_model", lambda **kwargs: {
         "provider": "deepseek-official", "model": "deepseek-v4-flash",
@@ -219,3 +219,38 @@ def test_acp_recovery_rejects_unproven_trace_gap_after_closed_before_ack(
         assert session_id not in adapter._sessions
     finally:
         adapter.close()
+
+
+def test_approval_receipt_survives_restart_without_replaying(tmp_path, monkeypatch):
+    """Only the durable original admission can be recovered after restart."""
+    monkeypatch.setenv("BYQ_APPROVAL_RECEIPT_ROOT", str(tmp_path / "approval-receipts"))
+    FakeHarness.reset()
+    adapter = _root_scoped_adapter(tmp_path, monkeypatch)
+    monkeypatch.setattr(FakeHarness, "close", lambda self: None)
+    key = "approval-continuation-agent_approval_" + "a" * 32
+    content = "BYQ trusted approval continuation. Synthetic training only."
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    try:
+        adapter.create_session("training", "train-trace", "alice", "workspace_alice")
+        assert adapter.reconcile_prompt("training", key, digest)["state"] == "outcome_unknown"
+        assert adapter.prepare_approval_prompt("training", key, digest)["state"] == "prepared"
+        run_id = adapter.submit_prompt("training", content, idempotency_key=key,
+            conversation_context=[], require_model_key=True)
+        assert adapter.reconcile_prompt("training", key, digest) == {
+            "schema_version": "prompt-receipt.v1", "state": "accepted", "run_id": run_id}
+        with pytest.raises(SessionConflict):
+            adapter.reconcile_prompt("training", key, "0" * 64)
+        _simulate_process_death(adapter)
+        restarted = RuntimeAdapter(adapter._compatibility)
+        try:
+            assert restarted.reconcile_prompt("training", key, digest)["run_id"] == run_id
+            restarted.create_session("training", "train-trace", "alice", "workspace_alice", initial_sequence=0)
+            assert restarted.prepare_approval_prompt("training", key, digest)["run_id"] == run_id
+            assert restarted.submit_prompt("training", content, idempotency_key=key,
+                conversation_context=[], require_model_key=True) == run_id
+            assert restarted._get("training").active_run is None
+        finally:
+            restarted.close()
+    finally:
+        adapter.close()
+        FakeHarness.allow_run.set()

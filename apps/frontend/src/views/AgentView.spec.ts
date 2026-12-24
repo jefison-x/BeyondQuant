@@ -417,6 +417,37 @@ describe("AgentView", () => {
     wrapper.unmount();
   });
 
+  it("reopens only the interrupted stream on a newer reattachment and ignores saved output replay", async () => {
+    streamWorkflowEvents.mockRejectedValueOnce(new AgentRequestError("ended", 409, "agent_session_interrupted"));
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as any;
+    const agent = useAgentStore();
+    expect(view.terminalSessionId).toBe("session-1");
+    const event = { session_id: "session-1", trace_id: "trace-1", source: "runtime-adapter",
+      timestamp: "2026-08-28T00:00:01Z", sequence: 2, kind: "session.reattached", payload: {} };
+    view.handleEvent({ ...event, session_id: "other" }, 1);
+    expect(view.terminalSessionId).toBe("session-1");
+    await view.refreshDurableHistory("session-1", 1, {
+      conversation: { session_id: "session-1", trace_id: "trace-1" },
+      events: [event, { ...event, sequence: 4, kind: "session.result" }],
+      messages: [
+        { message_id: "message-1", sequence: 1, role: "user", content: "已有问题", created_at: event.timestamp },
+        { message_id: "message-2", sequence: 2, role: "assistant", workflow_sequence: 3,
+          content: "自动回答", created_at: event.timestamp },
+      ],
+    });
+    await flushPromises();
+    expect(view.terminalSessionId).toBe("");
+    expect(streamWorkflowEvents).toHaveBeenCalledTimes(2);
+    view.handleEvent({ ...event, sequence: 3, kind: "agent.output.delta", payload: { delta: "自动回答" } }, 1);
+    expect(agent.messages.map(m => m.text)).toEqual(["已有问题", "自动回答"]);
+    view.handleEvent({ ...event, sequence: 5, kind: "session.cancelled", payload: { mode: "hard" } }, 1);
+    view.handleEvent({ ...event, sequence: 6 }, 1);
+    expect(view.terminalSessionId).toBe("session-1");
+    wrapper.unmount();
+  });
+
   it("opens an isolated conversation as read-only with its history", async () => {
     getAgentSession.mockResolvedValue({
       conversation: { session_id: "session-1", trace_id: "trace-1", execution_state: "isolated" },
@@ -1039,7 +1070,10 @@ describe("AgentView", () => {
     composer.vm.$emit("update:modelValue", "初始化时输入的研究问题");
     await flushPromises();
     expect(composer.props("modelValue")).toBe("初始化时输入的研究问题");
+    expect(wrapper.get(".agent-composer .composer-action").attributes("disabled")).toBeDefined();
+    await (wrapper.vm as unknown as { send: () => Promise<void> }).send();
     expect(createAgentSession).not.toHaveBeenCalled();
+    expect(submitTurn).not.toHaveBeenCalled();
 
     releaseCatalog({ sessions: [], total: 0 });
     await flushPromises();

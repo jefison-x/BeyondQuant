@@ -491,10 +491,11 @@ class ResearchStore(
     def from_env(cls) -> "ResearchStore":
         return cls()
 
-    def create_task(self, payload: object, *, trusted_context: dict[str, str] | None = None) -> dict[str, object]:
+    def create_task(self, payload: object, *, trusted_context: dict[str, str] | None = None,
+                    _acp_creation=None) -> dict[str, object]:
         data = self._task_payload(payload)
         request_hash = _hash_request(data)
-        with self._transaction() as connection:
+        with (nullcontext(_acp_creation[0]) if _acp_creation else self._transaction()) as connection:
             conversation_id = self._trusted_conversation_id(
                 connection, owner_principal=str(data["owner_principal"]),
                 trace_id=str(data["trace_id"]), trusted_context=trusted_context,
@@ -527,6 +528,14 @@ class ResearchStore(
                  "idempotency_key": data["idempotency_key"], "request_hash": request_hash,
                  "created_at": now, "updated_at": now, "conversation_id": conversation_id},
             )
+            if _acp_creation:
+                execute(connection, """INSERT INTO agent_acp_created_tasks
+                    (observation_id,task_id,owner_principal,workspace_id)
+                    VALUES(:observation,:task,:owner,:workspace)""",
+                    {"observation": _acp_creation[1], "task": task_id, "owner": data["owner_principal"],
+                     "workspace": trusted_context["workspace_id"]})
+                return self._task_row(fetch_one(connection, "SELECT * FROM research_tasks WHERE task_id=:task",
+                                                {"task": task_id}))
         return self.get_task(task_id)
 
     def create_web_evidence_record(

@@ -17,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 
 from packages.contracts.research_request_budget import stage_request_limits
+from packages.contracts.agent_execution_options import validate_agent_execution_options
+from packages.contracts.product_turn_request import product_turn_execution_limits
 from packages.contracts.research_judgment import attempt_binding, stage_model_call_limit
 
 from .research_judgment_acp_journal import _provider_limits
@@ -62,8 +64,33 @@ def require_current_model_resolution(profile: AcpJudgmentProviderProfile,
         raise ValueError("selected ACP judgment model binding changed")
 
 
+def validate_judgment_settings(value: object, owner: str) -> dict:
+    if (not isinstance(value, dict)
+            or set(value) != {"schema_version", "scope", "owner_principal", "revision", "options", "updated_at"}
+            or value["schema_version"] != "agent-execution-options.v1"
+            or value["scope"] != "user" or value["owner_principal"] != owner
+            or type(value["revision"]) is not int or value["revision"] < 0
+            or (value["updated_at"] is not None and not isinstance(value["updated_at"], str))):
+        raise ValueError("trusted judgment execution settings are required")
+    return {**value, "options": validate_agent_execution_options(value["options"])}
+
+
+def judgment_options_limits(options: dict, started_at_ms: int) -> dict:
+    limits = product_turn_execution_limits(options)
+    counts = [limits[k] for k in ("max_provider_calls", "max_attempts") if limits[k] is not None]
+    return {
+        "max_calls": min(counts) if counts else None,
+        **{key: limits[key] for key in (
+            "max_input_bytes", "max_total_input_bytes", "max_output_tokens",
+            "max_total_output_tokens", "max_tool_payload_bytes", "max_total_tool_payload_bytes")},
+        "max_concurrent": limits["max_concurrent"],
+        "deadline_at_ms": (started_at_ms + limits["max_runtime_seconds"] * 1000
+                           if limits["max_runtime_seconds"] is not None else None),
+    }
+
+
 def build_provider_profile(begin: dict, resolution: dict, *,
-                           request_started_at_ms: int) -> AcpJudgmentProviderProfile:
+                           request_started_at_ms: int, execution_settings: dict | None = None) -> AcpJudgmentProviderProfile:
     now_ms = int(time.time() * 1000)
     if (type(request_started_at_ms) is not int
             or request_started_at_ms <= 0
@@ -93,16 +120,18 @@ def build_provider_profile(begin: dict, resolution: dict, *,
                    for key in ("owner_principal", "workspace_id", "session_id", "trace_id"))
             or root.get("actor_principal") != "byq-product-agent-" + root["session_id"]
             or any(type(begin.get(key)) is not int or begin[key] <= 0
-                   for key in ("plan_version", "task_version", "iteration",
-                               "call_index", "model_call_limit"))):
+                   for key in ("plan_version", "task_version", "iteration", "call_index"))):
         raise ValueError("Backend judgment root identity is incomplete")
     if begin["call_identity"] != derive_call_identity(
             begin["task_id"], begin["attempt_binding"]):
         raise ValueError("Backend judgment call differs from exact task attempt")
     if (begin["attempt_binding"] != attempt_binding(
             begin["plan_version"], begin.get("stage"), begin["iteration"])
-            or begin["model_call_limit"] != stage_model_call_limit(begin.get("stage"))
-            or begin["call_index"] > begin["model_call_limit"]):
+            or begin["model_call_limit"] != (
+                2 if execution_settings is None else stage_model_call_limit(begin.get("stage")))
+            or (begin["model_call_limit"] is not None and
+            (type(begin["model_call_limit"]) is not int or begin["model_call_limit"] <= 0
+             or begin["call_index"] > begin["model_call_limit"]))):
         raise ValueError("Backend judgment stage admission differs from its contract")
     if (not isinstance(resolution, dict)
             or resolution.get("source") not in {"environment", "user_binding"}
@@ -126,28 +155,31 @@ def build_provider_profile(begin: dict, resolution: dict, *,
                        for key in ("profile_version", "credential_version", "binding_version"))):
             raise ValueError("user model credential has no stable nonsecret version")
         credential_reference.update({key: resolution[key] for key in required})
-    budget = stage_request_limits(
-        begin.get("stage"), request_id=begin["call_identity"],
-        started_at_ms=request_started_at_ms)
-    if budget["deadline_at_ms"] <= now_ms:
-        raise ValueError("judgment provider deadline expired during admission")
-    # A named stage budget bounds one provider request; the dedicated ACP root
-    # legitimately issues up to max_calls requests in one turn (initial answer
-    # plus post-tool continuation). The whole-root totals therefore scale by the
-    # call bound; the per-call and per-request ceilings are unchanged.
-    max_calls = min(budget["max_provider_calls"], budget["max_attempts"])
-    limits = _provider_limits({
-        "max_calls": max_calls,
-        "max_input_bytes": budget["max_input_bytes"],
-        "max_total_input_bytes": budget["max_input_bytes"] * max_calls,
-        "max_output_tokens": budget["max_output_tokens"],
-        "max_total_output_tokens": budget["max_output_tokens"] * max_calls,
-        "max_tool_payload_bytes": budget["max_tool_payload_bytes"],
-        "max_total_tool_payload_bytes": budget["max_tool_payload_bytes"] * max_calls,
-        "deadline_at_ms": budget["deadline_at_ms"],
-    })
+    if execution_settings is None:
+        # Historical callers retain the original closed profile.
+        budget = stage_request_limits(begin.get("stage"), request_id=begin["call_identity"],
+                                      started_at_ms=request_started_at_ms)
+        if budget["deadline_at_ms"] <= now_ms:
+            raise ValueError("judgment provider deadline expired during admission")
+        max_calls = min(budget["max_provider_calls"], budget["max_attempts"])
+        limits = _provider_limits({
+            "max_calls": max_calls,
+            "max_input_bytes": budget["max_input_bytes"],
+            "max_total_input_bytes": budget["max_input_bytes"] * max_calls,
+            "max_output_tokens": budget["max_output_tokens"],
+            "max_total_output_tokens": budget["max_output_tokens"] * max_calls,
+            "max_tool_payload_bytes": budget["max_tool_payload_bytes"],
+            "max_total_tool_payload_bytes": budget["max_tool_payload_bytes"] * max_calls,
+            "deadline_at_ms": budget["deadline_at_ms"],
+        })
+        schema = "byq-acp-judgment-provider-profile.v1"
+    else:
+        settings = validate_judgment_settings(execution_settings, root["owner_principal"])
+        limits = judgment_options_limits(settings["options"], request_started_at_ms)
+        budget = {"profile_id": "judgment-user-options.v2"}
+        schema = "byq-acp-judgment-provider-profile.v2"
     public = {
-        "schema_version": "byq-acp-judgment-provider-profile.v1",
+        "schema_version": schema,
         "task_id": begin["task_id"], "call_identity": begin["call_identity"],
         "attempt_binding": begin["attempt_binding"],
         "plan_version": begin["plan_version"], "task_version": begin["task_version"],
@@ -166,6 +198,8 @@ def build_provider_profile(begin: dict, resolution: dict, *,
         "credential_reference": credential_reference,
         "budget_profile_id": budget["profile_id"], "limits": limits,
     }
+    if execution_settings is not None:
+        public["execution_settings"] = settings
     return AcpJudgmentProviderProfile(
         json.dumps(public, sort_keys=True, separators=(",", ":")).encode(),
         resolution["api_key"])

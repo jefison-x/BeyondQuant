@@ -63,7 +63,7 @@ ACP_UNIFIED_IMAGE_SUFFIX = ACP_UNIFIED_SERVICE
 # ADR-0110: the expected release topology is derived from the checked-in Compose
 # route that the release lane actually builds, never from an ambient selector.
 # The adopted default route is compose.yml + compose.override.yml (which
-# includes compose.dsh-acp-rc2-candidate.yml), whose three ACP services share
+# includes compose.dsh-acp.yml), whose three ACP services share
 # one unified build and one image reference. A per-role route is still derived
 # when a Compose declaration declares three distinct role Dockerfiles.
 ACP_COMPOSE_ROUTE = ('compose.yml', 'compose.override.yml')

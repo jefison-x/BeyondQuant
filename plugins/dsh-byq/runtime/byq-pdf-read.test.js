@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+import { Readable } from "node:stream";
 import { readFile } from "node:fs/promises";
 import {
   apply, downloadPublicPdf, loadPdfSdk, MAX_PDF_BYTES, readPublicPdf,
@@ -170,8 +171,26 @@ test("the real Node24 HTTP stream closes when the complete tool deadline expires
     proxy: { proxyRouteFor: () => ({ proxied: false }) },
     network: {
       ...sdk.network,
-      // Test-only pin to the fixture. Production always uses DSH public DNS.
-      resolvePublicAddresses: async () => [{ address: "127.0.0.1", family: 4 }],
+      // DNS remains public. Only the test transport redirects the already
+      // verified hostname to this local fixture, so private addresses never
+      // enter the production pinning function.
+      resolvePublicAddresses: async () => [{ address: "8.8.8.8", family: 4 }],
+      requestPinned: async (url, addresses, headers, signal) => {
+        assert.equal(url.hostname, "fixture.invalid");
+        assert.deepEqual(addresses, [{ address: "8.8.8.8", family: 4 }]);
+        const local = new URL(url);
+        local.hostname = "127.0.0.1";
+        return await new Promise((resolve, reject) => {
+          const request = httpRequest(local, { method: "GET", headers, signal, agent: false }, response => {
+            const wrapped = new Response(Readable.toWeb(response), {
+              status: response.statusCode, headers: response.headers,
+            });
+            resolve({ response: wrapped, close: async () => { response.destroy(); request.destroy(); } });
+          });
+          request.once("error", reject);
+          request.end();
+        });
+      },
     },
   };
   const started = Date.now();

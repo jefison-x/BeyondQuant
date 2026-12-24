@@ -8,8 +8,8 @@ import app.runtime as runtime_module
 from app.runtime import RuntimeAdapter
 
 
-ACP_RELEASE = "dsh-v0.2.0-rc.2"
-ACP_COMMIT = "639ed015397290b3745d163aafe02ffee4aa3f84"
+ACP_RELEASE = "dsh-v0.3.0-rc.4"
+ACP_COMMIT = "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
 
 
 def _configure_acp_identity(monkeypatch, tmp_path):
@@ -37,7 +37,7 @@ def _configure_acp_identity(monkeypatch, tmp_path):
         "enabled_plugin_ids": ["compaction", "guard", "web-search"],
     }), encoding="utf-8")
 
-    monkeypatch.setenv("BYQ_DSH_COMPATIBILITY_RELEASE", "dsh-v0.2.0-rc.2-acp")
+    monkeypatch.setenv("BYQ_DSH_COMPATIBILITY_RELEASE", "dsh-v0.3.0-rc.4-acp")
     monkeypatch.setenv("BYQ_DSH_ACP_PROCESS_TRANSPORT", "local")
     monkeypatch.setenv("BYQ_DSH_RUNTIME_ROOT", str(runtime_root))
     monkeypatch.setenv("BYQ_DSH_RELEASE_IDENTITY", str(release_identity))

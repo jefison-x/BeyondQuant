@@ -1,0 +1,84 @@
+BYQ 0.9.7 / 2026-12-23 / isolated service checks
+PASS exact resource market_researcher byq_market_daily
+PASS exact resource factor_researcher byq_factor_job_get
+PASS exact resource strategy_researcher byq_research_get
+PASS exact resource backtest_analyst byq_optimization_get
+PASS exact resource ml_researcher byq_ml_training_get
+PASS five signed children auto-assigned one fresh task, never rebound to second task
+PASS ambiguous task denied, explicit validation creates one draft, replay stable, cross-task and withdrawal denied
+PASS native ACP signed MCP assigned read and withdrawal market_researcher
+PASS native market_researcher
+PASS native ACP signed MCP assigned read and withdrawal factor_researcher
+PASS native factor_researcher
+PASS native ACP signed MCP assigned read and withdrawal strategy_researcher
+PASS native strategy_researcher
+PASS native ACP signed MCP assigned read and withdrawal backtest_analyst
+PASS native backtest_analyst
+PASS native ACP signed MCP assigned read and withdrawal ml_researcher
+PASS native ml_researcher
+PASS assigned resource market_researcher byq_market_daily first
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read market_researcher first
+PASS assigned resource market_researcher byq_market_daily second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant market_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read market_researcher second
+PASS assigned resource market_researcher byq_market_daily cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle market_researcher
+PASS assigned resource factor_researcher byq_factor_job_get first
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read factor_researcher first
+PASS assigned resource factor_researcher byq_factor_job_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant factor_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read factor_researcher second
+PASS assigned resource factor_researcher byq_factor_job_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle factor_researcher
+PASS assigned resource strategy_researcher byq_research_get first
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read strategy_researcher first
+PASS assigned resource strategy_researcher byq_research_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant strategy_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read strategy_researcher second
+PASS assigned resource strategy_researcher byq_research_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle strategy_researcher
+PASS assigned resource backtest_analyst byq_optimization_get first
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read backtest_analyst first
+PASS assigned resource backtest_analyst byq_optimization_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant backtest_analyst
+PASS BYQ identity plugin issued child tokens, allowed only assigned read backtest_analyst second
+PASS assigned resource backtest_analyst byq_optimization_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle backtest_analyst
+PASS assigned resource ml_researcher byq_ml_training_get first
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read ml_researcher first
+PASS assigned resource ml_researcher byq_ml_training_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant ml_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read ml_researcher second
+PASS assigned resource ml_researcher byq_ml_training_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle ml_researcher
+PASS Chrome opened original conversation while repair pending
+PASS lost rc2 prompt reply reconciled via original request
+PASS Gateway collected actual rc2 release and retained original registration
+PASS Chrome opened original conversation while repair pending
+PASS Data Worker main loop imported one synthetic daily response and settled verified demand
+PASS pending receipt held, unavailable Adapter preserved unsent follow-up
+PASS delayed waiting receipt delivered after hint removal
+PASS manual follow-up, late receipt, draft, order and reload
+PASS durable reattachment and ACK before automatic read
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS one verified answer persisted for the original data demand
+PASS one submission, claim, bind and daily read; two AgentRuns, authorizations and audits, six settled ingresses
+ACP proof, authority rotation, pending reattachment, including long histories
+39 passed, 1 warning in 137.63s (0:02:17)
+Workspace reset and revocation during dispatch
+10 passed, 31 deselected, 1 warning in 27.54s
+Focused role and ingress tests after tenancy registration
+17 passed in 20.05s
+ACP assigned reads: five signed subagent paths, root and legacy compatibility PASS
+Write outcome matrix PASS: 9 write families, 5 unknown modes, 6 explicit rejections, 9 read families
+State-expression V2 PASS: own-key safe notes, handoff binding, ACP+continuation admission, no replay/blocks

@@ -104,6 +104,44 @@ class JudgmentRunnerProcess(_AcpProcess):
         self._safe_no_process_close = False
         self._cleanup_exit: RunnerExit | None = None
         self._exit_drain_attempted = False
+        self._activity_session = None
+        self.last_activity_at = time.monotonic()
+
+    def begin_activity_tracking(self, native: str) -> None:
+        self._activity_session = native
+        self.last_activity_at = time.monotonic()
+
+    def _handle_notification(self, method: str, params: dict) -> None:
+        super()._handle_notification(method, params)
+        if method != "session/update" or params.get("sessionId") != self._activity_session:
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return
+        kind = update.get("sessionUpdate")
+        content = update.get("content")
+        active = (
+            (kind == "agent_message_chunk" and isinstance(content, dict)
+             and content.get("type") == "text" and isinstance(content.get("text"), str)
+             and bool(content["text"]))
+            or kind in {"agent_thought_chunk", "usage_update"}
+            or (kind == "tool_call" and isinstance(update.get("toolCallId"), str)
+                and bool(update["toolCallId"]) and isinstance(update.get("title"), str)
+                and bool(update["title"]))
+            or (kind == "tool_call_update" and update.get("status") in {"completed", "failed"}
+                and isinstance(update.get("toolCallId"), str) and bool(update["toolCallId"]))
+        )
+        if active:
+            self.last_activity_at = time.monotonic()
+
+    def cancel_active_turn(self) -> None:
+        handle = self.process
+        if handle is not None:
+            try:
+                handle.stdin.close()
+            except (OSError, RunnerClientError):
+                # The normal close path still requires a signed cleanup receipt.
+                pass
 
     @property
     def no_process_cleanup_complete(self) -> bool:

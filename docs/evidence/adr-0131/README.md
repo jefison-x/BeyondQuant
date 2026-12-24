@@ -1,5 +1,7 @@
 # ADR-0131 修复前验证
 
+第六批已接受 ADR-0131，见[原生恢复验证](recovery.md)。以下为原始记录。
+
 2026-12-21，在独立开发栈检验 [ADR-0131](../../architecture/adr/ADR-0131-deepseek-tool-input-recovery.md) 的故障假设。未访问生产。以下均为基线证据。
 
 ## 确定性复现

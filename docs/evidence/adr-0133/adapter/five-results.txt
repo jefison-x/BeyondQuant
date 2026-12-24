@@ -1,0 +1,143 @@
+sha256:0eb09bf4ceb7118abece8183ccb3d498a8bb5f9d5506348ae5e211f673df32ed
+
+[baseline]
+PASS distinct owners and workspaces, bilateral non-disclosure
+PASS strategy read allowed, training authorization refused
+NO-GO control: second task in the same conversation is readable
+PASS transfer only selected root, stale tokens fenced
+PASS cancelled root remains fenced
+
+[v3-check]
+PASS installed release, Node, lock, runner pins and BYQ module hashes
+PASS installed rc4 continuation guard
+PASS installed ACP product valid
+PASS installed ACP product invalid
+PASS installed ACP product presets
+PASS installed ACP judgment valid
+PASS installed ACP judgment invalid
+PASS installed PDF registration, address guard and skills directory
+PASS isolated ACP recipe delegate-market-research
+PASS isolated ACP recipe delegate-factor-research
+PASS isolated ACP recipe delegate-strategy-research
+PASS isolated ACP recipe delegate-backtest-analysis
+PASS isolated ACP recipe delegate-ml-research
+
+[v3-smoke]
+PASS adapter PID 1 and readiness
+PASS product PID 1 and readiness
+PASS judgment PID 1 and readiness
+PASS unknown role rejected
+
+[v3-native]
+Testing market_researcher
+PASS native ACP signed MCP assigned read and withdrawal market_researcher
+PASS native market_researcher
+Testing factor_researcher
+PASS native ACP signed MCP assigned read and withdrawal factor_researcher
+PASS native factor_researcher
+Testing strategy_researcher
+PASS native ACP signed MCP assigned read and withdrawal strategy_researcher
+PASS native strategy_researcher
+Testing backtest_analyst
+PASS native ACP signed MCP assigned read and withdrawal backtest_analyst
+PASS native backtest_analyst
+Testing ml_researcher
+PASS native ACP signed MCP assigned read and withdrawal ml_researcher
+PASS native ml_researcher
+
+[v3-roles]
+Testing market_researcher
+PASS assigned resource market_researcher byq_market_daily first
+PASS withdrawal after committed ingress blocks the in-flight business read
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read market_researcher first
+PASS missing/wrong service identity, assignment injection, stale boot and epoch denied
+PASS assigned resource market_researcher byq_market_daily second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant market_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read market_researcher second
+PASS assigned resource market_researcher byq_market_daily cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle market_researcher
+Testing factor_researcher
+PASS assigned resource factor_researcher byq_factor_job_get first
+PASS withdrawal after committed ingress blocks the in-flight business read
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read factor_researcher first
+PASS missing/wrong service identity, assignment injection, stale boot and epoch denied
+PASS assigned resource factor_researcher byq_factor_job_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant factor_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read factor_researcher second
+PASS assigned resource factor_researcher byq_factor_job_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle factor_researcher
+Testing strategy_researcher
+PASS assigned resource strategy_researcher byq_research_get first
+PASS withdrawal after committed ingress blocks the in-flight business read
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read strategy_researcher first
+PASS missing/wrong service identity, assignment injection, stale boot and epoch denied
+PASS assigned resource strategy_researcher byq_research_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant strategy_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read strategy_researcher second
+PASS assigned resource strategy_researcher byq_research_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle strategy_researcher
+Testing backtest_analyst
+PASS assigned resource backtest_analyst byq_optimization_get first
+PASS withdrawal after committed ingress blocks the in-flight business read
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read backtest_analyst first
+PASS missing/wrong service identity, assignment injection, stale boot and epoch denied
+PASS assigned resource backtest_analyst byq_optimization_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant backtest_analyst
+PASS BYQ identity plugin issued child tokens, allowed only assigned read backtest_analyst second
+PASS assigned resource backtest_analyst byq_optimization_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle backtest_analyst
+Testing ml_researcher
+PASS assigned resource ml_researcher byq_ml_training_get first
+PASS withdrawal after committed ingress blocks the in-flight business read
+PASS real Adapter boot, automatic activation, foreign assignment denied, peer revoked
+PASS BYQ identity plugin issued child tokens, allowed only assigned read ml_researcher first
+PASS missing/wrong service identity, assignment injection, stale boot and epoch denied
+PASS assigned resource ml_researcher byq_ml_training_get second
+PASS Adapter restart, explicit transfer, automatic recovery without reviving revoked grant ml_researcher
+PASS BYQ identity plugin issued child tokens, allowed only assigned read ml_researcher second
+PASS assigned resource ml_researcher byq_ml_training_get cancelled
+PASS research cancellation blocks access and automatically revokes the task grant
+PASS lifecycle ml_researcher
+
+[v3-judgment]
+PASS success completed completed additional model requests on readback=0
+PASS cancel settled cancelled additional model requests on readback=0
+PASS revoke settled interrupted additional model requests on readback=0
+PASS automatic startup refused invalid cleanup proof
+PASS no transfer or ACK without signed cleanup
+PASS automatic Adapter startup recover
+PASS recover settled interrupted additional model requests on readback=0
+PASS retained next stage waiting_for_strategy_approval
+PASS plan advanced before recovery, unchanged result/plan/call index and one admission
+PASS automatic Adapter startup recover-result
+PASS recover-result completed completed additional model requests on readback=0
+
+[v3-task]
+PASS original rc2 binding without signed checkpoint
+PASS 1 dsh-v0.2.0-rc.2-acp byq-acp-root-binding.v1 messages 2
+PASS separate Gateway restored 1 registered session(s) via Adapter HTTP and persisted recovery boundary
+PASS Chrome opened original conversation while job pending
+BROWSER PASS: automatic answer, no new turn, reload retained both; data hint not observed
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS Backend scope checks 4, ingress/settlement 3/3, AgentRun, bind, authorize, original task read and audit once
+
+[v3-retest]
+PASS Chrome opened original conversation while repair pending
+PASS Gateway collected actual rc2 release and retained original registration
+PASS Chrome opened original conversation while repair pending
+PASS Data Worker main loop imported one synthetic daily response and settled verified demand
+PASS pending receipt held, unavailable Adapter preserved unsent follow-up
+PASS delayed waiting receipt delivered after hint removal
+PASS manual follow-up, late receipt, draft, order and reload
+PASS durable reattachment and ACK before automatic read
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS one verified answer persisted for the original data demand
+PASS one submission, claim, bind and daily read; two AgentRuns, authorizations and audits, six settled ingresses

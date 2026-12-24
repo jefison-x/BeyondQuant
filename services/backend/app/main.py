@@ -124,6 +124,7 @@ from .optimization_job import (
     OptimizationJobStore,
     OptimizationValidationError,
 )
+from .backtest_request import strategy_payload as _strategy_payload, validated_backtest_request
 from .backtest import (
     BacktestConflict,
     BacktestError,
@@ -135,13 +136,10 @@ from .backtest import (
     build_backtest_analysis,
     load_result,
     build_manifest,
-    normalize_backtest_request,
-    normalize_backtest_name,
     normalize_signal_snapshot,
     normalize_execution_profile,
     project_backtest_summary,
     signal_snapshot_content_sha256,
-    snapshot_bars,
     membership_fingerprint,
 )
 from packages.contracts.signal_snapshot_summary import summarize_signal_snapshot
@@ -1017,6 +1015,17 @@ def claim_research_judgment_stage(task_id: str, payload: dict[str, Any], request
     call_identity = request.headers.get('x-byq-judgment-call-identity', '')
     return _research_call(lambda: research_store.claim_judgment_stage_call(
         task_id, call_identity, payload, trusted_context=context))
+
+
+@app.get("/internal/research-judgment/recovery-candidates")
+def judgment_recovery_candidates(request: Request, after: str = Query("", pattern="^([0-9a-f]{32})?$")) -> dict:
+    _require_runtime_authority_bearer(request)
+    boot = request.headers.get("x-byq-runtime-boot-id")
+    if not boot or not re.fullmatch("[0-9a-f]{32}", boot):
+        raise HTTPException(status_code=401, detail="current runtime boot required")
+    return _research_call(lambda: _agent_call(lambda: {
+        "roots": research_store.judgment_recovery_candidates(
+            runtime_boot_id=boot, agent_store=agent_store, after=after)}))
 
 
 @app.get('/internal/research-judgment/stages')
@@ -3597,15 +3606,6 @@ def _acp_private_scope(request: Request, *, root_run_id: object | None = None,
     return scope
 
 
-def _strategy_payload(payload: object, allowed: set[str]) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise ValueError("strategy request must be an object")
-    unknown = sorted(set(payload) - allowed)
-    if unknown:
-        raise ValueError(f"strategy request has unknown fields: {', '.join(unknown)}")
-    return payload
-
-
 def _approved_agent_domain_request(
     approval_id: object, *, expected_action: str, expected_resource_type: str,
     expected_resource_id: str, context: dict[str, str],
@@ -3723,6 +3723,12 @@ def list_research_submission_watches(conversation_id: str, request: Request):
 @app.post('/internal/research-receipts/{conversation_id}/reconcile')
 def consume_research_submission_watches(conversation_id: str, payload: dict[str, Any], request: Request):
     context = _continuation_consumer_context(request)
+    if set(payload) == {"session_id", "trace_id", "training_approval_id"}:
+        _require_gateway_service_bearer(request)
+        if not all(isinstance(value, str) and value for value in payload.values()):
+            raise HTTPException(status_code=422, detail="invalid approval delivery identity")
+        return _research_call(lambda: {"training_receipts": agent_store.pending_training_receipts(
+            conversation_id, trusted_context={**context, **payload}, approval_id=payload["training_approval_id"])})
     if set(payload) != {'session_id','trace_id'} or any(not isinstance(v,str) or not v for v in payload.values()):
         raise HTTPException(status_code=422, detail='exact receipt conversation identity required')
     scoped = {**context, **payload}
@@ -3730,7 +3736,8 @@ def consume_research_submission_watches(conversation_id: str, payload: dict[str,
     def reconcile():
         checked = research_store.consume_submission_watches(conversation_id, trusted_context=scoped)
         pending = research_store.has_pending_submission_watches(conversation_id, trusted_context=scoped)
-        return {'checked': checked, 'pending': pending}
+        training = agent_store.pending_training_receipts(conversation_id, trusted_context=scoped)
+        return {'checked': checked, 'pending': pending, 'training_receipts': training}
 
     return _research_call(reconcile)
 
@@ -5134,7 +5141,10 @@ def create_ml_strategy_approval(payload: dict[str, Any], request: Request) -> di
 @app.post("/v1/research/ml/training-runs", status_code=202)
 def create_ml_training_run(payload: dict[str, Any], request: Request) -> dict[str, object]:
     context = _required_agent_context(request, include_workspace=True)
+    return _create_ml_training_run(payload, context)
 
+
+def _create_ml_training_run(payload: dict[str, Any], context: dict[str, str]) -> dict[str, object]:
     def operation() -> dict[str, object]:
         data = _strategy_payload(
             payload,
@@ -5258,6 +5268,22 @@ def create_ml_training_run(payload: dict[str, Any], request: Request) -> dict[st
                 payload, trusted_workspace=context["workspace_id"], trusted_owner=context["owner_principal"],
             )
         raise
+
+
+@app.post("/internal/acp/approved-training/dispatch")
+def dispatch_approved_training(payload: dict[str, Any], request: Request) -> dict[str, object]:
+    _require_gateway_service_bearer(request)
+    allowed = {"approval_id", "owner_principal", "conversation_id", "workspace_id", "session_id", "trace_id"}
+    if set(payload) != allowed or any(not isinstance(v, str) or not v.strip() for v in payload.values()):
+        raise HTTPException(status_code=422, detail="invalid approved training scope")
+    try:
+        return agent_store.dispatch_approved_training(payload, _create_ml_training_run, user_policy_store)
+    except (AgentForbidden, AgentUnauthorized) as exc:
+        raise HTTPException(status_code=403, detail="approved training scope unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="invalid approved training scope") from exc
+    except (AgentPersistenceError, MLTrainingPersistenceError) as exc:
+        raise HTTPException(status_code=503, detail="approved training storage unavailable") from exc
 
 
 @app.post("/v1/research/ml/training-submissions", status_code=202)
@@ -5729,141 +5755,7 @@ def transition_artifact(artifact_id: str, payload: dict[str, Any], request: Requ
 
 
 def _validated_backtest_request(payload: dict[str, Any]) -> dict[str, object]:
-    allowed = {
-        "name", "task_id", "experiment_id", "strategy_version_artifact_id", "approval_artifact_id",
-        "trace_id", "idempotency_key", "universe", "bars", "signals", "execution", "corporate_actions",
-        "signal_snapshot_artifact_id",
-    }
-    request = _strategy_payload(payload, allowed)
-    snapshot_content: dict[str, Any] | None = None
-    snapshot_artifact_id = request.get("signal_snapshot_artifact_id")
-    if snapshot_artifact_id is not None:
-        # ADR-0017: materialize the frozen input from an immutable,
-        # validated signal_snapshot artifact instead of inline bars/signals.
-        snapshot = research_store.get_artifact(snapshot_artifact_id)
-        if snapshot["kind"] != "signal_snapshot":
-            raise ValueError("signal_snapshot_artifact_id must reference a signal_snapshot artifact")
-        if snapshot["status"] != "validated":
-            raise ValueError("signal snapshot must be validated before backtest")
-        if snapshot["task_id"] != request.get("task_id"):
-            raise ValueError("signal snapshot artifact does not belong to task_id")
-        snapshot_content = snapshot["content"]
-        if not isinstance(snapshot_content, dict):
-            raise ValueError("signal snapshot content is invalid")
-        snapshot_strategy = snapshot_content.get("strategy")
-        if not isinstance(snapshot_strategy, dict):
-            raise ValueError("signal snapshot strategy reference is invalid")
-        if snapshot_strategy.get("strategy_version_artifact_id") != request.get("strategy_version_artifact_id"):
-            raise ValueError("signal snapshot does not match the selected strategy version")
-        for key in ("universe", "signals", "execution", "corporate_actions"):
-            if key not in snapshot_content:
-                raise ValueError(f"signal snapshot content is missing {key}")
-        snapshot_bars_value = snapshot_bars(snapshot_content)
-    version_artifact = research_store.get_artifact(request.get("strategy_version_artifact_id"))
-    if version_artifact["kind"] not in {"strategy_version", "ml_strategy_version"}:
-        raise ValueError("strategy_version_artifact_id must reference a supported strategy version")
-    if version_artifact["status"] != "validated":
-        raise ValueError("strategy version must be validated before backtest")
-    if version_artifact["task_id"] != request.get("task_id"):
-        raise ValueError("strategy version artifact does not belong to task_id")
-    is_ml = version_artifact["kind"] == "ml_strategy_version"
-    validated_version = (
-        validate_ml_strategy_version(version_artifact["content"])
-        if is_ml else validate_version_content(version_artifact["content"])
-    )
-    approval_artifact = research_store.get_artifact(request.get("approval_artifact_id"))
-    expected_approval_kind = "ml_strategy_approval" if is_ml else "strategy_approval"
-    if approval_artifact["kind"] != expected_approval_kind or approval_artifact["status"] != "validated":
-        raise ValueError("approval_artifact_id must reference a validated strategy approval")
-    if approval_artifact["task_id"] != request.get("task_id"):
-        raise ValueError("approval artifact does not belong to task_id")
-    approval = approval_artifact["content"]
-    if not isinstance(approval, dict):
-        raise ValueError("strategy approval content is invalid")
-    approval_strategy_id = (
-        approval.get("ml_strategy_artifact_id") if is_ml
-        else approval.get("strategy_version_artifact_id")
-    )
-    if approval_strategy_id != version_artifact["artifact_id"]:
-        raise ValueError("approval does not authorize this strategy version")
-    if approval.get("decision") != "approved" or approval.get("execution_authorized") is not True:
-        raise ValueError("strategy version is not approved for execution")
-    if is_ml:
-        source = snapshot_content.get("source") if isinstance(snapshot_content, dict) else None
-        ml_lineage = source.get("ml_lineage") if isinstance(source, dict) else None
-        if not isinstance(ml_lineage, dict):
-            raise ValueError("ML backtest requires a frozen ML signal lineage")
-        if (
-            ml_lineage.get("ml_strategy_artifact_id") != version_artifact["artifact_id"]
-            or ml_lineage.get("ml_strategy_approval_artifact_id") != approval_artifact["artifact_id"]
-        ):
-            raise ValueError("ML signal lineage does not match the selected approval")
-    if validated_version.get("version_id") != version_artifact["content"].get("version_id"):
-        raise ValueError("strategy version content is inconsistent")
-    explicit_name = request.get("name")
-    if explicit_name is not None:
-        backtest_name = normalize_backtest_name(explicit_name)
-    else:
-        snapshot = validated_version.get("snapshot")
-        strategy_name = (
-            validated_version.get("name") if is_ml
-            else snapshot.get("name") if isinstance(snapshot, dict) else None
-        )
-        label = str(strategy_name).strip() if isinstance(strategy_name, str) else "回测任务"
-        suffix = f" 回测 · {datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S')}"
-        backtest_name = normalize_backtest_name(f"{label[:120 - len(suffix)]}{suffix}")
-    task = research_store.get_task(request.get("task_id"))
-    experiment_id = request.get("experiment_id")
-    if experiment_id is not None:
-        experiment = research_store.get_experiment(experiment_id)
-        if experiment["task_id"] != task["task_id"]:
-            raise ValueError("experiment does not belong to task_id")
-    valuation_proof = None
-    valuation = None if is_ml else validated_version["snapshot"].get("data_requirements", {}).get("index_valuation")
-    if valuation is not None:
-        if snapshot_content is None:
-            raise ValueError("指数估值策略需要由数据中心生成并核验的信号快照。")
-        completed = signal_job_store.find_completed_result_artifact(
-            str(snapshot_artifact_id), trusted_owner=str(task["owner_principal"]),
-            trusted_workspace=str(task["workspace_id"]), task_id=str(task["task_id"]),
-            strategy_version_artifact_id=version_artifact["artifact_id"],
-        )
-        source = snapshot_content.get("source")
-        valuation_proof = source.get("index_valuation_proof") if isinstance(source, dict) else None
-        if (completed is None or not isinstance(valuation_proof, dict)
-                or valuation_proof.get("index_symbol") != valuation["index_symbol"]
-                or valuation_proof.get("fields") != valuation["fields"]):
-            raise ValueError("信号快照没有与已批准策略匹配的指数估值凭证。")
-    if snapshot_content is not None:
-        manifest, input_manifest_id = build_manifest(
-            strategy_version_artifact_id=version_artifact["artifact_id"],
-            approval_artifact_id=approval_artifact["artifact_id"],
-            universe=snapshot_content["universe"],
-            bars=snapshot_bars_value,
-            signals=snapshot_content["signals"],
-            corporate_actions=snapshot_content["corporate_actions"],
-            benchmark=snapshot_content.get("benchmark", []),
-            execution=snapshot_content["execution"],
-            index_valuation_proof=valuation_proof,
-        )
-        return {
-            "name": backtest_name,
-            "task_id": task["task_id"],
-            "experiment_id": experiment_id,
-            "strategy_version_artifact_id": version_artifact["artifact_id"],
-            "approval_artifact_id": approval_artifact["artifact_id"],
-            "trace_id": request["trace_id"],
-            "idempotency_key": request["idempotency_key"],
-            "manifest": manifest,
-            "input_manifest_id": input_manifest_id,
-            "signal_snapshot_artifact_id": snapshot_artifact_id,
-        }
-    request["name"] = backtest_name
-    return normalize_backtest_request(
-        request,
-        strategy_version_artifact_id=version_artifact["artifact_id"],
-        approval_artifact_id=approval_artifact["artifact_id"],
-    )
+    return validated_backtest_request(payload, research_store=research_store, signal_job_store=signal_job_store)
 
 
 @app.post("/v1/research/signal-snapshots", status_code=201)
@@ -6195,6 +6087,10 @@ def _submit_signal_component(
         or (MCP_BACKEND_PROOF_TOKEN is not None
             and request.headers.get("authorization") == f"Bearer {MCP_BACKEND_PROOF_TOKEN}")
     )
+    explicit_execution = data.get("execute_after_approval") is True
+    if explicit_execution and (purpose != "backtest_task" or not carries_acp_identity):
+        raise HTTPException(status_code=403, detail="signed Agent execution intent is required")
+    intent_authorization = {}
     agent_submission = purpose == "backtest_task" and carries_acp_identity
     submission_origin = None if agent_submission else _authenticated_signal_submission_origin(request, context, task)
     command = {key: value for key, value in data.items() if key not in {"trace_id", "idempotency_key"}}
@@ -6235,9 +6131,23 @@ def _submit_signal_component(
             )
             if effective.get("authorized") is not True or effective.get("decision") != "allowed":
                 raise AgentForbidden("current owner policy does not allow this backtest task admission")
+            if explicit_execution:
+                execution, _, denied = agent_store._authorize_agent_action_in_transaction(
+                    connection, {"run_id": admission["authorization"]["run_id"],
+                        "action": "byq_backtest_task_execute", "resource_type": "research_task",
+                        "resource_id": data["task_id"]},
+                    trusted_owner=scope["owner"], trusted_actor=scope["actor"],
+                    trusted_session_id=scope["session"], trusted_dsh_run_id=scope["generation"],
+                    trusted_boot_id=trusted_identity["runtime_boot_id"])
+                if denied or execution.get("authorized") is not True:
+                    raise AgentForbidden("ACP Agent cannot execute this backtest")
+                execution, _ = user_policy_store.evaluate_authorization_in_transaction(
+                    connection, context["owner_principal"], execution)
+                if execution.get("authorized") is not True or execution.get("decision") != "allowed":
+                    raise AgentForbidden("current owner policy does not allow backtest execution")
+                intent_authorization.update(create=admission["authorization"], execute=execution)
             if admission["kind"] == "existing":
-                # Re-evaluate current permission before returning an idempotent
-                # receipt, while preserving the original immutable admission snapshot.
+                # Preserve the original immutable admission snapshot on replay.
                 return admission["origin"]
             return {**admission["origin"], "policy_snapshot_sha256": policy_sha256}
 
@@ -6246,7 +6156,7 @@ def _submit_signal_component(
             data, owner_principal=context["owner_principal"], request_repair=False, assess_readiness=False,
         )
         requires_approval = purpose == "backtest_task" or "index_valuation" in prepared["requirement"].get("declared", {})
-        if requires_approval:
+        if requires_approval and not explicit_execution:
             if _approved_strategy_artifact(
                 context["owner_principal"], str(prepared["version"]["artifact_id"])
             ) is None:
@@ -6264,6 +6174,7 @@ def _submit_signal_component(
         record_reference=paper_store.record_pool_reference_in_transaction,
         submission_origin=submission_origin,
         submission_origin_factory=submission_origin_factory,
+        auto_execution_authorization=(lambda: intent_authorization) if explicit_execution else None,
     )
 
 
@@ -6379,8 +6290,11 @@ def _backtest_task_input(payload: object, *, include_idempotency: bool) -> dict[
         "execution", "order_quantity",
     }
     if include_idempotency:
-        allowed.add("idempotency_key")
-    return _strategy_payload(payload, allowed)
+        allowed.update({"idempotency_key", "execute_after_approval"})
+    data = _strategy_payload(payload, allowed)
+    if "execute_after_approval" in data and type(data["execute_after_approval"]) is not bool:
+        raise ValueError("execute_after_approval must be a boolean")
+    return data
 
 
 @app.post("/v1/research/backtest-tasks/prepare")
@@ -7201,13 +7115,15 @@ def update_agent_approval_continuation(
     approval_id: str, payload: dict[str, Any], request: Request,
 ) -> dict[str, object]:
     context = _required_agent_context(request, payload)
+    if "continuation_root_id" in payload:
+        _require_gateway_service_bearer(request)
     if set(payload) - {
-        "status", "expected_attempt", "owner_principal", "actor_principal", "trace_id", "session_id", "dsh_run_id",
+        "status", "expected_attempt", "continuation_root_id", "owner_principal", "actor_principal", "trace_id", "session_id", "dsh_run_id",
     }:
         raise HTTPException(status_code=422, detail="continuation request has invalid fields")
     return _agent_call(lambda: {"approval": agent_store.set_continuation_status(
         approval_id, payload.get("status"), trusted_owner=context["owner_principal"],
-        expected_attempt=payload.get("expected_attempt"),
+        expected_attempt=payload.get("expected_attempt"), continuation_root_id=payload.get("continuation_root_id"),
     )})
 
 
@@ -8353,3 +8269,96 @@ def apply_user_agent_policy_preset(preset_id: str, request: Request, payload: di
         actor=context["actor_principal"],
         request_id=key,
     ))
+
+
+@app.post("/internal/acp/task-assignments/{run_id}")
+def change_acp_assignment(run_id: str, payload: dict, request: Request):
+    from .acp_task_access import change_assignment
+
+    _require_gateway_service_bearer(request)
+    return _agent_call(lambda: change_assignment(agent_store, run_id, payload, request.headers))
+
+
+def _assigned_call(request, tool, arguments, operation):
+    """Verify a pending signed request and serialize dispatch with withdrawal."""
+    from .acp_task_access import require_task
+    from .agent_research import AgentUnauthorized, AgentConflict
+    from .domain_call_admission import _canonical_acp_arguments
+    from .db import fetch_one
+
+    scope = _acp_private_scope(request)
+    creation = tool == "byq_research_task_create"
+    if (any(name not in request.headers for name in _ACP_RUN_HEADERS)
+            or request.headers.get("x-byq-acp-origin") != ("root" if creation else "subagent")
+            or request.headers.get("x-byq-acp-depth") != ("0" if creation else "1")):
+        raise HTTPException(401, detail="exact ACP native lineage required")
+    expected = {"root_run_id": scope["root"], "runtime_boot_id": scope["boot_id"],
+                "actor_principal": scope["actor"], "owner_principal": scope["owner"],
+                "workspace_id": scope["workspace"], "trace_id": scope["trace"],
+                "session_id": scope["session"], "dsh_run_id": scope["generation"],
+                "native_agent_session_id": request.headers.get("x-byq-acp-native-agent-session-id"),
+                "native_root_session_id": request.headers.get("x-byq-acp-native-root-session-id"),
+                "native_parent_session_id": request.headers.get("x-byq-acp-native-parent-session-id") or None,
+                "origin": "root" if creation else "subagent", "depth": 0 if creation else 1, "tool_name": tool,
+                "status": "pending", "arguments_sha256": _canonical_acp_arguments(arguments)[0]}
+    with agent_store._transaction() as conn:
+        agent_store._lifecycle_lock(conn, "runtime-authority:current")
+        row = fetch_one(conn, """SELECT * FROM agent_acp_tool_ingress_observations
+            WHERE mcp_request_id=:id FOR SHARE""",
+            {"id": request.headers.get("x-byq-acp-observation-id")})
+        if not row or row["settlement_json"] is not None or any(row[k] != v for k, v in expected.items()):
+            raise HTTPException(403)
+        try:
+            agent_store._require_current_acp_boot(conn, scope["boot_id"])
+            run = agent_store._acp_tool_ingress_agent_run(conn, row, scope, row["tool_name"], bootstrap=False)
+            if run != row["agent_run_id"]:
+                raise HTTPException(403)
+            if creation:
+                return operation(conn, row["mcp_request_id"])
+            require_task(conn, run, scope["boot_id"], row["tool_name"], arguments)
+        except (AgentUnauthorized, AgentConflict):
+            raise HTTPException(403) from None
+        return operation()
+
+
+ASSIGNED_PREFIX = "/internal/acp/assigned/v1"
+
+
+@app.post(ASSIGNED_PREFIX + "/research/tasks", status_code=201)
+def create_acp_task(payload: dict, request: Request):
+    def create(connection, observation):
+        context = _required_agent_context(request, include_workspace=True)
+        data = {**payload, "owner_principal": context["owner_principal"], "trace_id": context["trace_id"]}
+        return research_store.create_task(data, trusted_context=context,
+                                          _acp_creation=(connection, observation))
+
+    return _research_call(lambda: _assigned_call(request, "byq_research_task_create", payload, create))
+
+
+@app.get(ASSIGNED_PREFIX + "/research/tasks/{task_id}")
+def assigned_task(task_id: str, request: Request):
+    return _assigned_call(request, "byq_research_get", {"entity_type": "research_task", "entity_id": task_id},
+                           lambda: get_research_task(task_id, request))
+
+
+@app.get(ASSIGNED_PREFIX + "/research/factor-jobs/{job_id}")
+def assigned_factor(job_id: str, request: Request):
+    return _assigned_call(request, "byq_factor_job_get", {"job_id": job_id},
+                           lambda: get_research_factor_job(job_id, request))
+
+
+@app.get(ASSIGNED_PREFIX + "/research/optimization-jobs/{job_id}")
+def assigned_optimization(job_id: str, request: Request):
+    return _assigned_call(request, "byq_optimization_get", {"job_id": job_id},
+                           lambda: get_research_optimization_job(job_id, request))
+
+
+@app.get(ASSIGNED_PREFIX + "/research/ml/training-runs/{training_run_id}")
+def assigned_training(training_run_id: str, request: Request):
+    return _assigned_call(request, "byq_ml_training_get", {"training_run_id": training_run_id},
+                           lambda: get_ml_training_run(training_run_id, request))
+
+
+@app.post(ASSIGNED_PREFIX + "/data/research/daily")
+def assigned_daily(payload: dict, request: Request):
+    return _assigned_call(request, "byq_market_daily", payload, lambda: research_daily(payload))

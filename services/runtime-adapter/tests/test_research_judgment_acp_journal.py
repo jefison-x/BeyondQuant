@@ -19,6 +19,7 @@ from app.research_judgment_acp_provider_profile import (
 from app.research_judgment_acp_provider_usage import AcpProviderStreamReceipt
 from app.research_judgment_boundary import derive_call_identity
 from packages.contracts.agent_run_lifecycle import lifecycle_receipt
+from packages.contracts.agent_execution_options import default_agent_execution_options
 
 
 TASK = "task_" + "a" * 32
@@ -110,6 +111,80 @@ def _complete_provider(journal):
         index=1, status=200,
         receipt=AcpProviderStreamReceipt("completed", 5, 6, 0, 0),
         transport_complete=True, now_ms=1001)
+
+
+def _live_journal(tmp_path, **options):
+    journal, _, _ = _journal(tmp_path)
+    started = int(time.time() * 1000)
+    begin = {**BEGIN, "model_call_limit": None}
+    journal.record_request_start(started)
+    journal.record_begin(begin)
+    profile = build_provider_profile(begin, {
+        "source": "environment", "provider": "deepseek-official",
+        "model": "selected-model", "api_key": "synthetic-secret"},
+        request_started_at_ms=started, execution_settings={
+            "schema_version": "agent-execution-options.v1", "scope": "user",
+            "owner_principal": "alice", "revision": 1, "updated_at": None,
+            "options": {**default_agent_execution_options(), **options}})
+    journal.record_provider_profile(profile)
+    journal.record_binding(BINDING)
+    journal.mark_prompt_may_dispatch()
+    return journal, profile.public["limits"]
+
+
+def test_live_unbounded_provider_calls_and_out_of_order_completion(tmp_path):
+    journal, limits = _live_journal(tmp_path)
+    for _ in range(20):
+        journal.reserve_provider_attempt(route="deepseek-official", body=b'{"messages":[]}',
+                                        declared_output_tokens=16, limits=limits)
+    for index in reversed(range(1, 21)):
+        journal.settle_provider_attempt(index=index, status=200,
+            receipt=AcpProviderStreamReceipt("completed", 5, 6, 0, 0), transport_complete=True)
+    assert all(row["phase"] == "completed" for row in journal.snapshot()["provider_attempts"])
+
+
+def test_live_concurrency_and_explicit_call_cap_are_enforced(tmp_path):
+    journal, limits = _live_journal(tmp_path, max_provider_calls=2,
+                                    max_concurrent_provider_calls=1)
+    def reserve():
+        return journal.reserve_provider_attempt(route="deepseek-official", body=b'{"messages":[]}',
+                                                declared_output_tokens=16, limits=limits)
+    reserve()
+    with pytest.raises(AcpJudgmentOutcomeUnknown, match="budget exhausted"):
+        reserve()
+    journal.settle_provider_attempt(index=1, status=200,
+        receipt=AcpProviderStreamReceipt("completed", 5, 6, 0, 0), transport_complete=True)
+    reserve()
+    journal.settle_provider_attempt(index=2, status=200,
+        receipt=AcpProviderStreamReceipt("completed", 5, 6, 0, 0), transport_complete=True)
+    with pytest.raises(AcpJudgmentOutcomeUnknown, match="budget exhausted"):
+        reserve()
+
+
+def test_live_unknown_attempt_and_control_file_bound_fail_closed(tmp_path):
+    from app.research_judgment_acp_journal import _MAX_CONTROL_JOURNAL_BYTES
+    journal, limits = _live_journal(tmp_path)
+    journal.reserve_provider_attempt(route="deepseek-official", body=b'{"messages":[]}',
+                                     declared_output_tokens=16, limits=limits)
+    journal.settle_provider_attempt(index=1, status=502, receipt=None, transport_complete=False)
+    with pytest.raises(AcpJudgmentOutcomeUnknown, match="unknown"):
+        journal.reserve_provider_attempt(route="deepseek-official", body=b'{"messages":[]}',
+                                         declared_output_tokens=16, limits=limits)
+    with journal.path.open("ab") as stream:
+        stream.truncate(_MAX_CONTROL_JOURNAL_BYTES + 1)
+    with pytest.raises(AcpJudgmentOutcomeUnknown):
+        journal.snapshot()
+
+
+def test_live_tool_payload_limit_measures_tool_content_only(tmp_path):
+    journal, limits = _live_journal(tmp_path, max_tool_payload_bytes_per_call=20)
+    journal.reserve_provider_attempt(route="deepseek-official",
+        body=json.dumps({"messages": [{"role": "user", "content": "x" * 500}]}).encode(),
+        declared_output_tokens=16, limits=limits)
+    with pytest.raises(AcpJudgmentOutcomeUnknown, match="budget exhausted"):
+        journal.reserve_provider_attempt(route="deepseek-official",
+            body=json.dumps({"tools": [{"description": "x" * 100}]}).encode(),
+            declared_output_tokens=16, limits=limits)
 
 
 def test_journal_freezes_nonsecret_profile_to_admitted_root_and_provider_requests(tmp_path):

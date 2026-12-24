@@ -1,0 +1,63 @@
+import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
+const origin='http://127.0.0.1:5173';
+const browser=await chromium.launch({executablePath:'/opt/google/chrome/chrome',args:['--no-sandbox','--disable-background-networking']});
+const question='核对招商银行 600036.SH 在 2024-11-18 的收盘价。';
+const first='已提交日线补数申请。';
+const continued='复读日线确认 600036.SH 在 2024-11-18 的收盘价为 10.00 元。';
+const follow='刚才是哪只股票，哪一天？';
+const last='招商银行 600036.SH，日期为 2024-11-18。';
+const turns=[],foreign=[];
+try {
+  const page=await browser.newPage();
+  page.on('request', r=>{
+    const url=new URL(r.url());
+    if (/^https?:$/.test(url.protocol) && url.origin!==origin) foreign.push(url.origin);
+    if (r.method()==='POST' && url.pathname.endsWith('/turns')) turns.push([url.pathname,r.postDataJSON().content]);
+  });
+  page.on('websocket', s=>{if(new URL(s.url()).host!==new URL(origin).host) foreign.push(s.url());});
+  const login=await page.request.post(origin+'/api/auth/login',{data:{username:process.argv[2],password:'test-password-123'}});
+  assert.equal(login.status(),200);
+  await page.goto(origin+'/agent');
+  const hint=page.locator('.research-preparation .automatic-status[role=status]');
+  const answer=text=>page.locator('.conversation-message.agent .message-body').filter({hasText:text});
+  async function ask(text) {
+    await page.locator('.composer-input textarea').fill(text);
+    const r=page.waitForResponse(r=>r.request().method()==='POST' && r.url().endsWith('/turns'));
+    await page.locator('.agent-composer').getByText('发送',{exact:true}).click();
+    const response=await r;
+    assert.equal(response.status(),202,await response.text());
+  }
+  await ask(question);
+  await answer(first).waitFor({timeout:60000});
+  await page.waitForURL(/session=conversation_[a-f0-9]{32}$/);
+  const link=page.url();
+  await hint.locator('.task-summary').waitFor({timeout:45000});
+  assert.match(await hint.innerText(),/600036/);
+  assert.match(await hint.innerText(),/停止自动续研/);
+  assert.equal(turns.length,1);
+  assert.equal(await answer(continued).count(),0);
+  console.log('READY');
+  await answer(continued).waitFor({timeout:110000});
+  await hint.waitFor({state:'detached',timeout:60000});
+  assert.equal(turns.length,1);
+  assert.equal(page.url(),link);
+  await ask(follow);
+  await answer(last).waitFor({timeout:45000});
+  const history=page.locator('.conversation-message .message-body');
+  const verify=async()=>assert.deepEqual((await history.allTextContents()).map(x=>x.trim()),[question,first,continued,follow,last]);
+  await verify();
+  const refreshed=page.waitForResponse(r=>r.url().endsWith('/research-preparations') && r.status()===200);
+  await page.reload();
+  const {preparations}=await (await refreshed).json();
+  assert.equal(preparations.length,1);
+  assert.equal(preparations[0].auto_continuation.status,'succeeded');
+  await answer(last).waitFor();
+  await verify();
+  assert.equal(await hint.count(),0);
+  assert.equal(page.url(),link);
+  assert.deepEqual(turns.map(t=>t[1]),[question,follow]);
+  assert.equal(turns[0][0],turns[1][0]);
+  assert.deepEqual(foreign,[]);
+  console.log('PASS Chrome first question, hint, automatic read, manual follow-up, reload and five ordered messages');
+} finally { await browser.close(); }

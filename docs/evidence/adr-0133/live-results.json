@@ -1,0 +1,245 @@
+{
+  "rc2": {
+    "model": "deepseek-flash",
+    "started": 3,
+    "completed": 3,
+    "median_ms": 8834,
+    "requests": 16,
+    "input_tokens": 715404,
+    "output_tokens": 2196,
+    "upper_bound_cny": 1.448376,
+    "cases": [
+      {
+        "id": "close",
+        "submitted": true,
+        "answer_matches": true,
+        "tool_evidence": true,
+        "tool_count": 1,
+        "elapsed_ms": 12910,
+        "failure": null,
+        "success": true
+      },
+      {
+        "id": "compare",
+        "submitted": true,
+        "answer_matches": true,
+        "tool_evidence": true,
+        "tool_count": 1,
+        "elapsed_ms": 8834,
+        "failure": null,
+        "success": true
+      },
+      {
+        "id": "compare-symbols",
+        "submitted": true,
+        "answer_matches": true,
+        "tool_evidence": true,
+        "tool_count": 2,
+        "elapsed_ms": 7300,
+        "failure": null,
+        "success": true
+      }
+    ],
+    "usage_by_request": [
+      {
+        "input": 37745,
+        "output": 118,
+        "micro_cny_ceiling": 76434
+      },
+      {
+        "input": 45525,
+        "output": 254,
+        "micro_cny_ceiling": 93082
+      },
+      {
+        "input": 46285,
+        "output": 33,
+        "micro_cny_ceiling": 92834
+      },
+      {
+        "input": 51427,
+        "output": 151,
+        "micro_cny_ceiling": 104062
+      },
+      {
+        "input": 52091,
+        "output": 89,
+        "micro_cny_ceiling": 104894
+      },
+      {
+        "input": 52883,
+        "output": 194,
+        "micro_cny_ceiling": 107318
+      },
+      {
+        "input": 53619,
+        "output": 115,
+        "micro_cny_ceiling": 108158
+      },
+      {
+        "input": 37754,
+        "output": 107,
+        "micro_cny_ceiling": 76364
+      },
+      {
+        "input": 43303,
+        "output": 131,
+        "micro_cny_ceiling": 87654
+      },
+      {
+        "input": 43858,
+        "output": 89,
+        "micro_cny_ceiling": 88428
+      },
+      {
+        "input": 44758,
+        "output": 195,
+        "micro_cny_ceiling": 91076
+      },
+      {
+        "input": 45494,
+        "output": 168,
+        "micro_cny_ceiling": 92332
+      },
+      {
+        "input": 37748,
+        "output": 93,
+        "micro_cny_ceiling": 76240
+      },
+      {
+        "input": 38514,
+        "output": 177,
+        "micro_cny_ceiling": 78444
+      },
+      {
+        "input": 39201,
+        "output": 155,
+        "micro_cny_ceiling": 79642
+      },
+      {
+        "input": 45199,
+        "output": 127,
+        "micro_cny_ceiling": 91414
+      }
+    ]
+  },
+  "rc4": {
+    "model": "deepseek-flash",
+    "started": 3,
+    "completed": 3,
+    "median_ms": 8753,
+    "requests": 15,
+    "input_tokens": 609044,
+    "output_tokens": 2131,
+    "upper_bound_cny": 1.235136,
+    "cases": [
+      {
+        "id": "close",
+        "submitted": true,
+        "answer_matches": true,
+        "tool_evidence": true,
+        "tool_count": 1,
+        "elapsed_ms": 10473,
+        "failure": null,
+        "success": true
+      },
+      {
+        "id": "compare",
+        "submitted": true,
+        "answer_matches": true,
+        "tool_evidence": true,
+        "tool_count": 1,
+        "elapsed_ms": 8738,
+        "failure": null,
+        "success": true
+      },
+      {
+        "id": "compare-symbols",
+        "submitted": true,
+        "answer_matches": true,
+        "tool_evidence": true,
+        "tool_count": 2,
+        "elapsed_ms": 8753,
+        "failure": null,
+        "success": true
+      }
+    ],
+    "usage_by_request": [
+      {
+        "input": 38843,
+        "output": 88,
+        "micro_cny_ceiling": 78390
+      },
+      {
+        "input": 39748,
+        "output": 124,
+        "micro_cny_ceiling": 80488
+      },
+      {
+        "input": 40438,
+        "output": 70,
+        "micro_cny_ceiling": 81436
+      },
+      {
+        "input": 41360,
+        "output": 191,
+        "micro_cny_ceiling": 84248
+      },
+      {
+        "input": 42240,
+        "output": 197,
+        "micro_cny_ceiling": 86056
+      },
+      {
+        "input": 38848,
+        "output": 84,
+        "micro_cny_ceiling": 78368
+      },
+      {
+        "input": 39736,
+        "output": 128,
+        "micro_cny_ceiling": 80496
+      },
+      {
+        "input": 40430,
+        "output": 89,
+        "micro_cny_ceiling": 81572
+      },
+      {
+        "input": 41475,
+        "output": 203,
+        "micro_cny_ceiling": 84574
+      },
+      {
+        "input": 42367,
+        "output": 177,
+        "micro_cny_ceiling": 86150
+      },
+      {
+        "input": 38848,
+        "output": 90,
+        "micro_cny_ceiling": 78416
+      },
+      {
+        "input": 39752,
+        "output": 136,
+        "micro_cny_ceiling": 80592
+      },
+      {
+        "input": 40458,
+        "output": 131,
+        "micro_cny_ceiling": 81964
+      },
+      {
+        "input": 41812,
+        "output": 191,
+        "micro_cny_ceiling": 85152
+      },
+      {
+        "input": 42689,
+        "output": 232,
+        "micro_cny_ceiling": 87234
+      }
+    ]
+  }
+}

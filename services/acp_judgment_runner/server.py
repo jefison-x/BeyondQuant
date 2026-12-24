@@ -43,7 +43,7 @@ REJECT = 0x82
 STDOUT = 0x83
 EXIT = 0x84
 
-PINNED_DSH_COMMIT = "639ed015397290b3745d163aafe02ffee4aa3f84"
+PINNED_DSH_COMMIT = "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
 RUNNER_HMAC_PREFIX = b"byq-acp-runner-v1\0"
 RUNNER_REPLY_HMAC_PREFIX = b"byq-acp-runner-reply-v1\0"
 SHARED_SESSION_ROOT = Path("/var/lib/byq/acp-judgment-sessions")
@@ -250,14 +250,15 @@ def _validate_start(value: dict[str, Any], challenge: str, secret: bytes) -> tup
     if len(overlay) > MAX_OVERLAY_BYTES or not isinstance(decoded_overlay, list) or not decoded_overlay:
         raise ProtocolError("private overlay exceeds its bound")
     deadline_at_ms = value.get("deadline_at_ms")
-    if type(deadline_at_ms) is not int or deadline_at_ms <= 0:
-        raise ProtocolError("absolute run deadline is invalid")
-    remaining_ms = deadline_at_ms - int(time.time() * 1000)
-    if remaining_ms <= 0:
-        raise ProtocolError("absolute run deadline has expired")
-    deadline_monotonic = time.monotonic() + min(
-        remaining_ms, MAX_RUN_SECONDS * 1000,
-    ) / 1000.0
+    if deadline_at_ms is None:
+        deadline_monotonic = None
+    else:
+        if type(deadline_at_ms) is not int or deadline_at_ms <= 0:
+            raise ProtocolError("absolute run deadline is invalid")
+        remaining_ms = deadline_at_ms - int(time.time() * 1000)
+        if remaining_ms <= 0:
+            raise ProtocolError("absolute run deadline has expired")
+        deadline_monotonic = time.monotonic() + remaining_ms / 1000.0
     mac = value.get("mac")
     if not isinstance(mac, str) or _HEX_32.fullmatch(mac) is None:
         raise ProtocolError("START MAC is invalid")
@@ -709,6 +710,7 @@ def _minimal_child_environment(env: dict[str, str], proxy_env: str, proxy_token:
         "http_proxy", "https_proxy", "all_proxy", "NODE_OPTIONS", "PYTHONPATH",
     ):
         result.pop(forbidden, None)
+    result["NARB_DISABLE_NATIVE_CACHE"] = "1"
     return result
 
 
@@ -945,7 +947,7 @@ class _RunnerRequestHandler(socketserver.BaseRequestHandler):
                                       gid=self.server.child_gid)
             _assign_private_directory(session_dir, uid=self.server.child_uid,
                                       gid=self.server.child_gid)
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 self._reject(connection, "deadline_expired", challenge, nonce,
                              digest, self.server.secret)
                 return

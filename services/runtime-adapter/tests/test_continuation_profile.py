@@ -695,7 +695,7 @@ def _closed_continuation_record(tmp_path, monkeypatch, gate=None):
     from app.research_request_gate import build_continuation_request_gate
 
     monkeypatch.setenv("BYQ_DSH_ACP_PROCESS_TRANSPORT", "local")
-    adapter = RuntimeAdapter(compatibility_for_release("dsh-v0.2.0-rc.2-acp"))
+    adapter = RuntimeAdapter(compatibility_for_release("dsh-v0.3.0-rc.4-acp"))
     reservation = _reservation()
     journal = tmp_path / "continuation-tool-guard.jsonl"
     journal.write_text(json.dumps({

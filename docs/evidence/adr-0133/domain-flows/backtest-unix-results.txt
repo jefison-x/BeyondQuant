@@ -1,0 +1,12 @@
+PASS original synthetic previous-close defect reproduced through Unix sandbox
+.PASS fixed complete seed through Unix sandbox and actual coordinator, trades=9
+.
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.13/site-packages/starlette/testclient.py:51
+  /usr/local/lib/python3.13/site-packages/starlette/testclient.py:51: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+[byq-timing] pytest_setup=0.00 (n=2) pytest_call=16.47 (n=2) pytest_teardown=0.00 (n=2) session_wall=18.91
+[byq-timing] schema_resets=2 schema_reset_seconds=2.09 store_bootstraps=42 store_bootstrap_seconds=1.55
+2 passed, 1 warning in 18.89s

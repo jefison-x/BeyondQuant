@@ -121,7 +121,9 @@ def test_role_catalog_is_versioned_and_has_explicit_least_privilege() -> None:
         "byq_ml_strategy_approve", "byq_ml_training_create", "byq_ml_training_cancel", "byq_ml_prediction_create",
         "byq_backtest_task_cancel",
     )
-    assert ROLE_BY_ID["ml_researcher"].version == "1.4.0"
+    assert {"byq_agent_approval_get", "byq_agent_approval_request"} <= ml_tools
+    assert "byq_agent_approval_decide" not in ml_tools
+    assert ROLE_BY_ID["ml_researcher"].version == "1.5.0"
     assert {
         "byq_ml_prediction_create", "byq_ml_prediction_get", "byq_backtest_task_get",
         "byq_backtest_task_execute", "byq_backtest_task_cancel",

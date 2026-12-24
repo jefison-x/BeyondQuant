@@ -37,6 +37,7 @@ function validStageInput(value: unknown, taskId: string): boolean {
   if (payload.task_id !== taskId) return false;
   if (!["strategy_draft", "backtest_analysis", "iteration_comparison", "final_selection"].includes(String(payload.stage))) return false;
   if (!Number.isSafeInteger(payload.plan_version) || !Number.isSafeInteger(payload.task_version)) return false;
+  if (payload.model_call_limit !== null) return false;
   if (!Array.isArray(payload.proposal_kinds) || !Array.isArray(payload.allowed_tools)) return false;
   if (!Array.isArray(payload.evidence) || payload.evidence.length > 64) return false;
   return true;

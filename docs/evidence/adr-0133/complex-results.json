@@ -1,0 +1,310 @@
+{
+  "rc2": {
+    "requests": 28,
+    "reserved": 0,
+    "micro_cny_ceiling": 2667108,
+    "prompt": 1311978,
+    "completion": 5394,
+    "cases": [
+      {
+        "id": "factor",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 1,
+        "successful_proofs": 1,
+        "elapsed_ms": 17976,
+        "failure": null,
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 2
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 2
+          },
+          {
+            "tool": "byq_factor_compute",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_factor_job_get",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [
+          {
+            "tool": "byq_factor_compute",
+            "status": "succeeded",
+            "failure_type": null,
+            "count": 1
+          }
+        ],
+        "success": true
+      },
+      {
+        "id": "strategy",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 1,
+        "successful_proofs": 1,
+        "elapsed_ms": 11741,
+        "failure": null,
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_strategy_validate",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [
+          {
+            "tool": "byq_strategy_validate",
+            "status": "succeeded",
+            "failure_type": null,
+            "count": 1
+          }
+        ],
+        "success": true
+      },
+      {
+        "id": "backtest",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 0,
+        "successful_proofs": 1,
+        "elapsed_ms": 10639,
+        "failure": "missing-business-result",
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_backtest_task_create",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [],
+        "success": false
+      },
+      {
+        "id": "ml",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 0,
+        "successful_proofs": 0,
+        "elapsed_ms": 13505,
+        "failure": "missing-business-result",
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 3
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "denied",
+            "count": 3
+          },
+          {
+            "tool": "byq_agent_context",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [],
+        "success": false
+      }
+    ]
+  },
+  "rc4": {
+    "requests": 27,
+    "reserved": 0,
+    "micro_cny_ceiling": 2279908,
+    "prompt": 1118794,
+    "completion": 5290,
+    "cases": [
+      {
+        "id": "factor",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 0,
+        "successful_proofs": 0,
+        "elapsed_ms": 15653,
+        "failure": "missing-business-result",
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [],
+        "audit": [
+          {
+            "outcome": "authorized",
+            "n": 1
+          },
+          {
+            "outcome": "denied",
+            "n": 1
+          }
+        ],
+        "jobs": [],
+        "success": false
+      },
+      {
+        "id": "strategy",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 0,
+        "successful_proofs": 0,
+        "elapsed_ms": 12733,
+        "failure": "missing-business-result",
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [],
+        "audit": [
+          {
+            "outcome": "authorized",
+            "n": 1
+          },
+          {
+            "outcome": "denied",
+            "n": 1
+          }
+        ],
+        "jobs": [],
+        "success": false
+      },
+      {
+        "id": "backtest",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 0,
+        "successful_proofs": 0,
+        "elapsed_ms": 11722,
+        "failure": "missing-business-result",
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 1
+          }
+        ],
+        "domain_calls": [],
+        "audit": [
+          {
+            "outcome": "authorized",
+            "n": 1
+          },
+          {
+            "outcome": "denied",
+            "n": 1
+          }
+        ],
+        "jobs": [],
+        "success": false
+      },
+      {
+        "id": "ml",
+        "submitted": true,
+        "persisted": true,
+        "completed_results": 0,
+        "successful_proofs": 0,
+        "elapsed_ms": 13823,
+        "failure": "missing-business-result",
+        "tools": [
+          {
+            "tool": "byq_agent_audit",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 3
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "denied",
+            "count": 1
+          },
+          {
+            "tool": "byq_agent_authorize",
+            "status": "settled",
+            "outcome": "settled",
+            "count": 2
+          }
+        ],
+        "domain_calls": [],
+        "audit": [
+          {
+            "outcome": "approval_required",
+            "n": 2
+          }
+        ],
+        "jobs": [],
+        "success": false
+      }
+    ]
+  }
+}

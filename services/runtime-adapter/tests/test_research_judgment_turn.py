@@ -114,7 +114,7 @@ def test_stage_judgment_entry_admits_runs_and_submits_server_derived_values():
     def transport(url, payload, headers, timeout):
         calls.append({"url": url, "payload": payload, "headers": headers})
         if url.endswith("/admit"):
-            return {"call_identity": "turn-1", "call_index": 1, "model_call_limit": 2,
+            return {"call_identity": "turn-1", "call_index": 1, "model_call_limit": None,
                     "stage": "backtest_analysis", "stage_input": {"stage": "backtest_analysis"}}
         return {"schema_version": "research-judgment-result-receipt.v1",
                 "progress": {"continue": False}}

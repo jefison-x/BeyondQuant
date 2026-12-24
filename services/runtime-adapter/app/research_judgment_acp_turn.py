@@ -18,7 +18,9 @@ import hashlib
 import json
 import re
 import time
+import threading
 import uuid
+import httpx
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,7 +67,8 @@ class JudgmentRunnerStart:
     proxy_token: str = field(repr=False)
     overlay_b64: str
     expected_cwd: str
-    deadline_at_ms: int
+    deadline_at_ms: int | None
+    no_progress_seconds: int | None = None
 
 
 def _admitted_begin(begin: object) -> dict:
@@ -103,16 +106,25 @@ def judgment_runner_scope(begin: dict) -> dict:
     }
 
 
+def _judgment_runtime_tools(tools: object) -> list[str]:
+    """Exclude the generic agent context notification from the judgment surface."""
+    if (not isinstance(tools, list) or not tools
+            or any(not isinstance(tool, str) or not tool for tool in tools)
+            or len(set(tools)) != len(tools)):
+        raise ResearchJudgmentError("judgment stage allowed tools are required")
+    selected = [tool for tool in tools if tool != "byq_agent_context"]
+    if not selected:
+        raise ResearchJudgmentError("judgment stage allowed tools are required")
+    return selected
+
+
 def build_judgment_root_prompt(begin: dict) -> str:
-    """Build the dedicated five-read-only-tool root prompt for one admitted call."""
+    """Build the dedicated read-only root prompt for one admitted call."""
 
     checked = _admitted_begin(begin)
     stage_input = checked.get("stage_input")
-    tools = stage_input.get("allowed_tools") if isinstance(stage_input, dict) else None
-    if (not isinstance(tools, list) or not tools
-            or any(not isinstance(tool, str) or not tool for tool in tools)):
-        raise ResearchJudgmentError("judgment stage allowed tools are required")
-    bounded = json.dumps(stage_input, ensure_ascii=False, sort_keys=True)
+    tools = _judgment_runtime_tools(stage_input.get("allowed_tools") if isinstance(stage_input, dict) else None)
+    bounded = json.dumps({**stage_input, "allowed_tools": tools}, ensure_ascii=False, sort_keys=True)
     listed = ", ".join(f"`{tool}`" for tool in tools)
     return (
         "You are the dedicated BYQ research-judgment root. The bounded stage input "
@@ -187,17 +199,42 @@ def judgment_runner_environment(begin: dict, *, mcp_url: str,
 
 def judgment_runner_overlay_b64(profile: AcpJudgmentProviderProfile, *,
                                 proxy_base_url: str,
-                                provider_session_id: str) -> str:
+                                provider_session_id: str,
+                                guard_path: str | None = None,
+                                allowed_tools: list[str] | None = None) -> str:
     """Encode the single-route private provider overlay from a built profile."""
 
     if not isinstance(profile, AcpJudgmentProviderProfile):
         raise ResearchJudgmentError("built ACP provider profile is required")
     public = profile.public
+    output_cap = public["limits"]["max_output_tokens"]
+    if public.get("schema_version") == "byq-acp-judgment-provider-profile.v2":
+        from packages.contracts.product_turn_request import product_turn_execution_output_cap
+        output_cap = product_turn_execution_output_cap(public["execution_settings"]["options"])
     overlay = private_provider_overlay(
         route_name=public["provider_route"], model=public["model"],
         proxy_base_url=proxy_base_url,
-        max_output_tokens=public["limits"]["max_output_tokens"],
+        max_output_tokens=output_cap,
         provider_session_id=provider_session_id)
+    if public.get("schema_version") == "byq-acp-judgment-provider-profile.v2":
+        if (not isinstance(guard_path, str) or not guard_path.startswith("/")):
+            raise ResearchJudgmentError("judgment tool guard scope is required")
+        allowed_tools = _judgment_runtime_tools(allowed_tools)
+        settings = public["execution_settings"]
+        guard = {
+            "schema_version": "byq-judgment-tool-guard.v1",
+            "root_run_id": public["root_run_id"], "call_identity": public["call_identity"],
+            "options_revision": settings["revision"],
+            "max_tool_calls": settings["options"]["max_tool_calls"],
+            "allowed_tools": allowed_tools, "journal_path": guard_path,
+        }
+        canonical = json.dumps(guard, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        guard["profile_sha256"] = hashlib.sha256(canonical.encode()).hexdigest()
+        overlay.append({"insert": [{
+            "id": "byq-judgment-tool-guard",
+            "name": "file:///opt/byq/runtime/byq-judgment-tool-guard.js",
+            "config": guard,
+        }]})
     raw = json.dumps(overlay, sort_keys=True, separators=(",", ":"),
                      ensure_ascii=True, allow_nan=False).encode("utf-8")
     return base64.b64encode(raw).decode("ascii")
@@ -323,12 +360,79 @@ class IsolatedJudgmentAcpDriver:
         if cancelled():
             raise ResearchJudgmentError("ACP judgment root prompt was cancelled")
         prepared = self._compatibility.prepare_prompt(harness, native)
-        finish = self._compatibility.run_prepared_prompt(prepared, prompt, on_notification)
+        timeout = getattr(getattr(transport, "_start", None), "no_progress_seconds", None)
+        stopped, expired, cancelled_while_waiting = (
+            threading.Event(), threading.Event(), threading.Event())
+        watcher = None
+        if timeout is not None or cancel_event is not None:
+            transport.begin_activity_tracking(native)
+
+            def watch():
+                while not stopped.is_set():
+                    if cancelled():
+                        cancelled_while_waiting.set()
+                        transport.cancel_active_turn()
+                        return
+                    remaining = (None if timeout is None else
+                                 timeout - (time.monotonic() - transport.last_activity_at))
+                    if remaining is not None and remaining <= 0:
+                        expired.set()
+                        # The isolated runner owns the process and supplies the
+                        # signed cleanup fence when cancellation completes.
+                        transport.cancel_active_turn()
+                        return
+                    interval = 0.1 if cancel_event is not None else 3600.0
+                    stopped.wait(interval if remaining is None else min(remaining, interval))
+
+            watcher = threading.Thread(target=watch, name="byq-judgment-no-progress", daemon=True)
+            watcher.start()
+        try:
+            try:
+                finish = self._compatibility.run_prepared_prompt(prepared, prompt, on_notification)
+            except Exception as error:
+                if cancelled_while_waiting.is_set() or cancelled():
+                    raise ResearchJudgmentError("ACP judgment root prompt was cancelled") from error
+                if expired.is_set() or (timeout is not None and
+                                    time.monotonic() - transport.last_activity_at >= timeout):
+                    raise ResearchJudgmentError(
+                        "ACP judgment root exceeded its no-progress limit") from error
+                raise
+            if cancelled_while_waiting.is_set() or cancelled():
+                raise ResearchJudgmentError("ACP judgment root prompt was cancelled")
+            if expired.is_set() or (timeout is not None and
+                                    time.monotonic() - transport.last_activity_at >= timeout):
+                raise ResearchJudgmentError("ACP judgment root exceeded its no-progress limit")
+        finally:
+            stopped.set()
+            if watcher is not None:
+                watcher.join(timeout=1.0)
         return finish, output
 
     def close(self, transport: object) -> str | None:
         transport.close()
         return process_fence_digest(getattr(transport, "_cleanup_exit", None))
+
+
+def _load_judgment_execution_settings(backend_url, authority_headers, begin, timeout):
+    from .research_judgment_acp_provider_profile import validate_judgment_settings
+    root = begin["root"]
+    owner, workspace = root["owner_principal"], root["workspace_id"]
+    headers = {str(k).lower(): v for k, v in (authority_headers or {}).items()}
+    authorization = headers.get("authorization")
+    if (not isinstance(authorization, str) or not authorization.startswith("Bearer ")
+            or not authorization.removeprefix("Bearer ")
+            or headers.get("x-byq-owner-principal") != owner
+            or headers.get("x-byq-workspace-id") != workspace
+            or headers.get("x-byq-runtime-boot-id") != root["runtime_boot_id"]):
+        raise ResearchJudgmentError("trusted judgment execution settings scope is unavailable")
+    # The Backend resolves the account from the authenticated owner/workspace.
+    response = httpx.get(
+        backend_url.rstrip("/") + "/v1/users/agent-execution-options",
+        headers={"Authorization": authorization, "X-BYQ-Owner-Principal": owner,
+                 "X-BYQ-Workspace-ID": workspace},
+        timeout=min(timeout, 2.0), follow_redirects=False)
+    response.raise_for_status()
+    return validate_judgment_settings(response.json(), owner)
 
 
 def run_judgment_acp_root(*, task_id: str, call_identity: str, attempt: str,
@@ -338,6 +442,7 @@ def run_judgment_acp_root(*, task_id: str, call_identity: str, attempt: str,
                           session_root: str = DEFAULT_JUDGMENT_SESSION_ROOT,
                           now_ms: int | None = None, timeout: float = 8.0,
                           begin_fn=None, register_fn=None, transport_http=None,
+                          authority_headers: dict | None = None,
                           prompt_builder=build_judgment_root_prompt,
                           cancel_intent_receipt: dict | None = None,
                           cancel_event=None) -> dict:
@@ -357,8 +462,18 @@ def run_judgment_acp_root(*, task_id: str, call_identity: str, attempt: str,
                      call_identity=call_identity, attempt=attempt,
                      headers=trusted_headers, transport=transport_http, timeout=timeout)
     journal.record_begin(begin)
-    profile = build_provider_profile(begin, resolution, request_started_at_ms=now)
-    journal.record_provider_profile(profile)
+    # Resolve the current account preference after Backend has admitted this exact root.
+    try:
+        settings = _load_judgment_execution_settings(backend_url, authority_headers, begin, timeout)
+        profile = build_provider_profile(begin, resolution, request_started_at_ms=now, execution_settings=settings)
+        journal.record_provider_profile(profile)
+    except Exception:
+        # Admission already happened, but no runner or prompt has been started.
+        _settle(journal=journal, begin=begin, fence=None, backend_url=backend_url,
+                task_id=task_id, trusted_headers=trusted_headers,
+                transport_http=transport_http, timeout=timeout,
+                cancel_intent_receipt=cancel_intent_receipt)
+        raise
 
     transport = None
     fence: str | None = None
@@ -405,11 +520,19 @@ def run_judgment_acp_root(*, task_id: str, call_identity: str, attempt: str,
         if result is not None:
             _record_turn_diagnostic(journal, finish=finish, error=None,
                                     result_failure="none")
-            return _commit_result(
-                journal=journal, begin=begin, binding=journal.snapshot()["binding"],
-                native=native, result=result, backend_url=backend_url,
-                task_id=task_id, trusted_headers=trusted_headers,
-                transport_http=transport_http, timeout=timeout)
+            try:
+                return _commit_result(
+                    journal=journal, begin=begin, binding=journal.snapshot()["binding"],
+                    native=native, result=result, backend_url=backend_url,
+                    task_id=task_id, trusted_headers=trusted_headers,
+                    transport_http=transport_http, timeout=timeout)
+            except _control.JudgmentResultRevoked as revoked:
+                if fence is None:
+                    raise AcpJudgmentOutcomeUnknown("late judgment lacks a proven cleanup fence") from revoked
+                return _settle(
+                    journal=journal, begin=begin, fence=fence, backend_url=backend_url,
+                    task_id=task_id, trusted_headers=trusted_headers, transport_http=transport_http,
+                    timeout=timeout, cancel_intent_receipt=revoked.cancellation_receipt)
 
     _record_turn_diagnostic(journal, finish=finish, error=failure,
                             result_failure=result_failure)
@@ -451,6 +574,26 @@ def _commit_result(*, journal, begin, binding, native, result, backend_url,
         headers=trusted_headers, transport=transport_http, timeout=timeout)
     journal.record_terminal_receipt(terminal)
     return {"status": "completed", "result_receipt": receipt, "terminal": terminal}
+
+
+def _settlement_usage(attempts):
+    """Only publish a complete sum. Journal input and cache fields are disjoint."""
+    if not isinstance(attempts, list) or not attempts:
+        return {"status": "unknown"}
+    inputs = outputs = 0
+    for index, row in enumerate(attempts, 1):
+        if not isinstance(row, dict) or row.get("phase") != "completed" or row.get("index") != index:
+            return {"status": "unknown"}
+        counts = [row.get("actual_" + name + "_tokens") for name in
+                  ("input", "cache_read", "cache_write", "output")]
+        if any(type(count) is not int or count < 0 for count in counts):
+            return {"status": "unknown"}
+        inputs += sum(counts[:3])
+        outputs += counts[3]
+    if inputs + outputs > 2**63 - 1:
+        return {"status": "unknown"}
+    return {"status": "known", "input_tokens": inputs, "output_tokens": outputs,
+            "total_tokens": inputs + outputs}
 
 
 def _settle(*, journal, begin, fence, backend_url, task_id, trusted_headers,
@@ -504,7 +647,7 @@ def _settle(*, journal, begin, fence, backend_url, task_id, trusted_headers,
         "provider_attempt": provider_attempt, "provider_attempt_sha256": provider_digest,
         "process_fence": "stopped" if fence is not None else "unproven",
         "process_fence_sha256": fence,
-        "known_usage": {"status": "unknown"},
+        "known_usage": _settlement_usage(snapshot.get("provider_attempts")),
         "cancellation_intent_receipt": cancel_intent_receipt,
     }
     request = _control.settlement_request(
@@ -545,9 +688,9 @@ def recover_judgment_acp_root(*, journal, backend_url: str, task_id: str,
     if not isinstance(snapshot, dict):
         return {"status": "none"}
     phase = snapshot.get("phase")
-    if phase in {"terminal_closed", "result_committed"}:
+    if phase == "terminal_closed":
         return {"status": "already_terminal", "phase": phase}
-    if phase == "result_prepared":
+    if phase in {"result_prepared", "result_committed"}:
         raise AcpJudgmentOutcomeUnknown(
             "result-prepared judgment root requires exact Backend reconciliation")
     if phase != "prompt_may_have_dispatched":
@@ -585,7 +728,7 @@ def build_judgment_runner_start(begin: dict, profile: AcpJudgmentProviderProfile
         raise ResearchJudgmentError("built ACP provider profile is required")
     public = profile.public
     deadline_at_ms = public["limits"]["deadline_at_ms"]
-    if type(deadline_at_ms) is not int or deadline_at_ms <= 0:
+    if deadline_at_ms is not None and (type(deadline_at_ms) is not int or deadline_at_ms <= 0):
         raise ResearchJudgmentError("ACP judgment provider deadline is invalid")
     scope = judgment_runner_scope(begin)
     # The OpenCode route requires the exact routing header; derive it
@@ -602,7 +745,12 @@ def build_judgment_runner_start(begin: dict, profile: AcpJudgmentProviderProfile
         proxy_token=proxy_token,
         overlay_b64=judgment_runner_overlay_b64(
             profile, proxy_base_url=proxy_base_url,
-            provider_session_id=provider_session_id),
+            provider_session_id=provider_session_id,
+            guard_path=str(Path(judgment_expected_cwd(scope, session_root=session_root))
+                           / "judgment-tool-guard.jsonl"),
+            allowed_tools=begin.get("stage_input", {}).get("allowed_tools")),
         expected_cwd=judgment_expected_cwd(scope, session_root=session_root),
         deadline_at_ms=deadline_at_ms,
+        no_progress_seconds=public.get("execution_settings", {}).get("options", {}).get(
+            "max_no_progress_seconds"),
     )

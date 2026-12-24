@@ -1,0 +1,39 @@
+2026-12-24 offline qualification
+bash docs/evidence/adr-0133/a3/restart-training.sh
+PASS restarted Gateway with Adapter and model runner stopped
+TRAINING_USAGE {"input_tokens": 32, "output_tokens": 20, "cache_read_tokens": 8, "cache_write_tokens": 0, "reasoning_tokens": 0, "model_calls": 4, "unknown_usage_calls": 0, "unverified_usage_roots": 0, "unclassified_input_tokens": 0}
+PROMPT_ATTEMPT other
+AUTO_PROMPT other
+PASS original conversation, exact approval, one completed training and validated artifacts
+PASS only four initial model requests, no requests after approval
+bash docs/evidence/adr-0133/domain-flows/ml_approval_run.sh
+PASS policy denial after approval prevents dispatch before restoration
+PASS approved ML dispatch: no Adapter, denied invalid scopes, three concurrent deliveries, lost ACK and replay
+PASS confirmed business receipt repairs uncommitted approval status without re-execution
+PASS automatic domain contract probe: one training run, confirmed watch, validated model
+bash docs/evidence/adr-0133/restart-approval/run.sh
+PASS no replay of pre-upgrade claimed model turn
+PASS accepted before acknowledgement, both processes restarted, original root backfilled, zero extra model calls
+bash docs/evidence/adr-0133/domain-flows/backtest-auto-run.sh
+PASS signed explicit intent, approval wake, real signal and backtest workers, restart, one job
+.PASS create allowed, execute denied and later revoked, no backtest
+5 passed, 1 warning in 30.54s
+Gateway pytest test_chat_admission.py test_task_continuation_delivery.py test_product_api.py
+247 passed, 1 warning in 1.25s
+bash docs/evidence/adr-0133/business-probe.sh regression
+42 passed, 1 warning in 141.81s (0:02:21)
+bash docs/evidence/adr-0133/a3/run.sh --five --a4-upgrade
+PASS Chrome opened original conversation while repair pending
+PASS Gateway collected actual rc2 release and retained original registration
+PASS Chrome opened original conversation while repair pending
+PASS Data Worker main loop imported one synthetic daily response and settled verified demand
+POST 503
+PASS pending receipt held, unavailable Adapter preserved unsent follow-up
+READY
+POST 202
+PASS delayed waiting receipt delivered after hint removal
+PASS manual follow-up, late receipt, draft, order and reload
+PASS durable reattachment and ACK before automatic read
+PASS Gateway timer submitted one prompt and the original continuation settled
+PASS one verified answer persisted for the original data demand
+PASS one submission, claim, bind and daily read; two AgentRuns, authorizations and audits, six settled ingresses
