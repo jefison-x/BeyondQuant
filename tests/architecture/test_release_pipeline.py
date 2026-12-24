@@ -379,6 +379,21 @@ def repository_image_ids(receipt):
 
 
 class ReleasePipelineTests(unittest.TestCase):
+    def test_unified_runtime_tree_is_copied_once_after_small_layers(self):
+        dockerfile = (ROOT / 'services/acp_unified/Dockerfile').read_text()
+        runtime = 'COPY --from=official-dsh /opt/dsh-runtime /opt/dsh-runtime'
+        self.assertEqual(dockerfile.count(runtime), 1)
+        before, after = dockerfile.split(runtime)
+        self.assertIn('chmod -R a-w /opt/dsh-runtime', before)
+        self.assertIn('chmod -R a-w /app /opt/byq', before)
+        # The scanner merges each subsequent filesystem layer. Only allow the
+        # final root-mode correction and identity readback after the large COPY.
+        self.assertEqual(re.findall(r'^(COPY|ADD|RUN|FROM) ', after, re.M), ['RUN'])
+        self.assertIn('chmod a-w /opt/dsh-runtime', after)
+        self.assertIn('cat /opt/dsh-runtime/.byq-source-commit', after)
+        self.assertIn('sha256sum /opt/dsh-runtime/pnpm-lock.yaml', after)
+        self.assertIn('USER byq', after)
+
     def test_oci_handoff_binds_store_ids_config_layers_and_all_role_aliases(self):
         import tempfile
         ids = image_ids()
@@ -1397,6 +1412,13 @@ class ReleasePipelineTests(unittest.TestCase):
         # non-ACP service keeps its own repository.
         self.assertEqual(len(pushes), len(images.SERVICES) - len(images.ACP_ROLE_SERVICES) + 1)
         self.assertEqual(len(syfts), len(images.SERVICES) - len(images.ACP_ROLE_SERVICES) + 1)
+        # Scan each complete Docker image with the default catalogers. No
+        # file filters, package exclusions or directory-only substitutes.
+        for command in syfts:
+            self.assertEqual(len(command), 4)
+            self.assertTrue(command[1].startswith('docker:'))
+            self.assertEqual(command[2], '-o')
+            self.assertTrue(command[3].startswith('spdx-json='))
         acp_pushes = [call for call in pushes if images.ACP_UNIFIED_SERVICE in call[2]]
         self.assertEqual(len(acp_pushes), 1, pushes)
         self.assertEqual(

@@ -191,8 +191,6 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.acp-candidate.lo
        fastapi==0.116.1 httpx==0.28.1 'uvicorn[standard]==0.35.0' pytest==9.0.3 \
     && pip check
 
-COPY --from=official-dsh /opt/dsh-runtime /opt/dsh-runtime
-
 # Adapter application and its contracts (only the adapter executes these).
 COPY services/runtime-adapter/app ./app
 COPY packages/contracts ./packages/contracts
@@ -226,17 +224,6 @@ COPY packages/contracts/continuation_request.py /opt/byq/acp_product_runner/pack
 COPY services/acp_unified/entrypoint.sh /usr/local/bin/byq-acp-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/byq-acp-entrypoint.sh
 
-# Fixed official DSH source/lock and profile/identity readback for all roles.
-RUN test -x /usr/local/bin/node \
-    && test -f /opt/dsh-runtime/apps/cli/lib/bin.js \
-    && test "$(cat /opt/dsh-runtime/.byq-source-commit)" = "$BYQ_DSH_BUILD_SOURCE_COMMIT" \
-    && test "$(sha256sum /opt/dsh-runtime/pnpm-lock.yaml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_PNPM_LOCK_SHA256" \
-    && test "$(sha256sum /opt/byq/profiles/byq-product.patch.yml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_PROFILE_SHA256" \
-    && test "$(sha256sum /opt/byq/profiles/byq-product.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_PROFILE_IDENTITY_SHA256" \
-    && test "$(sha256sum /opt/byq/releases/deployment.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_RELEASE_IDENTITY_SHA256" \
-    && test "$(sha256sum /opt/byq/profiles/byq-research-judgment.patch.yml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_SHA256" \
-    && test "$(sha256sum /opt/byq/profiles/byq-research-judgment.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_IDENTITY_SHA256"
-
 # Users/groups and every role's fixed runtime directories. The runners re-assert
 # their own volume perms at startup as root PID 1; the read-only container rootfs
 # only needs these paths to exist with a safe default.
@@ -264,8 +251,21 @@ RUN groupadd --system --gid 10002 byq \
     && chmod 0710 /run/byq-acp-product-runner \
     && chmod 1777 /tmp \
     && chown -R root:root /app /opt/byq \
-    && chmod -R a-w /app /opt/byq \
-    && chmod a-w /opt/dsh-runtime
+    && chmod -R a-w /app /opt/byq
+
+# Keep the largest tree last. Layer-aware SBOM tools can otherwise copy the
+# entire pnpm file index for every small application layer above this one.
+COPY --from=official-dsh /opt/dsh-runtime /opt/dsh-runtime
+# Fixed official DSH source/lock and profile/identity readback for all roles.
+RUN chmod a-w /opt/dsh-runtime && test -x /usr/local/bin/node \
+    && test -f /opt/dsh-runtime/apps/cli/lib/bin.js \
+    && test "$(cat /opt/dsh-runtime/.byq-source-commit)" = "$BYQ_DSH_BUILD_SOURCE_COMMIT" \
+    && test "$(sha256sum /opt/dsh-runtime/pnpm-lock.yaml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_PNPM_LOCK_SHA256" \
+    && test "$(sha256sum /opt/byq/profiles/byq-product.patch.yml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_PROFILE_SHA256" \
+    && test "$(sha256sum /opt/byq/profiles/byq-product.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_PROFILE_IDENTITY_SHA256" \
+    && test "$(sha256sum /opt/byq/releases/deployment.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_ADAPTER_RELEASE_IDENTITY_SHA256" \
+    && test "$(sha256sum /opt/byq/profiles/byq-research-judgment.patch.yml | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_SHA256" \
+    && test "$(sha256sum /opt/byq/profiles/byq-research-judgment.identity.json | cut -d ' ' -f1)" = "$BYQ_DSH_BUILD_JUDGMENT_RUNNER_PROFILE_IDENTITY_SHA256"
 
 # Default to the unprivileged byq identity, matching the accepted per-role
 # adapter Dockerfile (USER byq, uid/gid 10002). The product/judgment root PID-1
