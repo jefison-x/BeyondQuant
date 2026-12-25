@@ -30,8 +30,10 @@ def inventories(root=ROOT):
     python = []
     sources = sorted(root.glob("services/*/pyproject.toml"))
     for path in sources:
-        project = tomllib.loads(path.read_text())["project"]
+        manifest = tomllib.loads(path.read_text())
+        project = manifest["project"]
         groups = {"runtime": project.get("dependencies", []), **project.get("optional-dependencies", {})}
+        groups["build-declaration"] = manifest["build-system"]["requires"]
         for group, requirements in groups.items():
             for requirement in sorted(requirements):
                 python.append({"source": path.relative_to(root).as_posix(), "group": group, "requirement": requirement})

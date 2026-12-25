@@ -58,3 +58,14 @@ class PublicationLicenseTests(unittest.TestCase):
         adr = (ROOT / "docs/architecture/adr/ADR-0058-dsh-release-bundles-and-compatibility.md").read_text()
         self.assertIn("Status: Accepted", adr)
         self.assertIn("仍不包含生产部署、正式版本切换或付费模型测试", adr)
+
+    def test_python_inventory_includes_service_build_requirements(self):
+        import tomllib
+
+        inventory = json.loads((ROOT / "docs/legal/python-dependency-inventory.json").read_text())
+        actual = {(item["source"], item["requirement"]) for item in inventory["dependencies"]
+                  if item["group"] == "build-declaration" and item["source"].endswith("pyproject.toml")}
+        expected = {(path.relative_to(ROOT).as_posix(), requirement)
+                    for path in ROOT.glob("services/*/pyproject.toml")
+                    for requirement in tomllib.loads(path.read_text())["build-system"]["requires"]}
+        self.assertEqual(actual, expected)

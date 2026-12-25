@@ -124,7 +124,7 @@ class DependabotTests(unittest.TestCase):
         self.assertTrue(self.evaluate())
 
     def test_owner_can_refresh_inventory_but_unrelated_commits_still_block(self):
-        self.files.append({"filename": policy.INVENTORY, "status": "modified"})
+        self.files.append({"filename": policy.NPM_INVENTORY, "status": "modified"})
         self.pr.update(changed_files=2, commits=2)
         owner = copy.deepcopy(self.commit)
         self.commit["sha"] = "c" * 40
@@ -136,3 +136,26 @@ class DependabotTests(unittest.TestCase):
         self.assertEqual(check(), [])
         owner["author"]["login"] = "someone"
         self.assertTrue(check())
+
+    def test_pip_group_is_limited_to_python_declarations_and_its_inventory(self):
+        paths = [p.relative_to(ROOT).as_posix() for p in sorted(ROOT.glob("services/*/pyproject.toml"))]
+        self.pr["head"]["ref"] = "dependabot/pip/services/backend/python-security"
+        self.files = [{"filename": p, "status": "modified"} for p in paths]
+        self.pr["changed_files"] = len(paths)
+        self.assertEqual(self.evaluate(), [])
+        self.files.append({"filename": "docs/legal/python-dependency-inventory.json", "status": "modified"})
+        self.pr["changed_files"] += 1
+        self.assertEqual(self.evaluate(), [])
+        for path in ("services/backend/app/main.py", "services/other/pyproject.toml",
+                     "services/mcp/package.json", "docs/legal/npm-license-inventory.json"):
+            with self.subTest(path=path):
+                self.files[-1]["filename"] = path
+                self.assertTrue(self.evaluate())
+        self.files = self.files[:1]
+        self.pr["changed_files"] = 1
+        self.pr["head"]["ref"] = "dependabot/npm_and_yarn/security"
+        self.assertTrue(self.evaluate())
+        self.pr["head"]["ref"] = "dependabot/pip/services/backend/setuptools-84.1.0"
+        self.assertEqual(self.evaluate(), [])
+        self.review["body"] = ""
+        self.assertTrue(self.evaluate())

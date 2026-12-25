@@ -43,6 +43,11 @@
       "requirement": "pytest==9.0.3"
     },
     {
+      "source": "services/backend/pyproject.toml",
+      "group": "build-declaration",
+      "requirement": "setuptools==84.1.0"
+    },
+    {
       "source": "services/gateway/pyproject.toml",
       "group": "runtime",
       "requirement": "fastapi==0.116.1"
@@ -66,6 +71,11 @@
       "source": "services/gateway/pyproject.toml",
       "group": "test",
       "requirement": "pytest==9.0.3"
+    },
+    {
+      "source": "services/gateway/pyproject.toml",
+      "group": "build-declaration",
+      "requirement": "setuptools==84.1.0"
     },
     {
       "source": "services/runtime-adapter/pyproject.toml",
@@ -96,6 +106,11 @@
       "source": "services/runtime-adapter/pyproject.toml",
       "group": "test",
       "requirement": "pytest==9.0.3"
+    },
+    {
+      "source": "services/runtime-adapter/pyproject.toml",
+      "group": "build-declaration",
+      "requirement": "setuptools==84.1.0"
     },
     {
       "source": "services/signal-sandbox/pyproject.toml",
@@ -136,6 +151,11 @@
       "source": "services/signal-sandbox/pyproject.toml",
       "group": "runtime",
       "requirement": "uvicorn[standard]==0.35.0"
+    },
+    {
+      "source": "services/signal-sandbox/pyproject.toml",
+      "group": "build-declaration",
+      "requirement": "setuptools==84.1.0"
     },
     {
       "source": "services/acp_unified/Dockerfile",
