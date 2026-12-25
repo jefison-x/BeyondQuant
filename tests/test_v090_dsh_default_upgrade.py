@@ -19,6 +19,7 @@ SNAPSHOT_FILES = {
     "config/dsh/releases/dsh-0.1.5rc1.json": "promotion-snapshot.release.json",
     "config/dsh/generated/deployment.identity.json": "promotion-snapshot.identity.json",
     "services/runtime-adapter/Dockerfile.post-u8-candidate": "promotion-snapshot.Dockerfile",
+    "services/runtime-adapter/pyproject.toml": "promotion-snapshot.pyproject.toml.archive",
     "scripts/dsh/build_revision.py": "promotion-snapshot.build_revision.py",
     "services/runtime-adapter/app/compat/__init__.py": "promotion-snapshot.compat-init.py",
 }
