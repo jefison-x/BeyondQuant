@@ -1,5 +1,5 @@
 version: 2
-# Security updates only. Keep each independently installed npm tree reviewable.
+# Group security updates only. Version upgrades use separate qualification.
 updates:
   - package-ecosystem: npm
     directories:
@@ -14,6 +14,20 @@ updates:
     open-pull-requests-limit: 0
     groups:
       npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+  - package-ecosystem: pip
+    directories:
+      - /services/backend
+      - /services/gateway
+      - /services/runtime-adapter
+      - /services/signal-sandbox
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      python-security:
         applies-to: security-updates
         patterns:
           - "*"

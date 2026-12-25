@@ -24,7 +24,10 @@ NPM_DIRS = ("apps/frontend", "services/mcp", "deploy/feedback-hub-cloudflare",
             "scripts/d15/harness", "scripts/d15/subagent", "scripts/d15/terminal")
 NPM_FILES = {f"{directory}/{name}" for directory in NPM_DIRS
              for name in ("package.json", "package-lock.json")}
-INVENTORY = "docs/legal/npm-license-inventory.json"
+NPM_INVENTORY = "docs/legal/npm-license-inventory.json"
+PIP_FILES = {f"services/{service}/pyproject.toml"
+             for service in ("backend", "gateway", "runtime-adapter", "signal-sandbox")}
+PIP_INVENTORY = "docs/legal/python-dependency-inventory.json"
 
 
 def dependabot(identity):
@@ -35,9 +38,15 @@ def dependabot(identity):
 def check_dependency_update(pr, commits, files):
     # This narrow route covers machine-generated dependency metadata only.
     head = pr["head"]
-    if ((head.get("repo") or {}).get("full_name") != REPOSITORY
-            or not head.get("ref", "").startswith("dependabot/npm_and_yarn/")):
-        return ["Dependabot must originate from the upstream npm branch"]
+    if (head.get("repo") or {}).get("full_name") != REPOSITORY:
+        return ["Dependabot must originate from the upstream repository"]
+    ref = head.get("ref", "")
+    if ref.startswith("dependabot/npm_and_yarn/"):
+        manifests, inventory = NPM_FILES, NPM_INVENTORY
+    elif ref.startswith("dependabot/pip/"):
+        manifests, inventory = PIP_FILES, PIP_INVENTORY
+    else:
+        return ["unsupported Dependabot ecosystem"]
     if (not commits or len(commits) != pr.get("commits") or commits[-1].get("sha") != head["sha"]
             or not dependabot(commits[0].get("author") or {})):
         return ["incomplete or unexpected Dependabot history"]
@@ -48,9 +57,9 @@ def check_dependency_update(pr, commits, files):
                 or commit["commit"].get("verification", {}).get("verified") is not True):
             return ["verified Dependabot or maintainer commits required"]
     paths = {item["filename"] for item in files or []}
-    if (not paths.intersection(NPM_FILES) or paths - NPM_FILES - {INVENTORY}
+    if (not paths.intersection(manifests) or paths - manifests - {inventory}
             or len(paths) != pr.get("changed_files") or any(f["status"] != "modified" for f in files)):
-        return ["expected only modified npm manifests, locks and license inventory"]
+        return ["expected modified dependency files and matching inventory for one ecosystem"]
     return []
 
 

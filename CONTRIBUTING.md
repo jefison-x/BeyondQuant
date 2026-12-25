@@ -41,14 +41,16 @@ GitHub Issue。不要附上密码、Token、完整对话、真实账户、数据
 
 ## Dependabot 安全更新
 
-六个 npm 目录按安全更新分组，常规版本升级仍走专项资格验证。第三方包仍按原许可使用。
-只有本仓库 `dependabot/npm_and_yarn/` 分支中由 GitHub Dependabot 发起的元数据变更
+六个 npm 目录和四个 Python 服务分别按生态分组处理安全更新，常规版本升级仍走专项资格验证。第三方包仍按原许可使用。
+只有本仓库 `dependabot/npm_and_yarn/` 或 `dependabot/pip/` 分支中由 GitHub Dependabot 发起的元数据变更
 适用此流程。首个提交须来自 Dependabot，后续仅接受它或维护者的 GitHub 已验证提交。
-只允许修改已有 npm 清单、锁文件及生成的 npm 许可清单。机器人不能签署 CLA。
+npm 分支只允许修改已有 npm 清单、锁文件和生成的 npm 许可清单。pip 分支限于
+backend、gateway、runtime-adapter、signal-sandbox 的 `pyproject.toml` 及生成的
+Python 依赖清单。禁止跨生态混改。机器人不能签署 CLA。
 
 1. 维护者核对上游公告、包来源、完整性、许可、安装脚本和锁差异。不得混入人工源码。
    在隔离工作树运行 `python3 scripts/ci/license-inventory.py`，如有变化，维护者在同分支
-   以已验证签名提交生成的 npm 清单。核对 D15 的 DSH 版本与历史复现边界。
+   以已验证签名提交对应生态的清单。Python 更新须核对构建依赖，并验证受影响服务的构建和测试。核对 D15 的 DSH 版本与历史复现边界。
 2. 核对最终提交并完成上述审查后，维护者在该提交的 GitHub **Approve** 审查正文
    单独写一行 `BYQ dependency provenance reviewed`。普通评论无效。
    使用 GitHub 连接器预检时，证据中的 `files` 须包含该 PR 所有分页的文件记录，保留 `filename` 和 `status`。

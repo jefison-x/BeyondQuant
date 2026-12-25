@@ -40,7 +40,7 @@ class DependencySecurityTests(unittest.TestCase):
             self.assertEqual(len(matches), 1, path)
             setuptools_versions.extend(matches)
         self.assertEqual(len(set(setuptools_versions)), 1)
-        self.assertGreaterEqual(_version_tuple(setuptools_versions[0]), (83, 0, 0))
+        self.assertGreaterEqual(_version_tuple(setuptools_versions[0]), (84, 1, 0))  # GHSA-xmj3-9gf7-h52w
 
         pytest_versions = []
         for path in projects[:3]:
