@@ -24,9 +24,11 @@ import {
 const command = JSON.parse(process.argv[2] ?? '{}')
 const { root, id } = command
 
-async function holdForever() {
+async function holdForever(handle) {
   await new Promise(() => {
-    setInterval(() => {}, 1 << 30)
+    // The pending promise has no external owner. Root the handle in the
+    // live timer so GC cannot release the write lease before SIGKILL.
+    setInterval(() => {}, 1 << 30, handle)
   })
 }
 
@@ -56,14 +58,14 @@ async function main() {
         await closeBackend(ctx)
         return
       }
-      await holdForever()
+      await holdForever(handle)
       return
     }
     case 'hold-write': {
       const handle = await persistence.open(id, 'write')
       const slice = await handle.read(0)
       jsonLine({ cmd: 'hold-write', opened: true, session_id: String(handle.id), events: slice.events.length })
-      await holdForever()
+      await holdForever(handle)
       return
     }
     case 'resume-write': {

@@ -73,3 +73,22 @@ class ConnectorGate(unittest.TestCase):
                 obj[last] = value
                 with self.assertRaises(ValueError):
                     self.check(data)
+
+    def test_dependabot_requires_complete_files_and_stable_identity(self):
+        data = evidence()
+        bot = {"login": "dependabot[bot]", "type": "Bot", "id": 49699333}
+        for key in ("pr", "final_pr"):
+            data[key].update(user=bot, changed_files=1)
+            data[key]["head"]["ref"] = "dependabot/npm_and_yarn/services/mcp/update"
+        data["commits"][0].update(author=bot, commit={"verification": {"verified": True}})
+        data["reviews"] = [{"user": {"login": "jefison-x", "type": "User"}, "state": "APPROVED",
+                            "commit_id": HEAD, "body": "BYQ dependency provenance reviewed"}]
+        with self.assertRaises(ValueError):
+            self.check(data)
+        data["files"] = [{"filename": "services/mcp/package-lock.json", "status": "modified"}]
+        self.check(data)
+        for change in ({"changed_files": 2}, {"user": {"type": "User", "login": "jefison-x"}}):
+            stale = copy.deepcopy(data)
+            stale["final_pr"].update(change)
+            with self.assertRaises(ValueError):
+                self.check(stale)

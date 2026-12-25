@@ -81,3 +81,58 @@ class ContributionTests(unittest.TestCase):
     def test_bot_cannot_accept_on_behalf_of_individual(self):
         self.comments[0]["user"] = {"login": "contributor", "type": "Bot"}
         self.assertTrue(self.evaluate())
+
+
+class DependabotTests(unittest.TestCase):
+    def setUp(self):
+        bot = {"type": "Bot", "login": "dependabot[bot]", "id": 49699333}
+        repo = {"full_name": policy.REPOSITORY}
+        self.pr = {"state": "open", "user": bot, "base": {"repo": repo, "ref": "main"},
+                   "head": {"sha": HEAD, "repo": repo, "ref": "dependabot/npm_and_yarn/services/mcp/security"},
+                   "changed_files": 1, "commits": 1}
+        self.commit = {"author": bot.copy(), "sha": HEAD, "commit": {"verification": {"verified": True}}}
+        self.files = [{"filename": "services/mcp/package-lock.json", "status": "modified"}]
+        self.review = {"user": {"login": policy.MAINTAINER, "type": "User"}, "state": "APPROVED",
+                       "commit_id": HEAD, "body": "BYQ dependency provenance reviewed"}
+
+    def evaluate(self):
+        return policy.evaluate(self.pr, [self.commit], [], [self.review], DIGEST, HEAD, self.files)
+
+    def test_only_verified_upstream_metadata_after_owner_provenance_review(self):
+        self.assertEqual(self.evaluate(), [])
+        for obj, key, value in (
+            (self.pr["user"], "id", 1), (self.pr["head"], "repo", {"full_name": "other/fork"}),
+            (self.pr["head"], "ref", "unrelated"), (self.pr, "changed_files", 2), (self.pr, "commits", 2),
+            (self.commit["author"], "login", "another[bot]"), (self.commit, "sha", "b" * 40),
+            (self.commit["commit"]["verification"], "verified", False),
+            (self.files[0], "status", "renamed"), (self.files[0], "filename", ".github/workflows/run.yml"),
+            (self.review, "commit_id", "b" * 40), (self.review, "state", "DISMISSED"),
+            (self.review, "body", "LGTM"), (self.review["user"], "login", "other"),
+        ):
+            with self.subTest(key=key, value=value):
+                original = obj[key]
+                obj[key] = value
+                self.assertTrue(self.evaluate())
+                obj[key] = original
+
+    def test_no_grant_for_empty_or_coauthored_changes(self):
+        self.commit["commit"]["message"] = "Co-authored-by: Unverified"
+        self.assertTrue(self.evaluate())
+        self.commit["commit"]["message"] = ""
+        self.files.clear()
+        self.pr["changed_files"] = 0
+        self.assertTrue(self.evaluate())
+
+    def test_owner_can_refresh_inventory_but_unrelated_commits_still_block(self):
+        self.files.append({"filename": policy.INVENTORY, "status": "modified"})
+        self.pr.update(changed_files=2, commits=2)
+        owner = copy.deepcopy(self.commit)
+        self.commit["sha"] = "c" * 40
+        owner["author"] = {"type": "User", "login": policy.MAINTAINER}
+
+        def check():
+            return policy.evaluate(self.pr, [self.commit, owner], [], [self.review], DIGEST, HEAD, self.files)
+
+        self.assertEqual(check(), [])
+        owner["author"]["login"] = "someone"
+        self.assertTrue(check())

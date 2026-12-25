@@ -1,0 +1,19 @@
+version: 2
+# Security updates only. Keep each independently installed npm tree reviewable.
+updates:
+  - package-ecosystem: npm
+    directories:
+      - /apps/frontend
+      - /services/mcp
+      - /deploy/feedback-hub-cloudflare
+      - /scripts/d15/harness
+      - /scripts/d15/subagent
+      - /scripts/d15/terminal
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
