@@ -32,6 +32,11 @@ Cloudflare 用于 source build/check 的 `Cloudflare Workers and Pages` GitHub A
 
 ## 2. 从 GitHub 导入 Hub Worker
 
+现有项目在合并构建链更新前，先核对 Hub 与 Publisher 的
+[构建镜像](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/)及两份构建日志中的
+Node 版本。两者都应符合 package.json 的 engines 范围。若有旧版本覆盖，须先单独安排
+构建环境升级。合并 main 可能触发自动部署。
+
 在 Cloudflare Dashboard 打开 **Workers & Pages → Create → Import a repository**，授权 Cloudflare GitHub App 时选择
 **Only select repositories → `jefison-x/BeyondQuant`**。使用以下配置：
 
@@ -41,6 +46,7 @@ Cloudflare 用于 source build/check 的 `Cloudflare Workers and Pages` GitHub A
 | Git repository | `jefison-x/BeyondQuant` |
 | Production branch | `main` |
 | Root directory | `deploy/feedback-hub-cloudflare` |
+| Build variable | `NODE_VERSION=24.22.1` |
 | Build command | `npm run cloudflare:build` |
 | Deploy command | `npm run cloudflare:deploy:hub` |
 | Non-production branch builds | Disabled |
@@ -82,6 +88,7 @@ Hub 首次成功后，再次选择 **Import a repository**，仍连接同一个�
 | Git repository | `jefison-x/BeyondQuant` |
 | Production branch | `main` |
 | Root directory | `deploy/feedback-hub-cloudflare` |
+| Build variable | `NODE_VERSION=24.22.1` |
 | Build command | `npm run cloudflare:build` |
 | Deploy command | `npm run cloudflare:deploy:publisher` |
 | Non-production branch builds | Disabled |
@@ -241,7 +248,8 @@ Git integration 故障时才使用 CLI。仓库根目录执行：
 
 ```bash
 cd deploy/feedback-hub-cloudflare
-npm ci --ignore-scripts --legacy-peer-deps
+node --version  # 使用与两个 Worker 相同的 Node 24.22.1
+npm ci --ignore-scripts
 npx wrangler login
 npm run cloudflare:build
 ```

@@ -656,7 +656,7 @@ check_cloudflare_feedback_hub() {
     # publisher configuration must not override the Hub's fixed repository/test secrets.
     for name in ${!BYQ_FEEDBACK_@}; do unset "$name"; done
     cd "$REPO_ROOT/deploy/feedback-hub-cloudflare"
-    npm ci --ignore-scripts --no-audit --no-fund --legacy-peer-deps \
+    npm ci --ignore-scripts --no-audit --no-fund \
       && npm run check \
       && npm run dry-run
   ); then

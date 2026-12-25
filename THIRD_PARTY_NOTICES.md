@@ -8,6 +8,7 @@
 | 来源 | 已核实的许可证/范围 |
 | --- | --- |
 | DeepSeek Harness 与当前 `@deepseek-ai/*` closure | MIT；保留包内 LICENSE 和 DeepSeek 等原作者声明 |
+| MCP TypeScript SDK 2.6.0 与 Node 适配器 2.1.3 | 包声明 Apache-2.0。随包 LICENSE 说明仍有 MIT 授权的历史贡献，分发时保留完整许可和声明 |
 | FastAPI、SQLAlchemy、Vue 等 | 按精确版本随包提供的 MIT 等原许可 |
 | psycopg / psycopg-binary 3.2.6 | LGPLv3；发布包含它们的镜像/二进制时须核对源码、替换及告知义务 |
 | cryptography 50.0.1 | Apache-2.0 OR BSD-3-Clause，按所选择分支履行义务 |

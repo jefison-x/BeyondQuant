@@ -20,7 +20,41 @@ def acceptance(number, head, digest):
                       f"AGREEMENT-SHA256: {digest}", *STATEMENTS))
 
 
-def evaluate(pr, commits, comments, reviews, digest, expected_head):
+NPM_DIRS = ("apps/frontend", "services/mcp", "deploy/feedback-hub-cloudflare",
+            "scripts/d15/harness", "scripts/d15/subagent", "scripts/d15/terminal")
+NPM_FILES = {f"{directory}/{name}" for directory in NPM_DIRS
+             for name in ("package.json", "package-lock.json")}
+INVENTORY = "docs/legal/npm-license-inventory.json"
+
+
+def dependabot(identity):
+    return (identity.get("type") == "Bot" and identity.get("id") == 49699333
+            and identity.get("login") == "dependabot[bot]")
+
+
+def check_dependency_update(pr, commits, files):
+    # This narrow route covers machine-generated dependency metadata only.
+    head = pr["head"]
+    if ((head.get("repo") or {}).get("full_name") != REPOSITORY
+            or not head.get("ref", "").startswith("dependabot/npm_and_yarn/")):
+        return ["Dependabot must originate from the upstream npm branch"]
+    if (not commits or len(commits) != pr.get("commits") or commits[-1].get("sha") != head["sha"]
+            or not dependabot(commits[0].get("author") or {})):
+        return ["incomplete or unexpected Dependabot history"]
+    for commit in commits:
+        author = commit.get("author") or {}
+        owner = author.get("type") == "User" and author.get("login") == MAINTAINER
+        if (not (dependabot(author) or owner)
+                or commit["commit"].get("verification", {}).get("verified") is not True):
+            return ["verified Dependabot or maintainer commits required"]
+    paths = {item["filename"] for item in files or []}
+    if (not paths.intersection(NPM_FILES) or paths - NPM_FILES - {INVENTORY}
+            or len(paths) != pr.get("changed_files") or any(f["status"] != "modified" for f in files)):
+        return ["expected only modified npm manifests, locks and license inventory"]
+    return []
+
+
+def evaluate(pr, commits, comments, reviews, digest, expected_head, files=None):
     problems = []
     if (pr.get("state") != "open" or pr.get("base", {}).get("ref") != "main"
             or pr.get("base", {}).get("repo", {}).get("full_name") != REPOSITORY):
@@ -29,17 +63,21 @@ def evaluate(pr, commits, comments, reviews, digest, expected_head):
     if not re.fullmatch(r"[0-9a-f]{40}", head) or head != expected_head:
         problems.append("PR revision changed or invalid")
     author = pr.get("user") or {}
-    if author.get("type") != "User" or not author.get("login"):
+    automated = dependabot(author)
+    if automated:
+        problems.extend(check_dependency_update(pr, commits, files))
+    elif author.get("type") != "User" or not author.get("login"):
         problems.append("PR author is not an identified individual account")
-    contributors = {author.get("login", "")}
+    contributors = set() if automated else {author.get("login", "")}
     if not commits:
         problems.append("commit authors unavailable")
     for commit in commits:
         identity = commit.get("author") or {}
-        if identity.get("type") != "User" or not identity.get("login"):
-            problems.append("unmapped/bot commit author requires human rights resolution")
-        else:
-            contributors.add(identity["login"])
+        if not automated:
+            if identity.get("type") != "User" or not identity.get("login"):
+                problems.append("unmapped/bot commit author requires human rights resolution")
+            else:
+                contributors.add(identity["login"])
         # Arbitrary email/name text is not a verified GitHub co-author identity.
         if re.search(r"(?im)^Co-authored-by:", commit.get("commit", {}).get("message", "")):
             problems.append("co-author trailers require separate human authorization review")
@@ -57,10 +95,13 @@ def evaluate(pr, commits, comments, reviews, digest, expected_head):
             latest[(review.get("user") or {}).get("login")] = review
     if any(r.get("state") == "CHANGES_REQUESTED" for r in latest.values()):
         problems.append("outstanding change request")
-    if contributors - {MAINTAINER, ""}:
+    if automated or contributors - {MAINTAINER, ""}:
         review = latest.get(MAINTAINER, {})
         if review.get("state") != "APPROVED" or review.get("commit_id") != head:
             problems.append("maintainer approval of exact head and provenance required")
+        if automated and ((review.get("user") or {}).get("type") != "User"
+                          or "BYQ dependency provenance reviewed" not in (review.get("body") or "").splitlines()):
+            problems.append("maintainer must attest dependency provenance in the approval")
     return problems
 
 
@@ -102,9 +143,12 @@ def verify(repo, number, expected_head):
     commits = api(f"{prefix}/pulls/{number}/commits?per_page=100", True)
     comments = api(f"{prefix}/issues/{number}/comments?per_page=100", True)
     reviews = api(f"{prefix}/pulls/{number}/reviews?per_page=100", True)
-    problems = evaluate(pr, commits, comments, reviews, digest, expected_head)
+    files = api(f"{prefix}/pulls/{number}/files?per_page=100", True) if dependabot(pr.get("user") or {}) else None
+    problems = evaluate(pr, commits, comments, reviews, digest, expected_head, files)
     # Close the observation window: a moving PR cannot inherit old authorization.
-    if api(f"{prefix}/pulls/{number}")["head"]["sha"] != expected_head:
+    current = api(f"{prefix}/pulls/{number}")
+    if (current["head"]["sha"] != expected_head or current["base"]["sha"] != base
+            or current["base"]["ref"] != "main" or current["state"] != "open"):
         problems.append("PR head changed during authorization audit")
     return problems, digest
 
@@ -117,7 +161,7 @@ def main():
     args = parser.parse_args()
     try:
         problems, digest = verify(args.repo, args.pr, args.expected_head)
-    except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired):
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired):
         print("BLOCKED: contribution evidence unavailable or malformed; no bypass")
         return 1
     for problem in problems:

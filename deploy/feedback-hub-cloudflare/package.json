@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "npm@10.9.8",
   "engines": {
-    "node": ">=22"
+    "node": "^22.19.0 || ^24.0.0 || >=26.0.0"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -20,11 +20,11 @@
     "cloudflare:deploy:publisher": "wrangler deploy --config wrangler.publisher.jsonc"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.1.4",
+    "@cloudflare/vitest-plugin": "1.13.2",
     "@cloudflare/workers-types": "5.20260904.1",
     "@types/node": "24.13.3",
     "typescript": "7.0.2",
-    "vitest": "4.1.11",
-    "wrangler": "4.129.0"
+    "vitest": "5.1.2",
+    "wrangler": "4.176.2"
   }
 }

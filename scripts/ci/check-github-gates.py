@@ -164,7 +164,14 @@ def connector_preflight(data, repo, number, head, base, draft, digest):
     require(all(isinstance(data[key], list) for key in ("commits", "comments", "reviews")),
             "malformed contribution evidence")
     require(data["commits"][-1]["sha"] == head and len(data["reviews"]) < 100, "unverified review page or head")
-    problems = contribution["evaluate"](pr, data["commits"], data["comments"], data["reviews"], digest, head)
+    files = None
+    if contribution["dependabot"](pr["user"]):
+        files = data.get("files")
+        final = data["final_pr"]
+        require(isinstance(files, list) and len(files) == pr.get("changed_files") == final.get("changed_files")
+                and final["user"] == pr["user"] and final["head"]["ref"] == pr["head"]["ref"],
+                "incomplete or stale Dependabot file or author evidence")
+    problems = contribution["evaluate"](pr, data["commits"], data["comments"], data["reviews"], digest, head, files)
     require(not problems, ", ".join(problems))
 
     def complete(key, field):
