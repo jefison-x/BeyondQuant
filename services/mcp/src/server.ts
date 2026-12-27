@@ -1,3 +1,8 @@
+import { authorizeResearch, managedResearch, metadataRead } from "./managed-research.js";
+import { dataDemandIdempotencyKey, demandInput, indexSnapshotSymbol, indexHistoryScope, industryComparisonFields, fundSymbol, indexValuationFields } from "./research-preparation.js";
+import { withToolGuidance } from "./tool-guidance.js";
+import { finance, flow, fundResearch, matchesSeriesRead, marketSeriesRead, type MarketSeriesRequest } from "./market-series.js";
+import { qualifiedFundWindow, qualifiedScopes } from "./qualified-scopes.js";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { resolve as resolvePath } from "node:path";
@@ -6,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { localCatalogArguments, type LocalCatalogRequest } from "./local-catalog.js";
 import { continuationAdmission } from './continuation-admission.js';
 import { domainValidationSchemas } from "./domain-validation-schema.js";
 import { admittedLegacyEvidenceRoot, evidenceBoundedFetcher, safeDomainAdmission } from "./domain-admission.js";
@@ -104,7 +110,9 @@ import {
   fetchByqMarketFundamentals,
   fetchByqMarketSessionContext,
   fetchByqMarketDataCapabilities,
+  fetchByqMarketLocalCatalog,
   fetchByqMarketIndustryComparison,
+  fetchByqMarketSeries,
   fetchByqMarketMacroReleases,
   type MarketMacroRequest,
   fetchByqMarketFundResearch,
@@ -172,6 +180,7 @@ import {
   fetchByqDataDemandNotifications,
   type DataDemandRequest,
   type DataDemandLookup,
+  unknownDemand,
 } from "./data-demand.js";
 import { fetchByqResearchStageInput } from "./research-judgment.js";
 import {
@@ -216,6 +225,7 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_market_data_capabilities",
   "byq_market_fund_research",
   "byq_market_industry_comparison",
+  "byq_market_series",
   "byq_market_macro_releases",
   "byq_market_valuation",
   "byq_market_fundamentals",
@@ -224,33 +234,6 @@ const ACP_READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "byq_ml_training_get",
 ]);
 const READ_ONLY_SUBSET = process.env.BYQ_MCP_READ_ONLY_SUBSET === "1";
-const dataDemandIdempotencyKey = z.string().regex(
-  /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/,
-  "Use 1 to 128 ASCII letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit.",
-);
-const indexHistoryScope = {
-  symbols: z.array(z.enum(["000300.SH", "000905.SH"])).min(1).max(2)
-    .refine((symbols) => new Set(symbols).size === symbols.length),
-  start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-};
-const industryComparisonFields = z.array(z.enum(["close", "amount_ten_thousand_cny", "pe", "pb"]))
-  .min(1).max(4).refine(fields => new Set(fields).size === fields.length);
-const industryResearchDemand = {
-  purpose: z.literal("research"),
-  scope_kind: z.literal("capability"),
-  symbols: z.tuple([z.literal("SW2021")]),
-  start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  idempotency_key: dataDemandIdempotencyKey,
-};
-const fundEventDemand = {
-  purpose: z.literal("research"),
-  scope_kind: z.literal("capability"),
-  idempotency_key: dataDemandIdempotencyKey,
-};
-const indexValuationFields = z.array(z.enum(["pe", "pe_ttm", "pb"]))
-  .min(1).max(3).refine((fields) => new Set(fields).size === fields.length);
 const ACP_JUDGMENT_SUBSET = process.env.BYQ_MCP_ACP_JUDGMENT_SUBSET === "1";
 const ACP_JUDGMENT_ADMISSION_ENABLED = process.env.BYQ_MCP_ACP_JUDGMENT_ADMISSION_ENABLED === "1";
 const PORT = ACP_JUDGMENT_SUBSET
@@ -531,6 +514,12 @@ function backtestTaskCreateFetcher(context: CompleteAgentContext): typeof fetch 
   };
 }
 
+function preparationRoot(context?: CompleteAgentContext) {
+  const identity = context?.[privateAuth];
+  return identity?.kind === "acp-agent" && identity.claims.origin === "root"
+    ? identity.claims.root_run_id : undefined;
+}
+
 function acpBackendProofFetcher(context: CompleteAgentContext): typeof fetch | undefined {
   const auth = context[privateAuth];
   const observationId = context[privateObservationId];
@@ -699,13 +688,14 @@ function acpBridgeUnavailable(status: string): AgentResult {
   };
 }
 
-function marketDataVersionReceived(value: unknown, requested: unknown, rowsKey = "rows"): string | undefined {
+function marketDataVersionReceived(value: unknown, requested: unknown, rowsKey = "rows", seriesRequest?: MarketSeriesRequest): string | undefined {
   const reply = value as Partial<AgentResult> | null;
   if (reply?.isError !== false || !Array.isArray(reply.content)) return undefined;
   try {
     const data = JSON.parse(reply.content[0]?.text ?? "null");
     const version = data?.data_version;
-    if (data?.state === "ready" && Array.isArray(data[rowsKey]) && data[rowsKey].length > 0
+    if (data?.state === "ready" && Array.isArray(data[rowsKey]) && (data[rowsKey].length > 0 ||
+        (seriesRequest && data.total_rows === 0 && matchesSeriesRead(seriesRequest, data)))
         && typeof version === "string" && /^[0-9a-f]{64}$/.test(version)
         && (requested === undefined || requested === version)) return version;
   } catch { /* Invalid or unavailable data adds no verification evidence. */ }
@@ -766,7 +756,7 @@ function classifyAcpToolCompletion(toolName: string, value: unknown): AcpToolIng
   return "unknown";
 }
 
-function backendHttpStatusFromToolResult(value: unknown): number | undefined {
+function toolPayload(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const content = (value as { content?: unknown }).content;
   if (!Array.isArray(content)) return undefined;
@@ -777,7 +767,13 @@ function backendHttpStatusFromToolResult(value: unknown): number | undefined {
   try {
     const payload = JSON.parse(text.text) as unknown;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-    const backend = (payload as Record<string, unknown>).backend;
+    return payload as Record<string, unknown>;
+  } catch { return undefined; }
+}
+
+function backendHttpStatusFromToolResult(value: unknown): number | undefined {
+  try {
+    const backend = toolPayload(value)?.backend;
     if (!backend || typeof backend !== "object" || Array.isArray(backend)) return undefined;
     const status = (backend as Record<string, unknown>).http_status;
     return typeof status === "number" && Number.isInteger(status) ? status : undefined;
@@ -1031,19 +1027,19 @@ async function byqMarketDaily(args: MarketDailyRequest, extra: unknown) {
 async function byqMarketIndexDaily(args: MarketIndexDailyRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   const fetcher = context && acpBackendProofFetcher(context);
-  return fetcher ? fetchByqMarketIndexDaily(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+  return fetcher ? fetchByqMarketIndexDaily(BACKEND_URL, args, fetcher, preparationRoot(context)) : agentContextUnavailable();
 }
 
 async function byqMarketIndustryComparison(args: MarketIndustryComparisonRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   const fetcher = context && acpBackendProofFetcher(context);
-  return fetcher ? fetchByqMarketIndustryComparison(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+  return fetcher ? fetchByqMarketIndustryComparison(BACKEND_URL, args, fetcher, preparationRoot(context)) : agentContextUnavailable();
 }
 
 async function byqMarketFundResearch(args: MarketFundResearchRequest, extra: unknown) {
   const context = completeAgentContext(extra);
   const fetcher = context && acpBackendProofFetcher(context);
-  return fetcher ? fetchByqMarketFundResearch(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+  return fetcher ? fetchByqMarketFundResearch(BACKEND_URL, args, fetcher, preparationRoot(context)) : agentContextUnavailable();
 }
 
 async function byqMarketSessionContext(_args: Record<string, never>, extra: unknown) {
@@ -1054,9 +1050,13 @@ async function byqMarketSessionContext(_args: Record<string, never>, extra: unkn
   return fetcher ? fetchByqMarketSessionContext(BACKEND_URL, fetcher) : agentContextUnavailable();
 }
 
-async function byqMarketDataCapabilities(_args: Record<string, never>, extra: unknown) {
+async function byqMarketDataCapabilities(args: { catalog?: LocalCatalogRequest }, extra: unknown) {
   const context = completeAgentContext(extra);
   if (!context) return agentContextUnavailable();
+  if (args.catalog) {
+    const fetcher = context[privateAuth]?.kind === "acp-agent" && acpBackendProofFetcher(context);
+    return fetcher ? fetchByqMarketLocalCatalog(BACKEND_URL, args.catalog, fetcher) : agentContextUnavailable();
+  }
   const fetcher = context[privateAuth]?.kind === "acp-agent"
     ? acpBackendProofFetcher(context) : trustedBackendFetcher(context);
   return fetcher ? fetchByqMarketDataCapabilities(BACKEND_URL, fetcher) : agentContextUnavailable();
@@ -1241,6 +1241,14 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         if (!READ_ONLY_JUDGMENT_TOOL_SET.has(name)) {
           if (READ_ONLY_SUBSET || ACP_JUDGMENT_SUBSET) return undefined as never;
         }
+        const config = rest[0] as { inputSchema?: z.ZodType | z.ZodRawShape };
+        if (managedResearch(name, {})) {
+          const description = (config as { description: string }).description;
+          Object.assign(config, { description: "Managed root read: after byq_agent_run_start call directly. "
+            + "MCP performs fresh authorization and result audit internally. No explicit byq_agent_authorize or byq_agent_audit. "
+            + "Subagents retain their original restrictions and explicit controls. " + description });
+        }
+        if (config.inputSchema) rest[0] = { ...config, inputSchema: withToolGuidance(name, config.inputSchema) };
         const callbackIndex = rest.length - 1;
         const callback = rest[callbackIndex];
         if (typeof callback === "function") {
@@ -1262,6 +1270,11 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               }
               const ingressRequestId = randomBytes(16).toString("hex");
               const ingressArgs = toolArgs as Record<string, unknown>;
+              const grant = auth.kind === "acp-agent" && auth.claims.origin === "root"
+                && managedResearch(name, ingressArgs)
+                ? await authorizeResearch(BACKEND_URL, ingressProof, auth.claims, name, ingressArgs) : undefined;
+              if (grant?.status === "denied") return acpAgentAuthorizationDenied();
+              if (grant && grant.status !== "allowed") return acpBridgeUnavailable("acp_authorization_outcome_unknown");
               const ingress = await observeAcpToolIngress(BACKEND_URL, ingressProof,
                 auth.claims, name, ingressArgs, fetch, ingressRequestId);
               if (!ingress) {
@@ -1272,6 +1285,12 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                 await abortAcpToolIngressBeforeDispatch(BACKEND_URL, ingressProof,
                   auth.claims, name, ingressArgs, ingressRequestId);
                 return acpBridgeUnavailable("acp_ingress_observation_unavailable");
+              }
+              if (grant && (ingress.sequence !== grant.receipt.sequence + 1
+                || ingress.agent_run_id !== grant.receipt.agent_run_id)) {
+                await abortAcpToolIngressBeforeDispatch(BACKEND_URL, ingressProof, auth.claims,
+                  name, ingressArgs, ingressRequestId);
+                return acpBridgeUnavailable("acp_authorization_not_adjacent");
               }
               let handlerResult: unknown;
               let refusalReceipt: AcpAuthorizationDenialReceipt | AcpAuditValidationRefusalReceipt | undefined;
@@ -1305,7 +1324,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                     || name === "byq_backtest_task_create" || name === "byq_research_task_create"
                     || name === "byq_data_demand_create" || name === "byq_market_index_daily"
                     || name === "byq_market_industry_comparison" || name === "byq_market_macro_releases"
-                    || name === "byq_market_fund_research")) {
+                    || name === "byq_market_series" || name === "byq_market_fund_research")) {
                   // These callbacks bind the Backend operation to its exact tool ingress.
                   const callContext = { ...trustedContext, [privateObservationId]: ingress.mcp_request_id };
                   handlerResult = await (callback as (...args: unknown[]) => unknown)(
@@ -1340,16 +1359,22 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               } catch {
                 handlerResult = acpBridgeUnavailable("acp_handler_outcome_unknown");
               }
-              if (auth.kind === "acp-agent"
-                && (name === "byq_market_session_context" || name === "byq_market_data_capabilities")
-                && typeof handlerResult === "object" && handlerResult !== null
-                && typeof (handlerResult as { isError?: unknown }).isError === "boolean") {
-                const isError = (handlerResult as { isError: boolean }).isError;
-                const readOutcome = isError ? "failed"
-                  : classifyAcpToolCompletion(name, handlerResult) === "settled" ? "success" : "unknown";
+              if (auth.kind === "acp-agent" && (grant || metadataRead(name))) {
+                const isError = (handlerResult as { isError?: unknown } | null)?.isError;
+                const known = classifyAcpToolCompletion(name, handlerResult) === "settled";
+                const payload = toolPayload(handlerResult);
+                const prep = payload?.preparation as Record<string, unknown> | undefined;
+                // Admission refusal is a valid MCP response but no request was accepted.
+                const refused = name === "byq_data_demand_create" && prep?.request_id === null
+                  && typeof prep.status === "string" && (prep.status.startsWith("research_") || prep.status === "fund_too_many_sessions");
+                const backend = payload?.backend as Record<string, unknown> | undefined;
+                const uncertain = isError && ["invalid_response", "unreachable"].includes(String(backend?.status));
+                const readOutcome = !known || uncertain ? "unknown" : isError === false && !refused ? "success" : "failed";
+                const managed = grant && !metadataRead(name)
+                  ? { arguments: ingressArgs, authorization_request_id: grant.receipt.mcp_request_id } : undefined;
                 const persisted = await recordAcpMarketReadAudit(BACKEND_URL, ingressProof, auth.claims,
-                  ingress, readOutcome, fetch);
-                if (persisted === "denied" && isError
+                  ingress, readOutcome, fetch, managed);
+                if (!managed && persisted === "denied" && isError
                   && backendHttpStatusFromToolResult(handlerResult) === 403) {
                   marketReadDenied = true;
                 } else if (persisted !== "recorded") {
@@ -1360,7 +1385,9 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
               const outcome: AcpToolIngressOutcome = marketReadAuditUnknown ? "unknown" : refusalReceipt
                 ? "denied" : marketReadDenied ? "settled" : classifyAcpToolCompletion(name, handlerResult);
               const pinnedMarketRead = name === "byq_market_index_daily"
-                || (name === "byq_market_macro_releases" && typeof ingressArgs.data_version === "string")
+                || (name === "byq_market_series" && typeof ingressArgs.endpoint === "string" &&
+                    (finance.has(ingressArgs.endpoint) || flow.has(ingressArgs.endpoint) || fundResearch.has(ingressArgs.endpoint)))
+                || ((name === "byq_market_macro_releases" || name === "byq_market_series") && typeof ingressArgs.data_version === "string")
                 || (name === "byq_market_fund_research" && typeof ingressArgs.data_version === "string"
                     && (ingressArgs.scope_kind !== "fund_nav_research" || ingressArgs.nav_basis === "unit_nav"));
               const pinnedIndustryRead = name === "byq_market_industry_comparison"
@@ -1371,9 +1398,16 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
                 : name === "byq_market_fund_research" && ingressArgs.scope_kind === "fund_dividend_research" ? "events"
                 : "rows";
               const marketDataVersion = (pinnedMarketRead || pinnedIndustryRead) && outcome === "settled"
-                ? marketDataVersionReceived(handlerResult, ingressArgs.data_version, rowsKey) : undefined;
+                ? marketDataVersionReceived(handlerResult, ingressArgs.data_version, rowsKey,
+                    name === "byq_market_series"
+                      ? marketSeriesRead.safeParse(ingressArgs).data : undefined) : undefined;
               const settlement = await settleAcpToolIngress(
                 BACKEND_URL, ingressProof, auth.claims, ingress, outcome, fetch, refusalReceipt, marketDataVersion);
+              if (grant && name === "byq_data_demand_create" && (!settlement || outcome === "unknown")) {
+                // A write may already have committed. Preserve the caller's key for
+                // reconciliation and never expose a premature success or queue ID.
+                return { ...unknownDemand({ body: JSON.stringify(ingressArgs) }, "/v1/agent/data-demands"), isError: true };
+              }
               if (!settlement) return acpBridgeUnavailable("acp_ingress_settlement_unknown");
               return handlerResult;
             }
@@ -1472,7 +1506,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_index_pool_create",
     { description: "Create an explicitly requested owner-scoped index pool from verified canonical weights. Choose historical_snapshot for a one-time past-date pool; follow_index tracks new constituents. One snapshot is not a multi-year membership series. Returns an accepted materialization job, not completed members. Freeze original date, mode and idempotency key.", inputSchema: {
-      index_symbol: z.enum(["000016.SH", "000300.SH", "000688.SH", "000905.SH", "000852.SH", "399006.SZ"]),
+      index_symbol: indexSnapshotSymbol,
       requested_as_of: z.string().regex(/^\d{8}$/), name: z.string().min(1).max(128).optional(),
       description: z.string().max(2000).optional(), idempotency_key: z.string().min(1).max(128),
       tracking_mode: z.enum(["follow_index", "historical_snapshot"]).optional(),
@@ -1597,7 +1631,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_agent_authorize",
     {
-      description: "Ask BYQ whether the active role may invoke a domain action; approval-required actions never auto-authorize. One authorization covers exactly one immediately following call. For multiple reads, even of the same tool on different symbols, repeat authorize → read → audit separately, never in parallel. After each authorized domain call, call byq_agent_audit once with the same run_id, action, resource_type, and resource_id and that call's actual bounded outcome. For byq_market_session_context and byq_market_data_capabilities, Backend writes the verified read outcome audit from the exact MCP callback; do not submit a duplicate audit for either metadata read. For a verified successful call, use outcome='success' (not 'ok' or 'allowed'). Authorization alone is not a successful domain result.",
+      description: "For explicit-control tools only. Skip this tool and byq_agent_audit for root reads marked managed and research/capability demands. Ask BYQ whether the active role may invoke a domain action; approval-required actions never auto-authorize. One authorization covers exactly one immediately following call. For multiple reads, even of the same tool on different symbols, repeat authorize → read → audit separately, never in parallel. After each explicitly authorized domain call, call byq_agent_audit once with the same run_id, action, resource_type, and resource_id and that call's actual bounded outcome. For byq_market_session_context and byq_market_data_capabilities, Backend writes the verified read outcome audit from the exact MCP callback; do not submit a duplicate audit for either metadata read. For a verified successful call, use outcome='success' (not 'ok' or 'allowed'). Authorization alone is not a successful domain result.",
       inputSchema: {
         run_id: z.string().regex(/^agent_run_[0-9a-f]{32}$/),
         action: z.string(),
@@ -1610,7 +1644,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_agent_audit",
     {
-      description: "Append a bounded, owner-scoped audit outcome for one BYQ domain action. Optional detail is a JSON object of at most 16 KiB; omit credential values and keys whose case/punctuation-normalized names contain token, password, secret, apikey, accesskey, privatekey, credential, or authorization at any depth. The reserved key acp_control and its case/punctuation variants are also forbidden. The sole authorization-key exception is top-level authorization_decision with value allowed, denied, or approval_required. Example detail: {\"summary\":\"ResearchTask read succeeded\"}.",
+      description: "Do not duplicate audits for managed root reads or research/capability demands. Append a bounded, owner-scoped audit outcome for one BYQ domain action. Optional detail is a JSON object of at most 16 KiB; omit credential values and keys whose case/punctuation-normalized names contain token, password, secret, apikey, accesskey, privatekey, credential, or authorization at any depth. The reserved key acp_control and its case/punctuation variants are also forbidden. The sole authorization-key exception is top-level authorization_decision with value allowed, denied, or approval_required. Example detail: {\"summary\":\"ResearchTask read succeeded\"}.",
       inputSchema: {
         run_id: z.string().regex(/^agent_run_[0-9a-f]{32}$/),
         action: z.string(),
@@ -1668,7 +1702,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_session_context",
     {
-      description: "Requires a registered AgentRun. First call byq_agent_authorize for byq_market_session_context. The call must immediately follow its exact successful authorization. Backend records the read outcome audit from this MCP callback; do not submit a second byq_agent_audit for this read. Read the verified SSE trading calendar and latest complete persisted BYQ market-data session. current_session.state describes the calendar date: open means a scheduled trading date. Use current_session.pre_open for the scheduled pre-open period and evaluated_at for its clock. This never calls a live provider.",
+      description: "Requires a registered AgentRun. MCP performs byq_agent_authorize for byq_market_session_context on root calls. The read must immediately follow its exact successful authorization. Backend records the read outcome audit from this MCP callback; do not submit a second byq_agent_audit for this read. Read the verified SSE trading calendar and latest complete persisted BYQ market-data session. current_session.state describes the calendar date: open means a scheduled trading date. Use current_session.pre_open for the scheduled pre-open period and evaluated_at for its clock. This never calls a live provider.",
       inputSchema: {},
     },
     (args, extra) => byqMarketSessionContext(args, admittedReadContext(extra)),
@@ -1676,147 +1710,23 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
   registerTool(
     "byq_market_data_capabilities",
     {
-      description: "Requires a registered AgentRun. First call byq_agent_authorize for byq_market_data_capabilities. The call must immediately follow its exact successful authorization. Backend records the read outcome audit from this MCP callback; do not submit a second byq_agent_audit for this read. Discover BYQ's currently registered market-data datasets, fields, units, query modes and observed storage dates before planning a data request. Date bounds do not prove complete coverage or provider permission. This read does not prepare data or call Tushare.",
-      inputSchema: {},
+      description: "Requires a registered AgentRun. MCP performs byq_agent_authorize for byq_market_data_capabilities on root calls. The read must immediately follow its exact successful authorization. Backend records the read outcome audit; do not submit a second byq_agent_audit. For local listings, filtered counts and persisted history inventory pass catalog={dataset, q?, name_contains?, market?, status?, category?, exchange?, eligible_on?, limit?, offset?, version?}. Datasets are funds, stocks, indices, industries, macro and history. For registered macro indicators use catalog={dataset:\"macro\",q:\"keyword\"} and copy symbol and fields keys of macro_local entries, checking quality_tier. Defaults: limit 20 (max 100), offset 0. Counts cover the filtered result; items are the current page. Use name_contains for a literal substring in the name only. On a new dataset or changed filters, omit version and start at offset 0. Reuse version only with the same query and next_offset. If the version changes, restart at offset 0 without a version. This reads shared persisted metadata only. Fund market E covers listed funds; filter ETF or LOF by category. For historical eligibility set eligible_on=YYYYMMDD (past Shanghai day) and omit status. stocks use listing, funds use exchange listing or OTC inception, indices require a verified close on that date. Inspect coverage.lifecycle exclusions. This reconstructs from current metadata and does not prove historical inventory, publication, weights or trading eligibility. For a current fund list use status=L unless asking for all statuses. Fund status I means 发行中, D means 到期或终止. Use status_labels. Chinese fund categories such as 混合型 are accepted. Do not search suppliers, prepare data or screen fund performance for catalog requests. Without catalog, read capability and sync evidence as before, including asset_status, recent_syncs and answer_guidance. Never infer complete coverage or current provider permission from either read.",
+      inputSchema: localCatalogArguments,
     },
     (args, extra) => byqMarketDataCapabilities(args, admittedReadContext(extra)),
   );
   registerTool(
     "byq_data_demand_create",
     {
-      description: "Prepare a frozen BYQ scope. Discover capabilities first. Use scope_kind=capability and index_daily for 000300.SH/000905.SH daily bars, index_valuation for 000905.SH PE/PE TTM/PB, fund_nav_research for 015915.OF unit NAV with the period end as the announcement cutoff, or etf_price_share_research for 512480.SH unadjusted prices, CSI 300 and share changes. Use exact necessary dates. For NAV and ETF price/share requests, fund_too_many_sessions means no job was created (maximum 40 verified sessions within 60 calendar days). Do not retry the same range or silently change explicit user dates. For SW2021 use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or null for aggregate breadth; both use symbols [SW2021]. Verified fund disclosure or split samples can use the registered exact fund_holdings_research, fund_dividend_research and etf_split_research windows. Holdings and dividends require the original historical as_of_date. Report research_sync_stopping, research_sync_paused or research_sync_capacity_reached as a no-job outcome and stop the submission. The Data Worker accesses the provider.",
-      inputSchema: z.union([
-        z.object({
-        purpose: z.enum(["research", "backtest", "machine_learning"]),
-        task_id: z.string().regex(/^task_[0-9a-f]{32}$/).optional(),
-        stock_pool_snapshot_id: z.string(),
-        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        data_requirements: z.object({
-          benchmark: z.string().regex(/^\d{6}\.(?:SH|SZ)$/).optional(),
-          index_universe: z.string().regex(/^\d{6}\.(?:SH|SZ)$/).optional(),
-          daily_basic: z.array(z.string()).max(12).optional(),
-          fundamentals: z.array(z.string()).max(12).optional(),
-        }).strict().optional(),
-        idempotency_key: dataDemandIdempotencyKey,
-      }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("conversation_research"),
-          symbols: z.array(z.string().regex(/^\d{6}\.(?:SH|SZ|BJ)$/)).min(1).max(20)
-            .refine((symbols) => new Set(symbols).size === symbols.length),
-          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          data_requirements: z.object({
-            daily_basic: z.array(z.string()).max(12).optional(),
-            fundamentals: z.array(z.string()).max(12).optional(),
-          }).strict().optional(),
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("conversation_index_history"),
-          ...indexHistoryScope,
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("conversation_index_valuation"),
-          symbols: z.tuple([z.literal("000905.SH")]),
-          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          fields: indexValuationFields,
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("capability"),
-          capability_id: z.literal("index_daily"),
-          ...indexHistoryScope,
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("capability"),
-          capability_id: z.literal("index_valuation"),
-          symbols: z.tuple([z.literal("000905.SH")]),
-          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          fields: indexValuationFields,
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({ purpose: z.enum(["research", "backtest", "machine_learning"]),
-          task_id: z.string().regex(/^task_[0-9a-f]{32}$/).optional(),
-          scope_kind: z.literal("index_snapshot"), index_symbol: z.enum(["000016.SH", "000300.SH", "000688.SH", "000852.SH", "000905.SH", "399006.SZ"]),
-          requested_as_of: z.string().regex(/^(?:\d{8}|\d{4}-\d{2}-\d{2})$/),
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("capability"),
-          capability_id: z.literal("fund_nav_research"),
-          symbols: z.tuple([z.literal("015915.OF")]),
-          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          ...industryResearchDemand,
-          capability_id: z.literal("sw2021_comparison"),
-          fields: industryComparisonFields,
-        }).strict(),
-        z.object({
-          ...industryResearchDemand,
-          capability_id: z.literal("sw2021_breadth"),
-          industry_code: z.string().regex(/^\d{6}\.SI$/).nullable()
-            .describe("Use the exact requested industry code for member details; null only for aggregate breadth."),
-        }).strict(),
-        z.object({
-          purpose: z.literal("research"),
-          scope_kind: z.literal("capability"),
-          capability_id: z.literal("etf_price_share_research"),
-          symbols: z.tuple([z.literal("512480.SH")]),
-          start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          idempotency_key: dataDemandIdempotencyKey,
-        }).strict(),
-        z.object({
-          ...fundEventDemand,
-          capability_id: z.literal("cn_macro_release_research"),
-          symbols: z.tuple([z.literal("CN_MACRO")]),
-          as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        }).strict(),
-        z.object({
-          ...fundEventDemand,
-          capability_id: z.literal("fund_holdings_research"),
-          symbols: z.tuple([z.literal("512480.SH")]),
-          start_date: z.literal("2024-12-31"),
-          end_date: z.literal("2024-12-31"),
-          as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        }).strict(),
-        z.object({
-          ...fundEventDemand,
-          capability_id: z.literal("fund_dividend_research"),
-          symbols: z.tuple([z.literal("510880.SH")]),
-          start_date: z.literal("2026-01-16"),
-          end_date: z.literal("2026-01-16"),
-          as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        }).strict(),
-        z.object({
-          ...fundEventDemand,
-          capability_id: z.literal("etf_split_research"),
-          symbols: z.tuple([z.literal("512480.SH")]),
-          start_date: z.literal("2026-06-29"),
-          end_date: z.literal("2026-07-08"),
-        }).strict(),
-      ]),
+      description: "For market_series, fields is REQUIRED. Copy the entire preparation_args object from the previous read as the tool arguments. Check fields=[the exact endpoint], symbols, both dates and idempotency_key before submitting. Never infer missing fields or send symbols alone. Only root purpose=research with scope_kind=capability is managed: call directly after run start, MCP performs authorization and audit. Other demands require explicit controls. When the read returns preparation_args, use them verbatim, including idempotency_key. Never put Chinese text in keys. If no key is supplied use one stable ASCII key. Never submit a new demand on a pinned read. Discover capabilities first. For byq_market_series not_prepared, use scope_kind=capability, purpose=research, capability_id=market_series, symbols=[symbol], fields=[endpoint], the full identical YYYYMMDD range even for multiple years and one stable idempotency_key. For fund_screen keep the exact symbol, including any 场内 prefix or category suffix, in symbols with fields=[fund_screen]. BYQ schedules every provider segment within this one demand. The following legacy qualified capabilities have separate contracts. Only request fund_nav_research for unit NAV with the period end as the announcement cutoff. Do not request provider work without configured credentials. Use exact necessary dates. For NAV and ETF price/share requests, fund_too_many_sessions means no job was created (maximum 40 verified sessions within 60 calendar days). Do not retry the same range or silently change explicit user dates. For SW2021 pass the full original YYYY-MM-DD range in one demand per scope, including multi-year windows. Use sw2021_comparison with the exact fields or sw2021_breadth with the exact requested member industry_code, or the literal string aggregate for aggregate breadth; both use symbols [SW2021]. Verified fund disclosure or split samples can use the registered exact fund_holdings_research, fund_dividend_research and etf_split_research windows. Holdings and dividends require the original historical as_of_date. Queue each distinct missing scope for this question once with its own stable key (up to eight). Report research_group_full, research_preparation_busy, research_sync_stopping, research_sync_paused or research_sync_capacity_reached as a no-job outcome and stop the submission. The Data Worker accesses the provider.",
+      inputSchema: demandInput,
     },
     (args, extra) => byqDataDemandCreate(args, auth?.kind === "acp-agent" ? extra : trustedContext),
   );
   registerTool(
     "byq_data_demand_get",
     {
-      description: "Read verified preparation progress for one owner-scoped data-demand.v1 request.",
+      description: "Read verified preparation progress for one owner-scoped data-demand.v1 request. Supply exactly one of demand_id, job_id or idempotency_key.",
       inputSchema: z.union([
         z.object({ demand_id: z.string().regex(/^datademand_[0-9a-f]{32}$/) }).strict(),
         z.object({ job_id: z.string().regex(/^datademand_[0-9a-f]{32}$/) }).strict(),
@@ -1838,7 +1748,7 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     {
       description: "Read BYQ-synchronized durable A-share daily bars with explicit cutoff and completeness; never calls a live provider. Report Shanghai/Shenzhen A-share closes and price differences in yuan. For a close-price question, return only the requested fields; do not add open, high, low or unrelated figures, and never label the close as the low.",
       inputSchema: {
-        ts_code: z.string().optional().describe("One A-share code such as 000001.SZ."),
+        ts_code: z.string().optional().describe("One A-share code with its exchange suffix, as identified by the user or the stock catalogue."),
         trade_date: z.string().optional().describe("Exact YYYYMMDD trade date."),
         start_date: z.string().optional().describe("Inclusive YYYYMMDD start date."),
         end_date: z.string().optional().describe("Inclusive YYYYMMDD end date."),
@@ -1850,8 +1760,8 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     "byq_market_index_daily",
     {
       description: [
-        "Read persisted BYQ-verified daily history for CSI 300 (000300.SH) or CSI 500 (000905.SH) over an inclusive range of up to ten years.",
-        "For CSI 500 historical valuation, supply fields from pe, pe_ttm and pb within the rolling five-year limit.",
+        "Read persisted BYQ-verified daily history for registered index_daily symbols over an inclusive range of up to ten years.",
+        "For index valuation use one qualified symbol and unique fields from pe, pe_ttm and pb within the rolling five-year limit. For price history omit fields. Positive offset requires the original data_version.",
         "If an active personal research conversation needs valuation data and the result reports missing coverage, request conversation_index_valuation with the same range and fields.",
         "When ready, present verified_summary_markdown unchanged. For valuations it includes documented field definitions, exact percentile counts and the source.",
         "Add only requested, evidence-based valuation interpretation. Do not invent an index calculation formula or infer future returns or provider activity from this cached read.",
@@ -1865,14 +1775,44 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
         offset: z.number().int().nonnegative().optional(),
         limit: z.number().int().min(1).max(200).optional(),
       }).strict().refine((args) => args.fields === undefined
-        || args.symbols.length === 1 && args.symbols[0] === "000905.SH"),
+        || args.symbols.length === 1 && qualifiedScopes.index_valuation.includes(args.symbols[0]))
+        .refine(args => !args.offset || !!args.data_version),
     },
     (args, extra) => byqMarketIndexDaily(args, extra),
   );
   registerTool(
+    "byq_market_series",
+    {
+      description: [
+        "Default read for domestic individual stock history, fund/ETF, index history/valuation and registered macro data. MCP binds market_data authorization and audit to the exact symbol.",
+        "For fund_peer use a single 6-digit .SH/.SZ/.OF fund code. Retrieve same-index ETFs or comparable OTC funds, tracking error, excess returns, ranking, management and manager coverage using backend analysis.financial_tables. For fund_benchmark use one fund code for its benchmark or ALL for the current benchmark catalog. For fund_filing use ALL or a keyword of 2–12 Chinese characters in company, fund name or type. Use the filing submission date range. Filings do not establish issuance or listing. All three require start_date and end_date. Omit compare_version, metric and screen. Current mappings do not establish historical membership.",
+        "For general screening of domestic funds, use endpoint=fund_screen. For OTC use a 2–12 Han character theme or a single six-digit .OF code. For listed funds prefix the theme with 场内 or use a single six-digit .SH/.SZ code. In either market append ETF, LOF, QDII, 股票型, 混合型, 债券型 or 货币型 to the theme to preserve a requested category, or use the category alone (prefix with 场内 for listed). Use the same exact symbol as the authorization resource_id and omit screen.",
+        "For all listed funds use 场内全部, for all OTC funds 场外全部. To rank all matches of a category or topic append #全部, for example 场内ETF#全部. For full scans requiring additional manager, NAV or holdings evidence use #深度 instead (e.g. 场内全部#深度). One exact demand covers all internal batches. Use analysis.global_ranking and eligible/excluded counts, not a page. Listed basis is unadjusted price, OTC basis is adjusted NAV.",
+        "Only when the user specifies candidate positions (not a top-N ranking), append an inclusive one-based #start-end range to a theme or category only, at most 40 positions per batch. Use the same exact symbol for authorization and preparation. Report ranking order, actual screened positions, shortfalls and next selector from integrity.",
+        "Report the catalog source and candidate coverage. A catalog snapshot cannot establish a historical universe. Keep recorded manager tenure and its gaps separate from present-day management claims. Distinguish adjusted NAV, holdings disclosures and any listed unadjusted closing-price evidence.",
+        "For .OF funds use fund_nav, fund_div or fund_portfolio (include a quarter end). fund_daily, fund_share and fund_adj require listed funds.",
+        "All series end strictly before today in Shanghai even after the close. For an implicit end use yesterday. Never silently change explicit dates. On 422 follow validation guidance, never retry unchanged or shorten blindly.",
+        "Stocks: daily includes adjustment factors, daily_basic valuations, adj_factor, fina_indicator, income, balancesheet, cashflow. For one stock only: disclosure_date (planned/actual releases), forecast (guidance), express (preliminary earnings), fina_audit (audit), fina_mainbz (segments). Financial dates select reporting periods. Use analysis.financial_tables for BYQ calculations. For stock data use ALL only for one financial quarter of fina_indicator, income, balancesheet or cashflow. Optional screen for ALL ranks one numeric field with inclusive min/max, ascending and limit (1-20).",
+        "For one A-share stock: moneyflow, margin_detail, block_trade, top_list, top_inst, hk_hold, stk_holdernumber, top10_holders, pledge_stat, pledge_detail, share_float, stk_holdertrade, repurchase. For market totals use margin with symbol SSE, SZSE or BSE, or moneyflow_hsgt with HSGT. For these endpoints omit compare_version, metric and screen. Read analysis.financial_tables and notes. Empty event snapshots do not prove absence.",
+        "Use period end for top10_holders, stk_holdernumber and pledge_stat, unlock date for share_float, announcement date for pledge_detail, repurchase and stk_holdertrade, and trade date for other flow endpoints. No row here proves point-in-time visibility.",
+        "For official single-quarter GDP use endpoint=macro_local with symbol=NBS_GDP and optional as_of_date. For synced data use macro_local. Discover symbol and optional metric via byq_market_data_capabilities catalog={dataset: \"macro\",q:keyword} and use field keys. For requested left-minus-right comparisons read right metric first, then read left metric with compare_metric set to the right field key and compare_version to its data_version. Auxiliary events never prove official values or historical visibility. No demand for macro_local. For comparisons read one series, then use its exact data_version as compare_version on the second series with identical dates. Only use analysis.comparison, never calculate from text.",
+        "One endpoint and exact symbol per request. Use the full inclusive completed YYYYMMDD range, including multi-year periods. Backend segments automatically. Never split the request yourself. For cn_gdp use GDP, cn_cpi CPI, cn_ppi PPI, cn_pmi PMI. Include the period end.",
+        "Read persisted observations only. Never omit fields=[endpoint] when copying preparation_args into a demand. On not_prepared, for an explicit data request with configured credentials, submit one matching market_series demand using the exact returned preparation_args including the ASCII key. Empty rows do not imply zero or no permission.",
+        "Use analysis for the full time series and integrity for gaps and segment_count. Only complete proves expected-date coverage. Never compute full-period metrics from the rows page. For requested raw detail only, follow next_offset with the identical request and returned data_version.",
+        "Use the pinned data_version for exact continuation. Do not infer publication at period end or a split from an adjustment factor.",
+      ].join(" "),
+      inputSchema: marketSeriesRead,
+    },
+    (args: MarketSeriesRequest, extra) => {
+      const context = completeAgentContext(extra);
+      const fetcher = context && acpBackendProofFetcher(context);
+      return fetcher ? fetchByqMarketSeries(BACKEND_URL, args, fetcher, preparationRoot(context)) : agentContextUnavailable();
+    },
+  );
+  registerTool(
     "byq_market_macro_releases",
     {
-      description: "Read qualified dated China NBS releases as of a completed historical Shanghai date. Scope: 2024 annual GDP, 2026 Q1 GDP, March 2026 CPI, PPI and manufacturing PMI. For not_prepared, request cn_macro_release_research with symbols [CN_MACRO] and the same as_of_date. Preserve first release and revision stages.",
+      description: "Read qualified dated China NBS releases as of a completed historical Shanghai date. Historical embedded evidence only. Check qualification_periods in the catalog; never infer current data or full series coverage. For not_prepared, request cn_macro_release_research with symbols [CN_MACRO] and the same as_of_date. Preserve first release and revision stages.",
       inputSchema: z.object({
         as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
@@ -1881,32 +1821,36 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     (args: MarketMacroRequest, extra) => {
       const context = completeAgentContext(extra);
       const fetcher = context && acpBackendProofFetcher(context);
-      return fetcher ? fetchByqMarketMacroReleases(BACKEND_URL, args, fetcher) : agentContextUnavailable();
+      return fetcher ? fetchByqMarketMacroReleases(BACKEND_URL, args, fetcher, preparationRoot(context)) : agentContextUnavailable();
     },
   );
   registerTool(
     "byq_market_industry_comparison",
     {
       description: [
-        "Read verified SW2021 level-one industry fields and CSI 300/500/1000 closes on common dates, up to 20 verified open sessions.",
+        "Read verified SW2021 level-one industry fields and CSI 300/500/1000 closes on common dates. Use the entire requested YYYY-MM-DD interval in one read, including multi-year research. Backend segments automatically.",
+        "For long windows session_dates and rows may only show endpoints. Use coverage and full-window comparison_metrics for returns, drawdown and volatility. Do not use endpoint rows to infer intermediate dates or risk.",
         "In the comparison request, amount is in ten thousand CNY. Adding a field needs a fresh unpinned projection and its returned data_version.",
         "For prepared historical membership and breadth, send mode=breadth without fields for the same dates.",
         "Breadth reports base membership, gainers/losers/flat, median adjusted return and excluded counts; ratios use participants as denominator.",
-        "Use an optional single industry_code for a page of base member returns or exclusions. Keep that industry, window and returned version when paging.",
-        "Keep industry index performance separate from member statistics. If state is not_published, report the returned request dates without rows or version. For a verified SW2021 gap, use the corresponding registered capability in byq_data_demand_create.",
+        "For aggregate breadth omit industry_code, limit and offset. The literal aggregate is only for demand creation. For member details start a separate read with one .SI industry_code without the aggregate version. Only then page with that industry, dates and its own returned data_version.",
+        "Report historical_partition=empty as zero observed historical rows. This neither confirms missing records nor proves there were no changes. Even observed partitions cannot establish exhaustive history. Do not request re-preparation solely for unverified membership on a ready read.",
+        "Separate confirmed_missing_inputs from exclusions, membership_checks and provider failures. For specific lifecycle conflicts check member in_date/out_date against list_date/delist_date and report observed dates. Never substitute index performance for member breadth.",
+        "Keep industry index performance separate from member statistics. If state is not_published, report the returned request dates without rows or version. On partial, calendar_incomplete, catalogue_changed or not_prepared, preserve full dates and requested fields and use the corresponding registered capability in byq_data_demand_create.",
       ].join(" "),
       inputSchema: z.object({
         start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         fields: industryComparisonFields.optional(),
         mode: z.literal("breadth").optional(),
-        industry_code: z.string().regex(/^\d{6}\.SI$/).optional(),
-        offset: z.number().int().min(0).max(10000).optional(),
-        limit: z.number().int().min(1).max(200).optional(),
+        industry_code: z.string().regex(/^\d{6}\.SI$/).optional().describe("Only for one industry member page. Omit for aggregate breadth."),
+        offset: z.number().int().min(0).max(10000).optional().describe("Only with industry_code. Positive offset requires data_version."),
+        limit: z.number().int().min(1).max(200).optional().describe("Only with industry_code. Omit for aggregate breadth."),
         data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
       }).strict().refine(args => args.mode === "breadth"
         ? args.fields === undefined && (Boolean(args.industry_code) || args.offset === undefined && args.limit === undefined)
-        : args.fields !== undefined && args.industry_code === undefined && args.offset === undefined && args.limit === undefined),
+        : args.fields !== undefined && args.industry_code === undefined && args.offset === undefined && args.limit === undefined)
+        .refine(args => !args.offset || !!args.data_version),
     },
     (args, extra) => byqMarketIndustryComparison(args, extra),
   );
@@ -1915,26 +1859,27 @@ export function buildServer(factoryContext: unknown = undefined): McpServer {
     {
       description: [
         "Read a verified fund research window of up to 60 calendar days and 40 trading sessions.",
-        "Authorize this exact read before calling it, then record its actual outcome with byq_agent_audit before answering (success for a verified read).",
+        "Do not duplicate the managed root audit with byq_agent_audit.",
         "Answer only the requested metrics. Check narrative against the dated rows. The drawdown peak precedes the trough and need not be the window high. Use comparison_note when available. Report the signed drawdown ratio as a percentage and its magnitude. Omit unrequested commentary about subsequent highs or recovery.",
         "For ETF comparisons use the same endpoints for both series. Do not invent a first-day change without a prior close. Only describe daily direction when asked, comparing the signs of both changes. Report the ETF minus benchmark spread in percentage points.",
         "For fund_too_many_sessions do not submit that window for preparation. Preserve explicit user dates or choose a shorter window if the dates were discretionary.",
-        "fund_nav_research is 015915.OF A shares. Use an explicit end-of-day as_of_date and optional unit_nav or adj_nav basis.",
-        "Report the NAV visibility_note. Announcement dates alone cannot establish availability at market close or an unrevised first release.",
-        "etf_price_share_research is 512480.SH unadjusted close, CSI 300 comparison and ten-thousand-share changes. Keep share changes in 万份 exactly as reported, without converting units or inferring cash flows.",
-        "fund_holdings_research reads the verified 512480.SH quarterly disclosure. Use 2024-12-31 for both dates and an explicit end-of-day as_of_date.",
-        "fund_dividend_research reads the verified 510880.SH dividend. Use 2026-01-16 for both dates and an explicit end-of-day as_of_date.",
-        "etf_split_research reads 512480.SH over 2026-06-29 through 2026-07-08. It distinguishes raw closes, split-adjusted returns and raw share units.",
+        "Check scope_kind, symbol and qualification_window in the catalog. The authorization resource_id must equal the requested symbol. Never substitute a registered example. For fund_nav_research use an explicit as_of_date strictly before today in Shanghai and optional unit_nav or adj_nav basis.",
+        "Omit nav_basis outside NAV. Omit as_of_date for ETF price/share or split. Report the NAV visibility_note. Announcement dates alone cannot establish availability at market close or an unrevised first release.",
+        "etf_price_share_research returns unadjusted close, benchmark comparison and ten-thousand-share changes. Keep share changes in 万份 exactly as reported, without converting units or inferring cash flows.",
+        "fund_holdings_research and fund_dividend_research require the exact qualified event window and an explicit end-of-day as_of_date.",
+        "etf_split_research requires the entire qualified event window. Distinguish raw closes, split-adjusted returns and raw share units.",
         "Report unavailable observations and exact data version. The exact registered fund scopes may use byq_data_demand_create on a verified gap. A not_disclosed result requires no preparation. This tool does not call a provider.",
       ].join(" "),
       inputSchema: z.object({
         scope_kind: z.enum(MARKET_FUND_RESEARCH_KINDS),
-        start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        as_of_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        symbol: fundSymbol,
+        start_date: z.iso.date(),
+        end_date: z.iso.date(),
+        as_of_date: z.iso.date().optional(),
         nav_basis: z.enum(["unit_nav", "adj_nav"]).optional(),
         data_version: z.string().regex(/^[0-9a-f]{64}$/).optional(),
       }).strict().refine(args => {
+        if (!qualifiedFundWindow(args.scope_kind, args.symbol, args.start_date, args.end_date)) return false;
         const needsCutoff = ["fund_nav_research", "fund_holdings_research", "fund_dividend_research"]
           .includes(args.scope_kind);
         return (args.as_of_date !== undefined) === needsCutoff

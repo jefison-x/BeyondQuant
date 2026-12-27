@@ -669,14 +669,18 @@ def _replacement_history(monkeypatch, tmp_path, *, automatic=False):
         {**_trace_event(5), "kind": "session.result", "payload": {"run_id": ROOT_ID}},
         {**_trace_event(6), "kind": "session.closed", "payload": {"reason": "released"}},
     ]
-    if automatic:
+    if automatic == "grouped":
+        events[1] = {**_trace_event(2), "kind": "session.prompt.accepted", "payload": {
+            "run_id": other_root, "message_id": "message_" + "a" * 32, "content_sha256": _ORIGINAL_HASH}}
+        events[2] = {**_trace_event(3), "kind": "session.result", "payload": {"run_id": other_root}}
+    elif automatic:
         events[2] = {**_trace_event(3), "kind": "session.started", "payload": {"run_id": ROOT_ID}}
         events[3] = {**_trace_event(4), "kind": "session.prompt.accepted", "payload": {
             "run_id": ROOT_ID, "message_id": "message_" + "a" * 32, "content_sha256": _ORIGINAL_HASH}}
     for event in events:
         store.append(event)
     roots = []
-    for event in (events[1], events[4]):
+    for event in (events[2 if automatic == "grouped" else 1], events[4]):
         receipt = main.lifecycle_receipt(main.project_lifecycle_event(event, SESSION_ID, TRACE_ID))
         roots.append({
             "root_run_id": receipt["root_run_id"], "status": "completed", "authority_status": "closed",
@@ -696,7 +700,7 @@ def _replacement_history(monkeypatch, tmp_path, *, automatic=False):
     return store, roots
 
 
-@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("automatic", [False, True, "grouped"])
 def test_missing_runtime_replaces_exact_latest_settled_root_and_acks_boundary(monkeypatch, tmp_path, automatic):
     store, roots = _replacement_history(monkeypatch, tmp_path, automatic=automatic)
     receipt = {"schema_version": "agent-run-lifecycle-receipt.v1", "root_run_id": ROOT_ID,
@@ -739,7 +743,10 @@ def test_missing_runtime_replaces_exact_latest_settled_root_and_acks_boundary(mo
                          session_id=SESSION_ID, conversation_id=CONVERSATION_ID,
                          continuation_id="rdcontinuation_" + "e" * 32, source_root_id=ROOT_ID,
                          source_message_id="message_" + "a" * 32, source_message_sha256=_ORIGINAL_HASH)
-        for change in ({"status": "dispatching"}, {"source_root_id": "e" * 32},
+        if automatic == "grouped":
+            candidate.update(source_root_id="e" * 32, predecessor_root_id=ROOT_ID)
+        for change in ({"status": "dispatching"}, {"source_root_id": "6" * 32},
+                       {"predecessor_root_id": "7" * 32},
                        {"source_message_sha256": "f" * 64}, {"ready_input_sha256": None}):
             with pytest.raises(main.ProductError):
                 main._restore_product_session(CONVERSATION_ID, PRINCIPAL, WORKSPACE_ID,

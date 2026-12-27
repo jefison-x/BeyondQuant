@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dismissModelSetup } from "./modelSetupDismissal";
 
+test.beforeEach(async ({ page }) => { await dismissModelSetup(page); });
 async function openUserDestination(page: Page, label: string) {
   await page.getByTitle(/用户设置/).click();
   await page.getByRole("menuitem", { name: label }).click();

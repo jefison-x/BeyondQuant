@@ -140,10 +140,11 @@ export function submitTurn(
   sessionId: string,
   content: string,
   token: string,
+  retryTerminalSequence?: number,
 ): Promise<{ accepted: boolean; run_id?: string }> {
   return jsonRequest(`${AGENT_ROOT}/sessions/${encodeURIComponent(sessionId)}/turns`, token, {
     method: "POST",
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, retry_terminal_sequence: retryTerminalSequence }),
   });
 }
 

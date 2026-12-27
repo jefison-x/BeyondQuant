@@ -27,6 +27,7 @@ const prompt = ref("");
 const error = ref("");
 const busy = ref(false);
 const retryDraftBusy = ref(false);
+const attemptedRetry = ref("");
 const loading = ref(false);
 const initialized = ref(false);
 const requestedSessionUnavailable = ref(false);
@@ -190,6 +191,19 @@ function runIdsBySequence(events: WorkflowTraceEvent[], sequences: number[]): Ma
 }
 
 function replayMessages(messages: AgentReplayMessage[], events: WorkflowTraceEvent[]): AgentMessage[] {
+  // Older catalog entries trim each fragment. Recover whitespace only from
+  // an identical projected delta, never replace a changed/redacted answer.
+  const fragments = new Map<number, string>();
+  for (const event of events) {
+    if (event.kind === "agent.output.delta" && typeof event.payload.delta === "string") {
+      fragments.set(event.sequence, event.payload.delta);
+    }
+  }
+  function replayText(message: AgentReplayMessage) {
+    if (message.role !== "assistant" || typeof message.workflow_sequence !== "number") return message.content;
+    const raw = fragments.get(message.workflow_sequence);
+    return raw?.trim() === message.content ? raw : message.content;
+  }
   const persistedAnswerSequences = new Set(messages
     .filter((message) => message.role === "assistant" && typeof message.workflow_sequence === "number")
     .map((message) => message.workflow_sequence));
@@ -211,7 +225,7 @@ function replayMessages(messages: AgentReplayMessage[], events: WorkflowTraceEve
     ...messages.map((message) => ({
       kind: message.role === "assistant" ? "agent" as const : "user" as const,
       at: message.created_at,
-      text: message.content,
+      text: replayText(message),
       messageId: message.message_id,
       anchor: message.role === "assistant"
         ? message.reply_to_message_id || inputs.get(runIds.get(message.workflow_sequence ?? -1) ?? "") || "" : "",
@@ -246,6 +260,11 @@ function replayMessages(messages: AgentReplayMessage[], events: WorkflowTraceEve
     const last = result[result.length - 1];
     const lastRunId = last?.role === "agent" ? agentMessageRunIds.get(toRaw(last)) ?? "" : "";
     if (item.kind === "agent" && item.runId && last?.role === "agent" && lastRunId === item.runId) {
+      // Traces can be paged out. Preserve adjacent complete Markdown rows.
+      if (item.messageId && !fragments.has(item.order) && item.text.startsWith("|")
+          && /(?:^|\n)\|[^\n]+\|$/.test(last.text) && /^\|[^\n]+\|(?:\n|$)/.test(item.text)) {
+        last.text += "\n";
+      }
       last.text += item.text;
     } else {
       const message: AgentMessage = { role: item.kind, text: item.text, createdAt: item.at };
@@ -719,7 +738,14 @@ function navigateCard(event: WorkflowCardEvent) {
   void router.push(workflowCardDestination(event, agent.activeSessionId));
 }
 
-async function send(value = prompt.value) {
+const retryableOutcome = computed(() => {
+  const last = outcomes.value.at(-1);
+  return last?.retryInSession && !last.laterTurnStarted && last.key !== attemptedRetry.value
+    && replayRun.value.failureCode === "model-initial-connection-failed" && !sessionContinuationBlocked.value
+    ? last : undefined;
+});
+
+async function send(value = prompt.value, retrySequence?: number) {
   const content = value.trim();
   // A late initial catalog can still change the target conversation.
   if (!initialized.value || !content || busy.value || loading.value || requestedSessionUnavailable.value || runActive.value || softCancelPending.value) return;
@@ -747,10 +773,17 @@ async function send(value = prompt.value) {
       await resumeSession(pendingSession, auth.token);
       if (!stillCurrent() || sessionContinuationBlocked.value) return;
     }
+    if (retrySequence !== undefined) {
+      const outcome = retryableOutcome.value;
+      if (outcome?.sequence !== retrySequence || runActive.value || prompt.value.trim()) return;
+      // Claim the control before posting, including when the response is lost.
+      attemptedRetry.value = outcome.key;
+    }
     pendingMessage = { role: "user", text: content, createdAt: new Date().toISOString() };
     agent.addMessage(pendingMessage);
     localRunStartedAt.value = new Date().toISOString();
-    await submitTurn(pendingSession, content, auth.token);
+    if (retrySequence === undefined) await submitTurn(pendingSession, content, auth.token);
+    else await submitTurn(pendingSession, content, auth.token, retrySequence);
     if (!stillCurrent()) return;
     scheduleRunReconciliation(pendingSession, generation);
     if (prompt.value === value) prompt.value = "";
@@ -774,9 +807,9 @@ async function send(value = prompt.value) {
       // Keep the visible message, and avoid inviting a duplicate submission.
       prompt.value = "";
     }
-    if (exc instanceof AgentRequestError && exc.status === 503
-        && (exc.code === "chat_maintenance" || exc.code === "prompt_not_saved")
-        && pendingMessage && agent.activeSessionId === pendingSession) {
+    if (exc instanceof AgentRequestError && pendingMessage && agent.activeSessionId === pendingSession
+        && ((exc.status === 503 && (exc.code === "chat_maintenance" || exc.code === "prompt_not_saved"))
+          || (retrySequence !== undefined && exc.status === 409 && exc.code === "agent_retry_draft_unavailable"))) {
       // These exact Product codes guarantee rejection before the durable user
       // write. Do not roll back optimistic messages for ambiguous network loss.
       agent.messages = agent.messages.filter(message => !(message.role === "user"
@@ -797,11 +830,32 @@ async function prepareRetryDraft(terminalSequence: number) {
   const generation = conversationGeneration;
   const stillCurrent = () => !viewDisposed && generation === conversationGeneration
     && agent.activeSessionId === sessionId && !runActive.value && !busy.value && !prompt.value.trim()
-    && outcomes.value.at(-1)?.sequence === terminalSequence;
+    && !loading.value && !requestedSessionUnavailable.value
+    && outcomes.value.at(-1)?.sequence === terminalSequence && !outcomes.value.at(-1)?.laterTurnStarted;
+  const sameSession = retryableOutcome.value?.sequence === terminalSequence;
+  if (!stillCurrent() || (!sameSession && !outcomes.value.at(-1)?.retryDraftCandidate)) return;
   retryDraftBusy.value = true;
   try {
     const draft = await getAgentRetryDraft(sessionId, terminalSequence, auth.token);
     if (!stillCurrent() || draft.terminal_sequence !== terminalSequence || !draft.content.trim()) return;
+    if (sameSession) {
+      if (retryableOutcome.value?.sequence !== terminalSequence) return;
+      try {
+        await ElMessageBox.confirm(draft.content, "在原会话重新发送这个问题？", {
+          confirmButtonText: "确认重试", cancelButtonText: "取消", dangerouslyUseHTMLString: false,
+          customClass: "agent-retry-confirm",
+        });
+      } catch { return; }
+      if (!stillCurrent() || retryableOutcome.value?.sequence !== terminalSequence) return;
+      const verified = await getAgentRetryDraft(sessionId, terminalSequence, auth.token);
+      if (!stillCurrent() || retryableOutcome.value?.sequence !== terminalSequence) return;
+      if (verified.terminal_sequence !== terminalSequence || verified.content !== draft.content) {
+        ElMessage.warning("原问题已变化，请先核对会话。");
+        return;
+      }
+      await send(verified.content, terminalSequence);
+      return;
+    }
     const newSession = createRequestId();
     await router.replace({ path: "/agent", query: { new: newSession } });
     await nextTick();
@@ -1022,6 +1076,10 @@ onBeforeUnmount(() => {
                 @click="prepareRetryDraft(item.outcome.sequence)">带到新会话重试</el-button>
               <small><time :datetime="item.outcome.timestamp">{{ new Date(item.outcome.timestamp).toLocaleString() }}</time><span v-if="item.outcome.laterTurnStarted"> · 后续已发起新一轮（不表示原任务已完成）</span></small>
               </details>
+              <el-button v-if="item.outcome.key === retryableOutcome?.key"
+                text type="primary" data-testid="retry-in-session" :loading="retryDraftBusy"
+                :disabled="busy || loading || runActive || Boolean(prompt.trim())"
+                @click="prepareRetryDraft(item.outcome.sequence)">在原会话重试</el-button>
             </div>
           </article>
           <WorkflowCard v-else :event="item.card" @navigate="navigateCard" />
@@ -1102,6 +1160,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+:global(.agent-retry-confirm .el-message-box__message) {
+  max-height: 50vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 .failure-diagnostic { display: block; overflow-wrap: anywhere; margin-top: .4rem; }
 .conversation-workspace { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
 .conversation-header, .composer-wrap { flex: none; }
@@ -1115,10 +1179,10 @@ onBeforeUnmount(() => {
 .header-actions { align-items: center; display: flex; gap: .15rem; }
 .conversation-canvas { min-height: 0; overflow-y: auto; padding: 2.2rem max(1rem, calc((100% - 860px) / 2)); }
 .conversation-empty { margin: clamp(2rem, 9vh, 7rem) auto 0; max-width: 720px; text-align: center; }
-.xiaoba-mark { align-items: center; background: var(--byq-brand-contrast); border-radius: 18px; color: var(--byq-on-brand); display: inline-flex; font-size: 13px; font-weight: 900; height: 56px; justify-content: center; width: 56px; }
+.xiaoba-mark { align-items: center; background: var(--byq-brand-fill); border-radius: 18px; color: var(--byq-on-brand-fill); display: inline-flex; font-size: 13px; font-weight: 900; height: 56px; justify-content: center; width: 56px; }
 .conversation-empty h1 { color: var(--byq-text); font-size: clamp(24px, 3vw, 34px); margin: 1rem 0 .55rem; }.conversation-empty p { color: var(--byq-text-muted); line-height: 1.7; margin: 0 auto 1.4rem; max-width: 620px; }
 .starter-grid { display: grid; gap: .65rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }.starter-grid button { background: var(--byq-surface); border: 1px solid var(--byq-border); border-radius: var(--byq-radius); color: var(--byq-text-muted); cursor: pointer; line-height: 1.5; padding: .85rem; text-align: left; }.starter-grid button:hover { border-color: var(--byq-brand); color: var(--byq-text); }
-.timeline { display: grid; gap: 1.15rem; margin: 0 auto; max-width: 860px; }.conversation-message { display: grid; gap: .7rem; grid-template-columns: minmax(42px, max-content) minmax(0, 1fr); }.message-author { align-items: center; background: var(--byq-surface-muted); border-radius: 12px; color: var(--byq-text-muted); display: flex; font-size: 11px; font-weight: 850; height: 36px; justify-content: center; max-width: 96px; min-width: 36px; overflow: hidden; padding: 0 7px; text-overflow: ellipsis; white-space: nowrap; }.conversation-message.agent .message-author { background: var(--byq-brand-contrast); color: var(--byq-on-brand); width: 36px; }.message-body { color: var(--byq-text); line-height: 1.75; padding: .35rem 0; white-space: pre-wrap; }.conversation-message.user .message-body { background: var(--byq-brand-soft); border-radius: 16px; justify-self: start; padding: .7rem .9rem; }
+.timeline { display: grid; gap: 1.15rem; margin: 0 auto; max-width: 860px; }.conversation-message { display: grid; gap: .7rem; grid-template-columns: minmax(42px, max-content) minmax(0, 1fr); }.message-author { align-items: center; background: var(--byq-surface-muted); border-radius: 12px; color: var(--byq-text-muted); display: flex; font-size: 11px; font-weight: 850; height: 36px; justify-content: center; max-width: 96px; min-width: 36px; overflow: hidden; padding: 0 7px; text-overflow: ellipsis; white-space: nowrap; }.conversation-message.agent .message-author { background: var(--byq-brand-fill); color: var(--byq-on-brand-fill); width: 36px; }.message-body { color: var(--byq-text); line-height: 1.75; padding: .35rem 0; white-space: pre-wrap; }.conversation-message.user .message-body { background: var(--byq-brand-soft); border-radius: 16px; justify-self: start; padding: .7rem .9rem; }
 .starter-grid button strong, .starter-grid button span { display: block; }
 .starter-grid button strong { color: var(--byq-text); margin-bottom: .3rem; }
 .starter-grid button span { font-size: 12px; }

@@ -50,6 +50,7 @@ describe("UserSettingsMenu", () => {
     expect(wrapper.text()).not.toContain("反馈与建议");
     expect(wrapper.text()).toContain("智能助手偏好");
     expect(wrapper.text()).not.toContain("系统设置");
+    expect(wrapper.text()).toContain("数据中心");
     expect(wrapper.text()).not.toMatch(/邀请|成员管理|切换工作区|创建工作区/);
     expect(wrapper.html()).not.toContain("workspace_alice");
   });
@@ -85,6 +86,8 @@ describe("UserSettingsMenu", () => {
     } } });
     expect(wrapper.text()).toContain("大大（Admin）的个人工作区");
     expect(wrapper.text()).not.toContain("Bootstrap Admin");
+    expect(wrapper.text()).toContain("系统设置");
+    expect(wrapper.text()).not.toContain("数据中心");
     auth.setUser({ ...auth.user!, display_name: "新昵称" });
     await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain("新昵称（Admin）的个人工作区");

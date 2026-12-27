@@ -70,7 +70,7 @@ test('binding and profile deletion recover their original command after lost ack
   });
   await page.locator('.binding-row .el-select__wrapper').scrollIntoViewIfNeeded();
   await page.locator('.binding-row .el-select__wrapper').click();
-  await expect(page.getByRole('combobox',{name:'小巴 Product Agent 模型档案'})).toHaveAttribute('aria-expanded','true');
+  await expect(page.getByRole('combobox',{name:'小巴默认模型'})).toHaveAttribute('aria-expanded','true');
   await page.getByRole('option').filter({hasText:name}).click();
   await expect(page.getByText('有一笔模型操作尚未确认',{exact:true})).toBeVisible();await page.reload();
   let received=page.waitForResponse(r=>r.url().includes('/models/commands/receipts?'));

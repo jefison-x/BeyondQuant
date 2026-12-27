@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { normalizeResearchPreparationScope } from "@/researchPreparation";
 import Panel from "./ResearchDataPreparationPanel.vue";
 import {
+  controlResearchPreparation,
   createConversationResearchPreparation,
   getConversationResearchPreparation,
   listConversationResearchPreparations,
@@ -13,6 +15,7 @@ import type { ConversationResearchPreparationReceipt } from "@/api/dataCenter";
 
 vi.mock("@/api/dataCenter", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/api/dataCenter")>(),
+  controlResearchPreparation: vi.fn(),
   createConversationResearchPreparation: vi.fn(),
   getConversationResearchPreparation: vi.fn(),
   listConversationResearchPreparations: vi.fn(),
@@ -79,6 +82,58 @@ describe("research data preparation panel", () => {
     vi.clearAllMocks();
     sessionStorage.clear();
     vi.useRealTimers();
+  });
+
+  it("shows long research progress and sends revision-bound pause to the original conversation", async () => {
+    const task: ConversationResearchPreparationReceipt = {
+      ...receipt("running", "group", scope, "waiting"),
+      scope: { ...scope, symbols: ["SW2021"], asset_type: "industry", capability_id: "sw2021_comparison",
+        fields: ["close"], start_date: "20211224", end_date: "20261224" },
+      progress: { unit: "sessions", done: 600, total: 1200 }, control: { paused: false, revision: 0 },
+    };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValue({ preparations: [task] });
+    vi.mocked(controlResearchPreparation).mockResolvedValue({ ...task, control: { paused: true, revision: 1 } });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.text()).toContain("50%");
+    await wrapper.findAll("button").find(b => b.text() === "暂停取数")!.trigger("click");
+    await flushPromises();
+    expect(controlResearchPreparation).toHaveBeenCalledWith("conversation-private", "group", "pause", 0);
+    expect(wrapper.text()).toContain("恢复取数");
+    wrapper.unmount();
+  });
+
+  it("keeps a paused subscription reachable after automatic answering stops", async () => {
+    vi.mocked(listConversationResearchPreparations).mockResolvedValue({ preparations: [{
+      ...receipt("queued", "paused", scope, "cancelled"),
+      scope: { ...scope, symbols: ["场内全部"], asset_type: "series", capability_id: "market_series", fields: ["fund_screen"] },
+      control: { paused: true, revision: 2 },
+    }] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.text()).toContain("恢复取数");
+    expect(wrapper.text()).toContain("取消任务");
+    wrapper.unmount();
+  });
+
+  it("isolates incompatible receipts without making their content actionable", async () => {
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      { ...receipt("running", "private-id", scope, "waiting"), scope: { ...scope, asset_type: "unknown" } },
+      { ...receipt("failed", "future", scope), scope_version: "market-scopes.v9", error: "never-render" },
+      receipt("running", "future", scope, "waiting"),
+      { ...receipt("running", "new-status", scope, "waiting"), status: "unrecognized" },
+      receipt("running", "ok", scope, "waiting"),
+    ] as ConversationResearchPreparationReceipt[] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("3 条");
+    expect(wrapper.text()).not.toMatch(/private-id|never-render/);
+    expect(wrapper.findAll(".automatic-status")).toHaveLength(1);
+    expect(wrapper.findAll("button")).toHaveLength(1);
+    await wrapper.setProps({conversationId: "second-conversation"});
+    await flushPromises();
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("keeps active task summaries compact and exposes dates on demand", async () => {
@@ -255,6 +310,190 @@ describe("research data preparation panel", () => {
     await flushPromises();
     resolveOld(receipt("running", "second", { ...scope, symbols: ["601398.SH"] }, "waiting"));
     await flushPromises();
+    expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("discovers both industry scopes as soon as the first answer arrives, without submitting a job", async () => {
+    vi.useFakeTimers();
+    const industry = { ...scope, symbols: ["SW2021"], asset_type: "industry" as const, start_date: "20260301" };
+    const comparison = { ...industry, capability_id: "sw2021_comparison" as const, fields: ["close"] };
+    const breadth = { ...industry, capability_id: "sw2021_breadth" as const, start_date: "20260323" };
+    vi.mocked(listConversationResearchPreparations)
+      .mockResolvedValueOnce({ preparations: [] })
+      .mockResolvedValueOnce({ preparations: [
+        receipt("completed", "comparison", comparison, "waiting"),
+        receipt("queued", "breadth", breadth, "waiting"),
+      ] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    wrapper.vm.refreshAfterAgentResult();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wrapper.text()).toContain("2 组任务中，1 组数据已就绪");
+    const notices = wrapper.findAll(".automatic-status");
+    expect(notices).toHaveLength(2);
+    expect(notices[0].get(".task-summary").text()).toContain("申万一级与宽基对照");
+    expect(notices[0].get(".task-summary").text()).toContain("数据已就绪");
+    expect(notices[1].get(".task-summary").text()).toContain("申万一级历史成分与广度");
+    expect(notices[1].get(".task-summary").text()).toContain("排队");
+    expect(notices[1].get("details").text()).toContain("2026-03-23 至 2026-03-31");
+    expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("distinguishes queued recovery from unresolved execution without resubmitting", async () => {
+    vi.useFakeTimers();
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      { ...receipt("completed", "queued", scope),
+        auto_continuation: { status: "waiting", wait_reason: "recovery_pending" } },
+      { ...receipt("completed", "unknown", scope),
+        auto_continuation: { status: "bound", wait_reason: "dispatch_unconfirmed" } },
+    ] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.text()).toContain("按顺序续研");
+    expect(wrapper.text()).toContain("不会重复派发");
+    expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    expect(retryConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("keeps a single actionable receipt per OTC screening or holdings request", async () => {
+    const series = { ...scope, asset_type: "series" as const, capability_id: "market_series" as const };
+    const screen = { ...series, symbols: ["生物医药"], fields: ["fund_screen"] };
+    const holdings = { ...series, symbols: ["110023.OF"], fields: ["fund_portfolio"] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("queued", "screen", screen, "waiting"), receipt("running", "screen", screen, "waiting"),
+      receipt("queued", "holdings", holdings, "waiting"),
+    ] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    const notices = wrapper.findAll(".automatic-status");
+    expect(notices).toHaveLength(2);
+    expect(notices[0].text()).toContain("生物医药 · 场内外基金筛选");
+    expect(notices[0].text()).toContain("2026-01-01 至 2026-03-31");
+    expect(notices[1].text()).toContain("110023.OF · 基金持仓");
+    expect(wrapper.text()).not.toMatch(/无法核对|fund_screen|fund_portfolio/);
+    expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("shows the Product API correction once without retrying an unsuccessful screening", async () => {
+    const screen = { ...scope, asset_type: "series" as const, capability_id: "market_series" as const,
+      symbols: ["生物医药"], fields: ["fund_screen"] };
+    const failed = { ...receipt("failed", "screen", screen, "failed"), error: "请核对候选范围或调整主题。" };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [failed, failed] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain("生物医药 · 场内外基金筛选");
+    expect(wrapper.text().split(failed.error)).toHaveLength(2);
+    expect(retryConversationResearchPreparation).not.toHaveBeenCalled();
+    expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["moneyflow", "个股资金流向"], ["margin_detail", "个股融资融券明细"], ["block_trade", "大宗交易"],
+    ["top_list", "龙虎榜明细"], ["top_inst", "龙虎榜机构交易"], ["hk_hold", "沪深股通持股"],
+    ["stk_holdernumber", "股东人数"], ["top10_holders", "十大股东"], ["pledge_stat", "股权质押统计"],
+    ["pledge_detail", "股权质押明细"], ["share_float", "限售解禁"], ["stk_holdertrade", "股东增减持"],
+    ["repurchase", "股份回购"],
+    ["forecast", "业绩预告"], ["express", "业绩快报"], ["disclosure_date", "财报披露日程"],
+    ["fina_mainbz", "主营业务构成"], ["fina_audit", "财报审计意见"],
+  ])("renders the verified single-stock %s receipt", async (endpoint, label) => {
+    const series = { ...scope, asset_type: "series" as const, capability_id: "market_series" as const,
+      fields: [endpoint] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("completed", "income", series, "waiting")],
+    });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.get(".task-summary").text()).toContain(label);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["fund_peer", "510300.SH", "同类基金比较"], ["fund_peer", "110023.OF", "同类基金比较"],
+    ["fund_benchmark", "ALL", "基金业绩基准"], ["fund_filing", "创新药", "新发基金申报"],
+  ])("presents the %s projection with the exact %s scope", async (endpoint, symbol, label) => {
+    const series = { ...scope, asset_type: "series" as const, capability_id: "market_series" as const,
+      fields: [endpoint], symbols: [symbol] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("completed", "fund", series, "waiting")],
+    });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.get(".task-summary").text()).toContain(symbol + " · " + label);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["moneyflow_hsgt", "HSGT", "沪深港通资金流向"], ["margin", "SSE", "交易所融资融券汇总"],
+    ["margin", "SZSE", "交易所融资融券汇总"], ["margin", "BSE", "交易所融资融券汇总"],
+  ])("separates %s market %s from one stock", async (endpoint, symbol, label) => {
+    const series = { ...scope, asset_type: "series" as const, capability_id: "market_series" as const,
+      fields: [endpoint], symbols: [symbol] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [receipt("completed", "market", series, "waiting")],
+    });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    expect(wrapper.get(".task-summary").text()).toContain(symbol + " · " + label);
+    for (const invalid of [{ symbols: ["600036.SH"] }, { fields: ["moneyflow"] }, { symbols: ["ALL"] }]) {
+      expect(normalizeResearchPreparationScope({ ...series, ...invalid }, { allowSeries: true })).toBeNull();
+    }
+    wrapper.unmount();
+  });
+
+  it("distinguishes reports for the same symbol and never treats a delayed dispatch as an unknown or a failure", async () => {
+    vi.useFakeTimers();
+    const series = { ...scope, asset_type: "series" as const, capability_id: "market_series" as const };
+    const income = { ...series, fields: ["income"] };
+    const cashflow = { ...series, fields: ["cashflow"] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      { ...receipt("completed", "income", income),
+        auto_continuation: { status: "waiting", wait_reason: "tool_outcome_unknown" } },
+      { ...receipt("completed", "cash", cashflow),
+        auto_continuation: { status: "dispatching", wait_reason: "continuation_delayed" } },
+    ] });
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    const [first, second] = wrapper.findAll(".automatic-status");
+    expect(first.get(".task-summary").text()).toContain("利润表");
+    expect(second.get(".task-summary").text()).toContain("现金流量表");
+    expect(first.text()).toContain("上一轮有工具调用结果尚未确认");
+    expect(first.text()).not.toContain("续研等待较久");
+    expect(second.text()).toContain("续研等待较久");
+    expect(second.text()).not.toMatch(/尚未确认|失败|正在原会话自动继续研究/);
+    vi.mocked(getConversationResearchPreparation).mockImplementation(async (_conversation, id) =>
+      receipt("completed", id, id === "income" ? income : cashflow, "succeeded"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).not.toMatch(/尚未确认|续研等待较久/);
+    expect(wrapper.emitted("completed")).toHaveLength(2);
+    expect(retryConversationResearchPreparation).not.toHaveBeenCalled();
+    expect(createConversationResearchPreparation).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("discloses a failed peer while another scope continues, then clears transient status", async () => {
+    vi.useFakeTimers();
+    const peer = { ...scope, symbols: ["601398.SH"] };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({ preparations: [
+      receipt("completed", "one", scope, "waiting"),
+      receipt("running", "two", peer, "waiting"),
+    ] });
+    vi.mocked(getConversationResearchPreparation).mockImplementation(async (_conversation, id) => id === "one"
+      ? receipt("completed", id, scope, "bound")
+      : receipt("failed", id, peer, "failed"));
+    const wrapper = wrapperFor(false);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wrapper.text()).toContain("601398.SH");
+    expect(wrapper.text()).toContain("该组未完成");
+    expect(wrapper.text()).toContain("小巴正在继续研究");
+    expect(wrapper.findAll("button")).toHaveLength(0);
+    vi.mocked(getConversationResearchPreparation).mockResolvedValue(receipt("completed", "one", scope, "succeeded"));
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(wrapper.find('[aria-label="研究数据准备"]').exists()).toBe(false);
     wrapper.unmount();
   });
@@ -517,6 +756,19 @@ describe("research data preparation panel", () => {
     await wrapper.findAll("button").find((button) => button.text() === "带入续研草稿")!.trigger("click");
     expect(wrapper.emitted("continue")?.[0]?.[0]).toContain("600036.SH");
     expect(wrapper.emitted("continue")?.[0]?.[0]).toContain("不创建股票池");
+    wrapper.unmount();
+  });
+
+  it.each(["provider", "unexpected-private-marker", undefined])("only attributes confirmed failures to the provider (%s)", async (failure_kind) => {
+    const failed = { ...receipt("failed", "provider", scope, "failed"), failure_kind, error: "请稍后核对。" };
+    vi.mocked(listConversationResearchPreparations).mockResolvedValueOnce({
+      preparations: [failed as ConversationResearchPreparationReceipt],
+    });
+    const wrapper = wrapperFor();
+    await flushPromises();
+    expect(wrapper.text()).toContain("补数失败");
+    expect(wrapper.text().includes("数据源异常")).toBe(failure_kind === "provider");
+    expect(wrapper.text()).not.toContain("unexpected-private-marker");
     wrapper.unmount();
   });
 

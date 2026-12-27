@@ -864,12 +864,27 @@ def test_official_ordinary_overlay_selects_the_resolved_provider_before_session_
     background = json.loads(create_acp_product_execution_overlay(**options, interactive=False))
     assert background[0]["config"]["retryPolicy"] == {"mode": "normal", "maxRetries": 0}
     assert background[1:] == overlay[1:]
-    for index, value in enumerate((background, overlay)):
+    assert "thinking" not in overlay[0]["config"]
+    variants = []
+    for flag, expected in ((True, "enabled"), (False, "disabled")):
+        variant = json.loads(create_acp_product_execution_overlay(**options, reasoning_enabled=flag))
+        assert variant[0]["config"]["thinking"] == expected
+        assert variant[1:] == background[1:]
+        variants.append(variant)
+    with pytest.raises(ValueError, match="reasoning preference"):
+        create_acp_product_execution_overlay(**options, reasoning_enabled=1)
+    for index, value in enumerate((background, overlay, *variants)):
         home = tmp_path / str(index)
         home.mkdir(mode=0o700)
         _prepare_private_product_home(home)
         _write_continuation_guard(home, base64.b64encode(json.dumps(value).encode()).decode(),
                                   root_run_id="a" * 32)
+    for invalid in (True, None, "on", {}, []):
+        altered = json.loads(json.dumps(overlay))
+        altered[0]["config"]["thinking"] = invalid
+        with pytest.raises(AcpTransportError, match="official ordinary provider"):
+            _write_continuation_guard(home, base64.b64encode(json.dumps(altered).encode()).decode(),
+                                      root_run_id="a" * 32)
     for change in ({"maxRetries": True}, {"maxRetries": 3.0}, {"maxRetries": 4},
                    {"retryableCodes": ["INVALID_TOOL_ARGUMENTS", "TRANSPORT"]},
                    {"retryableCodes": ["EMPTY_RESPONSE"]}, {"mode": "always"}):
@@ -992,3 +1007,24 @@ def test_product_turn_disconnected_waiter_is_not_dispatched_upstream_after_slot_
         proxy.close()
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("flag", [True, False, None, 1, "false"])
+def test_model_resolution_preserves_only_boolean_reasoning(monkeypatch, flag):
+    from types import SimpleNamespace
+    from app.runtime import RuntimeAdapter, ModelCredentialUnavailable
+
+    resolution = {"provider": "deepseek-official", "model": "deepseek-flash",
+                  "api_key": "fixture-only", "reasoning_enabled": flag}
+    response = SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                               json=lambda: {"resolution": resolution})
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response)
+    adapter = SimpleNamespace(_model_api_key=None, _provider="deepseek-official",
+                              _model="deepseek-flash", _resolver_token="fixture",
+                              _backend_url="http://backend.test")
+    args = dict(owner_principal="alice", session_id="session-a", trace_id="trace-a")
+    if type(flag) is bool:
+        assert RuntimeAdapter._resolve_model(adapter, **args)["reasoning_enabled"] is flag
+    else:
+        with pytest.raises(ModelCredentialUnavailable):
+            RuntimeAdapter._resolve_model(adapter, **args)

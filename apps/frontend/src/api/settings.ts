@@ -195,3 +195,14 @@ export function getPolicyReceipt(command:import('./policySubmission').PolicySubm
   if(command.resource_id)params.set('resource_id',command.resource_id);
   return request('/settings/agent-policy/receipts?'+params);
 }
+
+export interface KeyHistoryEvent {
+  action: string | null;
+  purpose: string | null;
+  credential_id: string | null;
+  created_at: string | null;
+}
+
+export function getKeyHistory() {
+  return request<{ events: KeyHistoryEvent[] }>("/settings/security/key-history");
+}

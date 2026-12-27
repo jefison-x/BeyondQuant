@@ -1017,6 +1017,11 @@ def _validated_research_data_continuation(value, context):
         raise ValueError("invalid research continuation ID")
     if not _valid_prompt_run_id(value.get("source_root_id")):
         raise ValueError("invalid originating research root")
+    if "predecessor_root_id" in value:
+        previous = value["predecessor_root_id"]
+        if (not isinstance(previous, str) or not re.fullmatch(r"[a-f0-9]{32}", previous)
+                or previous == value["source_root_id"]):
+            raise ValueError("invalid research continuation predecessor")
     return continuation_id
 
 
@@ -1029,12 +1034,41 @@ def _has_research_continuation_source(session: ProductSession, candidate: dict) 
     }
     bindings = [event["payload"] for event in events
                 if event["kind"] == "session.prompt.accepted" and event["payload"].get("run_id") == root]
-    return bindings == [source]
+    if bindings != [source]:
+        return False
+    # The Backend seals each read separately. A later read still belongs to
+    # the same user message, but Runtime must acknowledge the preceding read.
+    previous = candidate.get("predecessor_root_id")
+    if previous is None:
+        return True
+    terminals = [event["payload"].get("run_id") for event in events
+                 if event["kind"] in {"session.result", "session.failed", "session.cancelled"}
+                 and isinstance(event.get("payload"), dict)]
+    return (root in terminals and terminals[-1] == previous
+            and not any(event["kind"] == "session.prompt.accepted"
+                        and event["payload"].get("run_id") == previous for event in events))
 
 
 def _consume_research_data_continuation(context):
-    candidate = _research_data_continuation_request(context, "peek").get("continuation")
+    offer = _research_data_continuation_request(context, "peek")
+    candidate = offer.get("continuation")
     if candidate is None:
+        boot = offer.get("observe_boot")
+        if _valid_runtime_boot_id(boot) and boot == _runtime_authority_snapshot().get("boot_id"):
+            principal = Principal(subject=context["owner"])
+            try:
+                current = product_sessions.get_owned(context["conversation_id"], principal)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                # Reconnect the existing SSE collector only. Never create a
+                # shell, replace a binding, submit a prompt or replay a write.
+                _restore_product_session(context["conversation_id"], principal, context["workspace_id"],
+                                         observe_live=(context["session_id"], context["trace_id"], boot))
+            else:
+                if (current.session_id, current.trace_id, current.boot_id) != (
+                        context["session_id"], context["trace_id"], boot):
+                    raise ValueError("research observer identity mismatch")
         return
     continuation_id = _validated_research_data_continuation(candidate, context)
     principal = Principal(subject=context["owner"])
@@ -1063,7 +1097,7 @@ def _consume_research_data_continuation(context):
 def _dispatch_ready_research_continuation(context, session, candidate, continuation_id):
     readiness = _continuation_adapter_get(
         f"/internal/runtime/sessions/{session.session_id}/research-data-continuation-readiness",
-        params={"source_root_id": candidate["source_root_id"]},
+        params={"source_root_id": candidate.get("predecessor_root_id", candidate["source_root_id"])},
     )
     if readiness != {"ready": True} or not _has_research_continuation_source(session, candidate):
         return
@@ -1077,7 +1111,7 @@ def _dispatch_ready_research_continuation(context, session, candidate, continuat
         return
     if (_validated_research_data_continuation(claim, context) != continuation_id
             or any(claim.get(key) != candidate.get(key) for key in (
-                "source_root_id", "source_message_id", "source_message_sha256",
+                "source_root_id", "predecessor_root_id", "source_message_id", "source_message_sha256",
             ))):
         raise ValueError("research continuation claim identity mismatch")
     instruction = claim.get("instruction")
@@ -1993,6 +2027,7 @@ async def product_auth_error_handler(request: Request, exc: ProductAuthError) ->
 
 
 class ProductPromptRequest(BaseModel):
+    retry_terminal_sequence: int | None = Field(default=None, ge=1, strict=True)
     content: str = Field(min_length=1, max_length=12_000)
 
 
@@ -3805,7 +3840,7 @@ def _request_replacement_binding(
                 or ready_research.get("reason") != "verified_data_ready"
                 or not isinstance(ready_research.get("ready_input_sha256"), str)
                 or not re.fullmatch(r"[0-9a-f]{64}", ready_research["ready_input_sha256"])
-                or ready_research["source_root_id"] != proof["root_run_id"]
+                or ready_research.get("predecessor_root_id", ready_research["source_root_id"]) != proof["root_run_id"]
                 or not _has_research_continuation_source(session, ready_research)):
             _raise_agent_session_interrupted()
     token = os.environ.get("BYQ_RUNTIME_AUTHORITY_TOKEN", "")
@@ -3932,6 +3967,7 @@ def _restore_product_session(
     conversation_id: str, principal: Principal, workspace_id: str, *, force_recovery: bool = False,
     required_recovery_state: str | tuple[str, ...] | None = None,
     ready_research: dict | None = None,
+    observe_live: tuple[str, str, str] | None = None,
 ) -> ProductSession:
     body = _catalog_request("GET", f"/v1/product/conversations/{conversation_id}", principal, workspace_id)
     conversation = body.get("conversation")
@@ -3950,6 +3986,8 @@ def _restore_product_session(
         principal=principal,
         workspace_id=workspace_id,
     )
+    if observe_live and (session.session_id, session.trace_id) != observe_live[:2]:
+        raise ValueError("research observer catalog mismatch")
     trace_events = trace_store.read(session.session_id)
     trace_tail = max((event["sequence"] for event in trace_events), default=0)
     initial_sequence = max(trace_tail, 0)
@@ -3967,12 +4005,21 @@ def _restore_product_session(
                 "attach_live_only": True,
             },
         )
-        attached = _append_and_ack_recovery_boundary(session, attached, None)
+        if observe_live:
+            if attached.get("boot_id") != observe_live[2] or attached.get("recovery_boundary") is not None:
+                raise ValueError("research observer is not on the original live boot")
+        else:
+            attached = _append_and_ack_recovery_boundary(session, attached, None)
         live_tail = max((event["sequence"] for event in trace_store.read(session.session_id)), default=0)
-        if type(attached.get("sequence")) is not int or attached["sequence"] != live_tail:
+        # Only a verified live observer may catch up via the original replay
+        # stream. Other attachment paths still require an exact cursor match.
+        if (type(attached.get("sequence")) is not int or attached["sequence"] < live_tail
+                or (not observe_live and attached["sequence"] != live_tail)):
             raise HTTPException(status_code=503, detail="live Runtime sequence is not projected")
         session.boot_id = _adopt_runtime_session_boot(attached)
     except HTTPException as exc:
+        if observe_live:
+            raise
         if _is_lost_runtime_session(exc):
             fresh_shell = False
             try:
@@ -5109,7 +5156,14 @@ def update_product_session(
 
 @app.get("/v1/agent/sessions/{session_id}/retry-draft")
 def get_product_retry_draft(session_id: str, request: Request, terminal_sequence: int = Query(ge=1)) -> JSONResponse:
-    """Return the proven input for a fresh draft without restarting any run."""
+    content, _ = _verified_retry_input(session_id, request, terminal_sequence)
+    return JSONResponse({"terminal_sequence": terminal_sequence, "content": content},
+                        headers={"Cache-Control": "private, no-store"})
+
+
+def _verified_retry_input(session_id: str, request: Request, terminal_sequence: int,
+                          *, same_session: ProductSession | None = None) -> tuple[str, int]:
+    """Verify the failed root, latest user input and absence of tool effects."""
     principal, workspace_id = _trusted_request_identity(request)
     body = _catalog_request("GET", f"/v1/product/conversations/{session_id}", principal, workspace_id,
                             params={"latest_message_only": "true"})
@@ -5137,8 +5191,12 @@ def get_product_retry_draft(session_id: str, request: Request, terminal_sequence
     if (start["kind"] != "session.started" or failure["kind"] != "session.failed"
             or failure["sequence"] != terminal_sequence
             or failure["payload"].get("code") not in {
-                "model-service-unavailable", "model-service-rate-limited",
+                "model-service-unavailable", "model-service-rate-limited", "model-initial-connection-failed",
             }):
+        raise _retry_draft_unavailable()
+    if same_session is not None and (
+            failure["payload"]["code"] != "model-initial-connection-failed"
+            or same_session.session_id != session.session_id or same_session.trace_id != session.trace_id):
         raise _retry_draft_unavailable()
     lifecycle = project_lifecycle_event(failure, session.session_id, session.trace_id)
     if lifecycle is None or lifecycle["root_run_id"] != start["payload"].get("run_id"):
@@ -5177,8 +5235,7 @@ def get_product_retry_draft(session_id: str, request: Request, terminal_sequence
         prompt = _adapter_prompt_receipt(session.session_id, message["message_id"], content)
         if prompt is None or prompt["run_id"] != receipt["root_run_id"]:
             raise _retry_draft_unavailable()
-    return JSONResponse({"terminal_sequence": terminal_sequence, "content": content},
-                        headers={"Cache-Control": "private, no-store"})
+    return content, message["sequence"]
 
 
 def _retry_draft_unavailable() -> ProductError:
@@ -5222,10 +5279,22 @@ def submit_product_turn(
             raise ProductError(503, "prompt_not_saved",
                                "小巴暂时无法接续，这条消息未发送。输入已保留，请稍后重试。") from exc
         raise
-    persisted = _catalog_request(
-        "POST", f"/v1/product/conversations/{session.conversation_id}/messages",
-        session.principal, session.workspace_id, payload={"content": request.content},
-    )
+    message_payload: dict[str, object] = {"content": request.content}
+    if request.retry_terminal_sequence is not None:
+        original, previous = _verified_retry_input(
+            session_id, http_request, request.retry_terminal_sequence, same_session=session)
+        if request.content != original:
+            raise _retry_draft_unavailable()
+        message_payload["expected_previous_sequence"] = previous
+    try:
+        persisted = _catalog_request(
+            "POST", f"/v1/product/conversations/{session.conversation_id}/messages",
+            session.principal, session.workspace_id, payload=message_payload,
+        )
+    except HTTPException as exc:
+        if request.retry_terminal_sequence is not None and exc.status_code == 409:
+            raise _retry_draft_unavailable() from exc
+        raise
     prompt_payload = {"content": request.content, "require_model_key": True, **transcript_payload}
     persisted_message = persisted.get("message")
     message_id = persisted_message.get("message_id") if isinstance(persisted_message, dict) else None

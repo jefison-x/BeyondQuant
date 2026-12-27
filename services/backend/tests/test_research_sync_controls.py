@@ -63,7 +63,8 @@ def test_policy_pauses_new_admissions_and_capacity_keeps_existing_shared_repair(
     assert paused.value.code == "research_sync_paused"
     assert store.get_data_repair(first["request_id"])["status"] == "queued"
     assert submit("c", "index_valuation")["status"] == "queued"
-    store.complete_data_repair(first["request_id"])
+    claimed = store.claim_data_repair()
+    store.complete_data_repair(first["request_id"], expected_generation=claimed["repair_generation"])
     assert set_policy(False, 1, 2)["revision"] == 3
     assert submit("b")["status"] == "queued"
     with pytest.raises(ResearchSyncAdmissionBlocked) as requeue:

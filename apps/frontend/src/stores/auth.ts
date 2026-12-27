@@ -13,6 +13,7 @@ export const useAuthStore = defineStore("auth", {
   state: () => ({
     user: null as CurrentUser | null,
     token: "",
+    modelSetupChecked: "",
   }),
   getters: {
     isAuthenticated: (state) => state.user !== null,
@@ -26,6 +27,10 @@ export const useAuthStore = defineStore("auth", {
     setUser(user: CurrentUser) {
       this.user = user;
     },
+    clearModelSetupCheck() {
+      this.modelSetupChecked = "";
+      try { sessionStorage.removeItem("byq.setup.dismissed"); } catch { /* storage disabled */ }
+    },
     async login(username: string, password: string) {
       const response = await fetch("/api/auth/login", {
         method: "POST",
@@ -38,6 +43,7 @@ export const useAuthStore = defineStore("auth", {
         throw new Error(body.error?.message ?? "登录失败");
       }
       await this.fetchMe();
+      this.clearModelSetupCheck();
     },
     async fetchMe() {
       const response = await fetch("/api/auth/me", { credentials: "include" });

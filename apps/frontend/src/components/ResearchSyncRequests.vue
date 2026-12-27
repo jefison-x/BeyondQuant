@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { stopResearchSync, listResearchSyncRequests, listResearchSyncControls, updateResearchSyncControl,
+import { progressText, stopResearchSync, listResearchSyncRequests, listResearchSyncControls, updateResearchSyncControl,
   type ResearchSyncControl, type ResearchSyncRequest } from "@/api/dataCenter";
-import { fundEventLabel } from "@/researchPreparation";
+import { fundEventLabel, seriesLabel } from "@/researchPreparation";
 
 const props = withDefaults(defineProps<{ view?: "personal" | "operations" }>(), { view: "personal" });
 const requests = ref<ResearchSyncRequest[]>([]);
@@ -32,7 +32,8 @@ function label(status?: string | null) {
 }
 
 function scopeLabel(row: ResearchSyncRequest) {
-  if (row.capability_id === "cn_macro_release_research") return "中国宏观官方历史发布";
+  if (row.capability_id === "market_series") return [...row.symbols, ...(row.fields ?? []).map(seriesLabel)].join(" · ");
+  if (row.capability_id === "cn_macro_release_research") return "内置宏观历史样本";
   if (row.capability_id === "sw2021_comparison") return "申万一级与宽基对照";
   if (row.capability_id === "sw2021_breadth") {
     return ["申万一级历史成分与广度", row.industry_code].filter(Boolean).join(" · ");
@@ -182,12 +183,15 @@ onBeforeUnmount(() => window.clearInterval(timer));
       <el-table-column label="范围" min-width="220">
         <template #default="{ row }">
           <div>{{ scopeLabel(row) }}</div>
-          <small v-if="row.capability_id !== 'cn_macro_release_research'">{{ row.start_date }} 至 {{ row.end_date }}</small>
+          <small v-if="row.start_date && row.end_date">
+            {{ row.capability_id === "cn_macro_release_research" ? "样本期末日范围 " : "" }}{{ row.start_date }} 至 {{ row.end_date }}
+          </small>
           <div v-if="row.as_of_date"><small>日终截止 {{ row.as_of_date }}</small></div>
         </template>
       </el-table-column>
       <el-table-column label="数据准备" min-width="110">
-        <template #default="{ row }">{{ row.status === "cancelled" ? "运维已停止" : label(row.status) }}</template>
+        <template #default="{ row }">{{ row.paused ? "已暂停" : row.status === "cancelled" ? (row.stop_audit ? "运维已停止" : "已取消") : label(row.status) }}
+          <div v-if="row.progress"><small>{{ progressText(row.progress) }}</small></div></template>
       </el-table-column>
       <template v-if="view === 'personal'">
         <el-table-column label="自动续研" min-width="110">

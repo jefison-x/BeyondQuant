@@ -64,7 +64,7 @@ onMounted(load);
             <el-descriptions-item label="数据库">{{ operations.database.name }}</el-descriptions-item>
             <el-descriptions-item label="Redis">{{ operations.cache.redis }}</el-descriptions-item>
           </el-descriptions>
-          <div class="card-actions"><el-button @click="open('/settings/system/data')">打开数据管理</el-button><el-button @click="open('/settings/system/database')">查看数据库</el-button></div>
+          <div class="card-actions"><el-button @click="open('/settings/system/data')">打开数据中心</el-button><el-button @click="open('/settings/system/database')">查看数据库</el-button></div>
         </el-card>
         <el-card shadow="never">
           <template #header><strong>Agent 与治理</strong></template>

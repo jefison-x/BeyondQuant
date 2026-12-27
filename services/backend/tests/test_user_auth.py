@@ -342,7 +342,7 @@ def test_ui_preferences_are_versioned_durable_and_owner_isolated() -> None:
     assert store.get_ui_preferences(alice["user_id"]) == {
         "schema_version": "ui-preferences.v1",
         "color_mode": "system",
-        "accent_theme": "emerald",
+        "accent_theme": "amber",
         "version": 0,
         "updated_at": None,
     }
@@ -357,7 +357,7 @@ def test_ui_preferences_are_versioned_durable_and_owner_isolated() -> None:
     )
     assert updated["version"] == 1
     assert updated["color_mode"] == "dark"
-    assert store.get_ui_preferences(bob["user_id"])["accent_theme"] == "emerald"
+    assert store.get_ui_preferences(bob["user_id"])["accent_theme"] == "amber"
 
     restarted = UserAuthStore()
     assert restarted.get_ui_preferences(alice["user_id"])["accent_theme"] == "ocean"

@@ -644,3 +644,70 @@ def test_task_ready_v1_serialized_waiter_wakes_closed_without_replay():
     finally:
         gate.release_waiters()
         waiter.join(2)
+
+
+@pytest.mark.parametrize("factory", [_gate, _ordinary_gate])
+@pytest.mark.parametrize("faults, expected_posts", [(3, 1), (4, 0)])
+def test_preconnect_retry_preserves_one_admission(monkeypatch, factory, faults, expected_posts):
+    import app.research_request_gate as transport
+    monkeypatch.setattr(transport, "_CONNECT_BACKOFF", (0, 0, 0))
+    connects, posts = [], []
+    original = http.client.HTTPConnection.connect
+
+    def flaky(connection):
+        connects.append(True)
+        if len(connects) <= faults:
+            raise ConnectionResetError()
+        return original(connection)
+
+    class Provider(BaseHTTPRequestHandler):
+        def do_POST(self):
+            posts.append(self.rfile.read(int(self.headers["content-length"])))
+            self.send_response(200)
+            self.send_header("content-length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    server, thread, upstream = _serve(Provider)
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", flaky)
+    gate = factory()
+    body = _body(max_tokens=8)
+    try:
+        with RequestGateProxy(gate, gate.execution_profile["upstream_base_url"]) as proxy:
+            proxy._server.upstream = upstream
+            response = httpx.post(proxy.base_url + "/chat/completions", content=body)
+        assert response.status_code == (200 if expected_posts else 502)
+        assert len(connects) == 4
+        assert posts == [body] * expected_posts
+        assert [r["phase"] for r in gate.receipts()] == ["admitted", "completed"]
+        if not expected_posts:
+            assert gate.provider_failure_code() == (
+                "model-initial-connection-failed" if factory is _ordinary_gate else "model-connection-failed")
+    finally:
+        _stop(server, thread)
+
+
+@pytest.mark.parametrize("case", ["certificate", "cancel", "deadline"])
+def test_preconnect_does_not_retry_past_fences(monkeypatch, case):
+    import ssl
+
+    gate = _ordinary_gate()
+    calls = []
+
+    def fail_connect(connection):
+        calls.append(True)
+        if case == "certificate":
+            raise ssl.SSLCertVerificationError()
+        if case == "cancel":
+            gate.cancel()
+        else:
+            monkeypatch.setattr(gate, "remaining_seconds", lambda: 0.1)
+        raise ConnectionResetError()
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", fail_connect)
+    with RequestGateProxy(gate, gate.execution_profile["upstream_base_url"]) as proxy:
+        proxy._server.upstream = "http://127.0.0.1:9"
+        response = httpx.post(proxy.base_url + "/chat/completions", content=_body(max_tokens=8))
+    assert response.status_code == 502
+    assert calls == [True]
+    assert gate.receipts()[-1]["dispatched"] is False

@@ -133,6 +133,179 @@ paths:
   /api/product/data-center/security-master/sync-jobs/{job_id}:
     parameters: [{$ref: "#/components/parameters/JobId"}]
     get: {summary: 获取 one security-master synchronization job without provider secrets., responses: *okResponses}
+  /api/product/data-center/lifecycle-quality:
+    get:
+      summary: 登录用户按数据集核验生命周期冲突和待复核条目。
+      security: [{sessionCookie: []}]
+      parameters:
+        - {name: dataset, in: query, required: true, schema: {type: string, enum: [stocks, indices, listed, otc, industries]}}
+        - {name: q, in: query, description: 匹配代码、名称或分组。, schema: {type: string, maxLength: 64, default: ""}}
+        - {name: severity, in: query, schema: {type: string, enum: ["", review, conflict], default: ""}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}}
+        - {name: version, in: query, description: 翻页须传同一组过滤条件下返回的 version。, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+      responses:
+        "200":
+          description: 包含总体计数、筛选后数量和最多 25 条问题记录。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, total, conflicts, reviews, matches, offset, items]
+                properties:
+                  version: {type: string, nullable: true}
+                  total: {type: integer}
+                  conflicts: {type: integer}
+                  reviews: {type: integer}
+                  matches: {type: integer}
+                  offset: {type: integer}
+                  items: {type: array, maxItems: 25, items: {type: object}}
+        "401": {description: 需要登录。}
+        "409": {description: 缺少翻页版本或版本已变化，请从首页重新查询。}
+        "422": {description: 数据集、过滤条件、偏移量或版本格式无效。}
+        "503": {description: 暂时无法读取质量证据。}
+  /api/product/data-center/macro:
+    get:
+      summary: 登录用户读取宏观数据目录、同步计划及最近一次任务状态。
+      security: [{sessionCookie: []}]
+      responses:
+        "200":
+          description: 目录中每个数据集最多列出最近 20 个版本。尚无任务时 task 为空。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datasets, schedule, task]
+                properties:
+                  datasets: {type: array, items: {type: object}}
+                  schedule: {$ref: "#/components/schemas/MacroSchedule"}
+                  task: {type: object, nullable: true, properties: {task_id: {type: string}, status: {type: string}}}
+        "401": {description: 需要登录。}
+        "503": {description: 暂时无法读取目录。}
+  /api/product/data-center/macro/history:
+    get:
+      summary: 登录用户按统计期末日期读取宏观序列和分析结果。
+      description: 不传 metric 和 include_baseline 时保持 v1 读取语义。传入任一参数时使用 v2 并返回合同和公式版本。日期均为 YYYYMMDD。
+      security: [{sessionCookie: []}]
+      parameters:
+        - {name: endpoint, in: query, required: true, description: 宏观目录中登记的数据集标识。, schema: {type: string}}
+        - {name: start, in: query, schema: {type: string, pattern: '^[0-9]{8}$'}}
+        - {name: end, in: query, schema: {type: string, pattern: '^[0-9]{8}$'}}
+        - {name: as_of_date, in: query, description: 仅适用于具备官方发布日的非 Tushare 数据集，上限为北京时间当天。, schema: {type: string, pattern: '^[0-9]{8}$'}}
+        - {name: data_version, in: query, description: offset 大于零时必填，沿用首次查询返回的版本。, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+        - {name: metric, in: query, description: 目录登记的指标字段。, schema: {type: string}}
+        - name: include_baseline
+          in: query
+          description: 仅 sf_month 指定起止日期时可启用。metric 可省略或选 stock_yoy_pct、monthly_increment_yoy_delta_100m。基期仅用于计算。
+          schema: {type: boolean}
+      responses:
+        "200":
+          description: 指定版本不可用时返回 version_changed，未准备时返回 not_prepared。这两种状态不提供观测行。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, data_version]
+                properties:
+                  state: {type: string, enum: [ready, empty, version_changed, not_prepared]}
+                  data_version: {type: string, nullable: true}
+                  contract_version: {type: string}
+                  formula_version: {type: string}
+                  total_rows: {type: integer}
+                  next_offset: {type: integer, nullable: true}
+                  point_in_time_verified: {type: boolean}
+                  rows: {type: array, maxItems: 40, items: {type: object}}
+                  integrity: {type: object}
+                  analysis: {type: object, nullable: true}
+        "401": {description: 需要登录。}
+        "422": {description: 查询参数、时点或基期不合规，翻页缺少版本或偏移量越界。}
+        "503": {description: 历史数据暂时不可用。}
+  /api/product/data-center/macro/schedule:
+    post:
+      summary: 管理员启用、修改或停用宏观增量同步计划。
+      security: [{sessionCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, interval_hours]
+              properties:
+                enabled: {type: boolean}
+                interval_hours: {type: integer, enum: [6, 12, 24]}
+      responses:
+        "200":
+          description: 更新后的同步计划。
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MacroSchedule"}
+        "401": {description: 需要登录。}
+        "403": {description: 需要管理员权限，禁止跨站写入。}
+        "422": {description: 计划参数不合法。}
+        "503": {description: 更新结果不明，请先核对当前计划。}
+  /api/product/data-center/macro/sync:
+    post:
+      summary: 管理员手动发起宏观全量核对或增量同步。
+      security: [{sessionCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [mode], additionalProperties: false, properties: {mode: {type: string, enum: [incremental, full]}}}
+      responses:
+        "202":
+          description: 已受理，后续状态通过宏观目录中的 task 核对。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task_id, status]
+                properties:
+                  task_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                  status: {type: string, enum: [running]}
+        "401": {description: 需要登录。}
+        "403": {description: 需要管理员权限，禁止跨站写入。}
+        "409": {description: 已有宏观同步任务运行中。}
+        "422": {description: 同步模式不合法。}
+        "503": {description: 受理结果不明，请先核对任务状态。}
+  /api/product/data-center/fund-catalog:
+    get:
+      summary: 搜索当前场内和场外基金目录及版本覆盖信息。
+      security: [{sessionCookie: []}]
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 100}}
+        - {name: market, in: query, schema: {type: string, enum: [E, O]}}
+        - {name: status, in: query, schema: {type: string, enum: [I, L, D]}}
+        - {name: category, in: query, schema: {type: string, enum: [ETF, LOF, equity, mixed, bond, money_market, QDII]}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 500000}}
+      responses: *okResponses
+  /api/product/data-center/fund-catalog/sync:
+    get: {summary: 管理员读取目录同步进度与最近结果。, security: [{sessionCookie: []}], responses: *okResponses}
+    post:
+      summary: 管理员提交全量或增量目录同步。
+      security: [{sessionCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [mode], additionalProperties: false, properties: {mode: {type: string, enum: [full, incremental]}}}
+      responses: *acceptedResponses
+  /api/product/data-center/fund-catalog/{symbol}:
+    parameters: &fundCodeParameters
+      - {name: symbol, in: path, required: true, schema: {type: string, pattern: '^[0-9]{6,7}[.](SH|SZ|OF)$'}}
+    get: {summary: 查阅基金资料、相关份额和变更历史。, security: [{sessionCookie: []}], responses: *okResponses}
+  /api/product/data-center/fund-catalog/{symbol}/managers:
+    parameters: *fundCodeParameters
+    get: {summary: 读取目录内的经理任职披露。, security: [{sessionCookie: []}], responses: *okResponses}
+    post:
+      summary: 管理员核对六位代码的基金经理任职记录。
+      security: [{sessionCookie: []}]
+      parameters:
+        - {name: symbol, in: path, required: true, schema: {type: string, pattern: '^[0-9]{6}[.](SH|SZ|OF)$'}}
+      responses: *okResponses
   /api/product/data-center/securities:
     get: {summary: 搜索并分页返回 the normalized A-share security catalogue bound to its immutable snapshot., responses: *okResponses}
   /api/product/data-center/coverage:
@@ -153,6 +326,42 @@ paths:
     get:
       summary: Recheck persisted data coverage and read a conversation's preparation receipt
       responses: *okResponses
+  /api/product/data-center/conversations/{conversation_id}/research-preparations/{request_id}/control:
+    parameters: [{$ref: "#/components/parameters/ConversationId"}, {$ref: "#/components/parameters/RequestId"}]
+    post:
+      summary: 登录用户暂停、恢复或取消本人当前工作区会话中的行业或基金筛选补数订阅。
+      description: 仅处理可控的排队或同步中请求。其他订阅仍需数据时共享任务继续执行。
+      security: [{sessionCookie: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, revision]
+              properties:
+                action: {type: string, enum: [pause, resume, cancel]}
+                revision: {type: integer, minimum: 0, description: 最近回执中的 control.revision。}
+      responses:
+        "200":
+          description: 更新后的原请求回执，仍可控制时附带新修订号。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, scope, status]
+                properties:
+                  request_id: {type: string}
+                  scope: {type: object}
+                  status: {type: string}
+                  control: {type: object, properties: {revision: {type: integer}, paused: {type: boolean}}}
+        "401": {description: 需要登录。}
+        "403": {description: 无权操作或跨站写入。}
+        "404": {description: 找不到会话或请求。}
+        "409": {description: 状态或修订号不匹配，请刷新回执。}
+        "422": {description: 操作或修订号不合法。}
+        "503": {description: 操作结果不明，请先核对原请求。}
   /api/product/data-center/conversations/{conversation_id}/research-preparations/{request_id}/stop-continuation:
     parameters: [{$ref: "#/components/parameters/ConversationId"}, {$ref: "#/components/parameters/RequestId"}]
     post:
@@ -351,6 +560,48 @@ paths:
               properties:
                 idempotency_key: {type: string, minLength: 8, maxLength: 96, pattern: '^[A-Za-z0-9_-]+$'}
       responses: *okResponses
+  /api/product/research/submission-watches:
+    get:
+      summary: 登录用户只读查看本人工作区指定会话的研究提交回执。
+      description: 按创建时间和回执编号排序，最多返回 64 条。读取不会重新提交研究任务、实验或产物。
+      security: [{sessionCookie: []}]
+      parameters:
+        - {name: conversation_id, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: 未确认的提交保留 outcome_unknown，请按原编号核对。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, conversation_id, receipts]
+                properties:
+                  schema_version: {type: string, enum: [research-receipt-list.v1]}
+                  conversation_id: {type: string}
+                  receipts:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      required: [schema_version, watch_id, entity_type, status, outcome]
+                      properties:
+                        schema_version: {type: string, enum: [research-receipt-watch.v1]}
+                        watch_id: {type: string}
+                        entity_type: {type: string, enum: [research_task, experiment, artifact]}
+                        task_id: {type: string, nullable: true}
+                        entity_id: {type: string, nullable: true}
+                        idempotency_key: {type: string}
+                        status: {type: string, enum: [awaiting_receipt, confirmed, conflict, needs_attention]}
+                        outcome: {type: string, enum: [confirmed, outcome_unknown]}
+                        reason: {type: string}
+                        attempts: {type: integer}
+                        max_attempts: {type: integer}
+                        deadline_at: {type: string, format: date-time}
+                        next_check_at: {type: string, format: date-time, nullable: true}
+        "401": {description: 需要登录。}
+        "404": {description: 当前工作区找不到对应会话。}
+        "422": {description: 缺少会话编号。}
+        "503": {description: 暂时无法核对提交状态。}
   /api/product/research/tasks:
     get: {summary: 列出 owner-scoped research tasks., responses: *okResponses}
     post:
@@ -536,6 +787,8 @@ paths:
   /api/product/profile:
     get: {summary: 返回 the authenticated user profile., responses: *okResponses}
     put: {summary: 更新 the authenticated user profile., responses: *okResponses}
+  /api/product/settings/security/key-history:
+    get: {summary: 读取当前用户最近 50 条模型密钥操作记录，不返回密钥或密文。, responses: *okResponses}
   /api/product/settings/appearance:
     get: {summary: 返回 the authenticated owner's ui-preferences.v1 appearance settings., responses: *okResponses}
     put: {summary: 持久化 closed color-mode and accent values with optimistic concurrency., responses: *okResponses}
@@ -805,7 +1058,7 @@ paths:
         required: true
         schema: {type: integer, minimum: 1}
     get:
-      summary: 只读准备新会话草稿，要求原消息与已结算、无工具调用的最新失败回合精确对应。
+      summary: 只读准备重试草稿，要求原消息与已结算、无工具调用的最新失败回合精确对应。
       responses:
         "200":
           description: 原消息草稿，等待用户明确发送。
@@ -820,7 +1073,19 @@ paths:
         "409": {description: 当前会话、结算状态或原消息无法安全确认。}
   /v1/agent/sessions/{session_id}/turns:
     parameters: [{$ref: "#/components/parameters/SessionId"}]
-    post: {summary: 提交 a turn to an owner-scoped Product Agent session., responses: *acceptedResponses}
+    post:
+      summary: 提交用户问题。原会话确认重试仅限首个模型请求未发出、无工具且已结算的最新失败轮。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: {type: string, minLength: 1, maxLength: 12000}
+                retry_terminal_sequence: {type: integer, minimum: 1, description: 原会话重试时提交已核验失败事件序号和未修改的原文。}
+      responses: *acceptedResponses
   /v1/agent/sessions/{session_id}/resume:
     parameters: [{$ref: "#/components/parameters/SessionId"}]
     post: {summary: 恢复 an owner-scoped Product Agent session., responses: *okResponses}
@@ -874,6 +1139,14 @@ components:
     SessionId: {name: session_id, in: path, required: true, schema: {type: string}}
     LastEventId: {name: Last-Event-ID, in: header, required: false, schema: {type: string}}
   schemas:
+    MacroSchedule:
+      type: object
+      required: [enabled, interval_hours, last_status, next_run_at]
+      properties:
+        enabled: {type: boolean}
+        interval_hours: {type: integer, enum: [6, 12, 24]}
+        last_status: {type: string, nullable: true}
+        next_run_at: {type: string, format: date-time, nullable: true}
     Error:
       type: object
       required: [error]

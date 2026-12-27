@@ -352,7 +352,7 @@ def _is_skill_catalog(text: str) -> bool:
 # Ordinary roots include the Product public-provider guidance after the clock.
 # Recovery roots omit it. Pin the exact UTF-8 block from byq-product-policy.mjs
 # so arbitrary user text cannot be dropped when selecting the current turn.
-_PUBLIC_GUIDANCE_SHA256 = "1fda8cb5afe2001a38c2c117b02b4c30d6d9b3e25e39f63209cf3bb5e8b46bcf"
+_PUBLIC_GUIDANCE_SHA256 = "96bd7ec85288e9c5615f09bd0cd0008199305d940b32fd7d497bd0ef0a0ed115"
 
 
 def _is_rc4_session(text: str) -> bool:

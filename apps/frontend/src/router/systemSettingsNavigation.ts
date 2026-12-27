@@ -37,7 +37,7 @@ export const systemSettingsGroups: SystemSettingsGroup[] = [
   {
     label: "数据平面",
     items: [
-      { path: "/settings/system/data", label: "数据管理", description: "Tushare、同步与覆盖审计", icon: Files },
+      { path: "/settings/system/data", label: "数据中心", description: "Tushare、同步与覆盖审计", icon: Files },
       { path: "/settings/system/sources", label: "数据源状态", description: "去敏配置就绪度", icon: Operation },
       { path: "/settings/system/cache", label: "缓存管理", description: "PostgreSQL 行情覆盖", icon: Coin },
       { path: "/settings/system/database", label: "数据库", description: "连接、版本与领域计数", icon: Connection },

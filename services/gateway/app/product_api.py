@@ -25,6 +25,7 @@ from .auth import AuthenticationUnavailable, Principal, authenticate_bearer
 from .pooled_http import pooled_http as httpx
 from .user_session import SESSION_COOKIE, ProductAuthError, login as login_user, logout as logout_user, resolve_principal, resolve_user
 from packages.contracts.agent_execution_options import validate_agent_execution_options
+from packages.contracts.product_turn_request import PRODUCT_TURN_MODEL, PRODUCT_TURN_PROVIDER
 
 
 SERVICE = "byq-gateway"
@@ -1869,6 +1870,12 @@ def product_conversation_preparation_get(conversation_id: str, request_id: str, 
                             headers=_conversation_preparation_headers(request))
 
 
+@router.post("/data-center/conversations/{conversation_id}/research-preparations/{request_id}/control")
+def product_research_control(conversation_id: str, request_id: str, payload: dict[str, object], request: Request):
+    return _backend_request("POST", _conversation_preparation_path(conversation_id, request_id) + "/control",
+                            payload, headers=_conversation_preparation_headers(request, write=True))
+
+
 @router.post("/data-center/conversations/{conversation_id}/research-preparations/{request_id}/stop-continuation")
 def product_conversation_preparation_stop(conversation_id: str, request_id: str, request: Request):
     return _backend_request(
@@ -1937,6 +1944,83 @@ def product_security_master_sync_get(job_id: str, request: Request) -> dict[str,
         f"/v1/data-sync/security-master/jobs/{job_id}",
         headers=_data_actor_headers(request, require_admin=True),
     )
+
+
+_FUND_CATALOG = "/v1/data/fund-catalog"
+
+
+def _fund_catalog_headers(request: Request, *, require_admin: bool = False) -> dict[str, str]:
+    identity, _ = _agent_execution_options_user_headers(request, write=request.method == "POST")
+    return {**_data_actor_headers(request, require_admin=require_admin), **identity}
+
+
+def _catalog_symbol_path(symbol: str, *, refresh: bool = False) -> str:
+    if not re.fullmatch(r"[0-9]{6,7}\.(?:OF|SH|SZ)", symbol) or (refresh and len(symbol) != 9):
+        raise ProductError(422, "invalid_fund_code", "基金代码格式无效")
+    return f"{_FUND_CATALOG}/{symbol}"
+
+
+@router.get("/data-center/lifecycle-quality")
+def product_lifecycle_quality(request: Request) -> dict[str, object]:
+    return _backend_request("GET", "/v1/data/lifecycle-quality", headers=_fund_catalog_headers(request),
+                            params=dict(request.query_params))
+
+
+@router.get("/data-center/macro")
+def product_macro(request: Request):
+    return _backend_request("GET", "/v1/data/macro", headers=_fund_catalog_headers(request))
+
+
+@router.get("/data-center/macro/history")
+def product_macro_history(request: Request):
+    return _backend_request("GET", "/v1/data/macro/history", headers=_fund_catalog_headers(request),
+                            params=dict(request.query_params))
+
+
+@router.post("/data-center/macro/schedule")
+def product_macro_schedule(payload: dict[str, object], request: Request):
+    return _backend_request("POST", "/v1/data/macro/schedule", payload,
+                            headers=_fund_catalog_headers(request, require_admin=True))
+
+
+@router.post("/data-center/macro/sync", status_code=202)
+def product_macro_sync(payload: dict[str, object], request: Request):
+    return _backend_request("POST", "/v1/data/macro/sync", payload,
+                            headers=_fund_catalog_headers(request, require_admin=True))
+
+
+@router.get("/data-center/fund-catalog")
+def product_funds(request: Request) -> dict[str, object]:
+    return _backend_request("GET", _FUND_CATALOG, headers=_fund_catalog_headers(request),
+                            params=dict(request.query_params))
+
+
+@router.get("/data-center/fund-catalog/sync")
+def product_fund_sync_status(request: Request) -> dict[str, object]:
+    return _backend_request("GET", f"{_FUND_CATALOG}/sync", headers=_fund_catalog_headers(request, require_admin=True))
+
+
+@router.post("/data-center/fund-catalog/sync", status_code=202)
+def product_fund_sync(request: Request, payload: dict[str, object]) -> dict[str, object]:
+    return _backend_request("POST", f"{_FUND_CATALOG}/sync", payload,
+                            headers=_fund_catalog_headers(request, require_admin=True))
+
+
+@router.get("/data-center/fund-catalog/{symbol}")
+def product_fund_detail(symbol: str, request: Request) -> dict[str, object]:
+    return _backend_request("GET", _catalog_symbol_path(symbol), headers=_fund_catalog_headers(request),
+                            params=dict(request.query_params))
+
+
+@router.get("/data-center/fund-catalog/{symbol}/managers")
+def product_fund_managers(symbol: str, request: Request) -> dict[str, object]:
+    return _backend_request("GET", _catalog_symbol_path(symbol) + "/managers", headers=_fund_catalog_headers(request))
+
+
+@router.post("/data-center/fund-catalog/{symbol}/managers")
+def product_fund_manager_refresh(symbol: str, request: Request) -> dict[str, object]:
+    return _backend_request("POST", _catalog_symbol_path(symbol, refresh=True) + "/managers", {},
+                            headers=_fund_catalog_headers(request, require_admin=True))
 
 
 @router.get("/data-center/securities")
@@ -2043,6 +2127,43 @@ def product_appearance_update(request: Request, payload: dict[str, object]) -> d
     return {"preferences": preferences}
 
 
+@router.get("/settings/security/key-history")
+def product_key_history(request: Request) -> dict[str, object]:
+    _product_principal(request)
+    body = _backend_request(
+        "GET", "/v1/users/model-credential-audit?limit=50", headers=_trusted_agent_headers(request)
+    )
+    events = body.get("events")
+    fields = ("action", "purpose", "credential_id", "created_at")
+    if not isinstance(events, list) or any(
+        not isinstance(row, dict) or any(
+            row.get(key) is not None and not isinstance(row[key], str) for key in fields
+        ) for row in events
+    ):
+        raise ProductError(502, "backend_invalid_response", "backend returned invalid key history")
+    return {"events": [{key: row.get(key) for key in fields} for row in events]}
+
+
+def _system_model() -> dict[str, str]:
+    """Only the qualified environment route can serve unbound ordinary turns."""
+    unavailable = {"status": "unavailable"}
+    try:
+        response = httpx.get(f"{RUNTIME_ADAPTER_URL}/readyz", timeout=1.0)
+        response.raise_for_status()
+        ready = response.json()
+    except (httpx.HTTPError, ValueError):
+        return unavailable
+    if not isinstance(ready, dict) or ready.get("runtime_adapter") != "ready":
+        return unavailable
+    if ready.get("model_credentials") in ("resolver", "missing"):
+        return {"status": "missing"}
+    if (ready.get("model_credentials") == "configured"
+            and ready.get("model_provider") == PRODUCT_TURN_PROVIDER
+            and ready.get("model") == PRODUCT_TURN_MODEL):
+        return {"status": "configured", "model": PRODUCT_TURN_MODEL}
+    return unavailable
+
+
 @router.get("/settings/models")
 def product_model_settings(request: Request) -> dict[str, object]:
     _product_principal(request)
@@ -2051,7 +2172,6 @@ def product_model_settings(request: Request) -> dict[str, object]:
     credential_body = _backend_request("GET", "/v1/users/model-credentials", headers=headers)
     profile_body = _backend_request("GET", "/v1/users/model-profiles", headers=headers)
     binding_body = _backend_request("GET", "/v1/users/model-bindings", headers=headers)
-    audit_body = _backend_request("GET", "/v1/users/model-credential-audit?limit=50", headers=headers)
     credentials = credential_body.get("credentials", [])
     if not isinstance(credentials, list) or any(not isinstance(item, dict) for item in credentials):
         raise ProductError(502, "backend_invalid_response", "backend returned invalid credentials")
@@ -2091,6 +2211,7 @@ def product_model_settings(request: Request) -> dict[str, object]:
         }
     return {
         "provider": "deepseek",
+        "system_model": _system_model(),
         "providers": catalog.get("providers", []),
         "configured": any(
             isinstance(item, dict) and item.get("status") == "active"
@@ -2102,7 +2223,6 @@ def product_model_settings(request: Request) -> dict[str, object]:
         "credential_items": model_credentials,
         "profiles": profile_body.get("profiles", []),
         "bindings": binding_body.get("bindings", []),
-        "audit": audit_body.get("events", []),
         "encryption": credential_body.get("encryption", {}),
         "credentials": {"masked": True, "write_only": True},
     }

@@ -7,6 +7,8 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from packages.contracts.market_scopes import FUND_SCOPES, check_fund_symbol
+
 from .data_provider import (
     FundBasicRequest,
     FundDailyRequest,
@@ -19,11 +21,11 @@ from .market_readiness import _hash, _research_date, _source_provenance, _verifi
 
 FUND_NAV_KIND = "fund_nav_research"
 ETF_PRICE_SHARE_KIND = "etf_price_share_research"
-FUND_NAV_SYMBOL = "015915.OF"
-ETF_SYMBOL = "512480.SH"
+FUND_NAV_SYMBOL = FUND_SCOPES[FUND_NAV_KIND]["symbol"]
+ETF_SYMBOL = FUND_SCOPES[ETF_PRICE_SHARE_KIND]["symbol"]
 FUND_RESEARCH_SYMBOLS = {FUND_NAV_KIND: FUND_NAV_SYMBOL, ETF_PRICE_SHARE_KIND: ETF_SYMBOL}
 FUND_RESEARCH_KINDS = tuple(FUND_RESEARCH_SYMBOLS)
-ETF_BENCHMARK = "000300.SH"
+ETF_BENCHMARK = FUND_SCOPES[ETF_PRICE_SHARE_KIND]["benchmark_symbol"]
 MAX_FUND_CALENDAR_DAYS = 60
 MAX_FUND_SESSIONS = 40
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -34,14 +36,18 @@ _TIMEZONE = ZoneInfo("Asia/Shanghai")
 def fund_preparation_requirement(payload: dict) -> dict[str, str]:
     """Validate the closed public preparation contract and freeze its digest."""
     if (not isinstance(payload, dict)
-            or set(payload) != {"scope_kind", "start_date", "end_date"}
+            or set(payload) - {"symbol"} != {"scope_kind", "start_date", "end_date"}
             or payload.get("scope_kind") not in FUND_RESEARCH_KINDS):
-        raise ValueError("fund preparation requires only scope_kind, start_date and end_date")
+        raise ValueError("fund preparation requires only scope_kind, start_date, end_date and optional symbol")
     start, end = (_research_date(payload[key], key) for key in ("start_date", "end_date"))
     span = (datetime.strptime(end, "%Y%m%d") - datetime.strptime(start, "%Y%m%d")).days + 1
     if not 1 <= span <= MAX_FUND_CALENDAR_DAYS:
         raise ValueError("fund preparation requires an ordered interval of at most 60 calendar days")
     kind = payload["scope_kind"]
+    # v1 binds exactly one instrument per kind. Validate supplied symbols before
+    # deriving the legacy requirement so old receipts remain reproducible.
+    if "symbol" in payload:
+        check_fund_symbol(kind, payload["symbol"])
     frozen = {
         "kind": kind,
         "schema_version": kind.replace("_", "-") + "-preparation.v1",
@@ -458,7 +464,10 @@ class FundResearchStore(PgStoreMixin):
             raise ValueError("fund research snapshot cannot be verified")
         if (raw.get("schema_version") != "fund-research-source-snapshot.v1"
                 or raw.get("requirement") != requirement
-                or raw.get("symbol") != (FUND_NAV_SYMBOL if requirement["kind"] == FUND_NAV_KIND else ETF_SYMBOL)
+                or raw.get("symbol") != FUND_RESEARCH_SYMBOLS[requirement["kind"]]
+                or not isinstance(raw.get("identity"), dict)
+                or str(raw["identity"].get("ts_code")).upper() != raw["symbol"]
+                or str(raw["identity"].get("market")).upper() != ("O" if requirement["kind"] == FUND_NAV_KIND else "E")
                 or not isinstance(raw.get("calendar"), dict)
                 or not isinstance(raw.get("source"), dict)
                 or not isinstance(raw.get("observations"), dict)):

@@ -2057,11 +2057,14 @@ def test_fund_continuation_pins_unit_nav_dates_and_data_version():
     }
     version = "a" * 64
     arguments = {
-        "scope_kind": "fund_nav_research", "start_date": "2026-11-02", "end_date": "2026-12-03",
+        "scope_kind": "fund_nav_research", "symbol": "015915.OF", "start_date": "2026-11-02", "end_date": "2026-12-03",
         "as_of_date": "2026-12-03", "nav_basis": "unit_nav", "data_version": version,
     }
     tool = "byq_market_fund_research"
     check(scope, tool, arguments, data_version=version)
+    for bad in (dict(arguments, symbol="512480.SH"), {k: v for k, v in arguments.items() if k != "symbol"}):
+        with pytest.raises(AgentUnauthorized):
+            check(scope, tool, bad, data_version=version)
     authorization = {"run_id": "agent_run_" + "1" * 32, "action": tool,
                      "resource_type": "fund_nav_research", "resource_id": "015915.OF"}
     check(scope, "byq_agent_authorize", authorization, data_version=version)
@@ -2091,7 +2094,7 @@ def test_etf_continuation_pins_three_series_in_the_original_window():
     }
     version = "a" * 64
     arguments = {
-        "scope_kind": kind, "start_date": "2026-11-27", "end_date": "2026-12-03", "data_version": version,
+        "scope_kind": kind, "symbol": symbol, "start_date": "2026-11-27", "end_date": "2026-12-03", "data_version": version,
     }
     check(scope, tool, arguments, data_version=version)
     auth = {"run_id": "agent_run_" + "1" * 32, "action": tool, "resource_type": kind, "resource_id": symbol}
@@ -2139,12 +2142,28 @@ def test_index_continuation_allows_only_its_verified_scope_version_and_pages():
     }
     tool = "byq_market_index_daily"
     check(scope, tool, arguments, data_version=version)
-    check(scope, "byq_agent_authorize", {"run_id": "agent_run_" + "b" * 32, "action": tool})
+    check(scope, tool, {**arguments, "symbols": list(reversed(arguments["symbols"]))}, data_version=version)
+    authorization = {"run_id": "agent_run_" + "b" * 32, "action": tool}
+    check(scope, "byq_agent_authorize", authorization)
+    for action in ("byq_agent_authorize", "byq_agent_audit"):
+        payload = {**authorization, "resource_type": "market_data"}
+        if action == "byq_agent_audit":
+            payload["outcome"] = "success"
+        check(scope, action, {**payload, "resource_id": "000300.SH,000905.SH"}, data_version=version)
+        check(scope, action, {**payload, "resource_id": "000300.SH"}, data_version=version)
+        for resource_id in ("000905.SH,000300.SH", "000300.SH,000001.SH", "000300.SH,000905.SH,000001.SH"):
+            with pytest.raises(AgentUnauthorized):
+                check(scope, action, {**payload, "resource_id": resource_id}, data_version=version)
+        with pytest.raises(AgentUnauthorized):
+            check({**scope, "asset_type": "stock"}, action,
+                {**payload, "resource_id": "000300.SH,000905.SH"}, data_version=version)
     continuation_id = "rdcontinuation_" + "c" * 32
     instruction = ResearchDataContinuationStore._instruction(
         scope, version, continuation_id=continuation_id,
     )
-    assert instruction.index("byq_agent_run_start") < instruction.index("byq_agent_authorize") < instruction.index(tool)
+    assert instruction.index("byq_agent_run_start") < instruction.index(tool)
+    assert "MCP 逐次授权和审计" in instruction
+    assert "byq_agent_authorize" not in instruction and "byq_agent_audit" not in instruction
     assert json.dumps({
         "role_id": "quant_orchestrator", "idempotency_key": continuation_id,
     }, separators=(",", ":")) in instruction
@@ -2489,11 +2508,12 @@ def test_ml_native_root_can_only_request_exact_conversation_training_approval():
                                             {**execute_args,"task_id":sibling["task_id"]})
 
 
-@pytest.mark.parametrize("tool_name", [
-    "byq_market_data_capabilities", "byq_market_session_context",
+@pytest.mark.parametrize("tool_name,query", [
+    ("byq_market_data_capabilities", None), ("byq_market_session_context", None),
+    ("byq_market_data_capabilities", {"catalog": {"dataset": "funds"}}),
 ])
 @pytest.mark.parametrize("outcome", ["success", "failed"])
-def test_acp_market_metadata_requires_one_exact_prior_authorization_and_callback_audit(tool_name, outcome):
+def test_acp_market_metadata_requires_one_exact_prior_authorization_and_callback_audit(tool_name, query, outcome):
     ctx = _context(f"market-read-{tool_name.removeprefix('byq_market_')}")
     store = AgentResearchStore()
     try:
@@ -2524,9 +2544,16 @@ def test_acp_market_metadata_requires_one_exact_prior_authorization_and_callback
         assert result["authorization"]["decision"] == "allowed"
         _settle_tool(store, ctx, identity, authorization_ingress)
 
-        read = _observe_tool(store, ctx, identity, tool_name, {})
+        read = _observe_tool(store, ctx, identity, tool_name, query or {})
+        if query:
+            for substitute in (None, {"catalog": {"dataset": "stocks"}}):
+                with pytest.raises(AgentForbidden, match="catalog arguments"):
+                    store.require_acp_market_read_authorization(mcp_request_id=read["mcp_request_id"],
+                        trusted_scope=trusted_scope, trusted_identity=trusted_identity,
+                        tool_name=tool_name, catalog_arguments=substitute)
         accepted = store.require_acp_market_read_authorization(mcp_request_id=read["mcp_request_id"],
-            trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name)
+            trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name,
+            catalog_arguments=query)
         assert accepted["agent_run_id"] == identity["agent_run_id"]
         audit_payload = {"schema_version": "byq-acp-market-read-audit.v1",
             "mcp_request_id": read["mcp_request_id"], "outcome": outcome}
@@ -2570,5 +2597,192 @@ def test_acp_market_metadata_requires_one_exact_prior_authorization_and_callback
             WHERE run_id=:run AND action=:action AND outcome IN ('success','failed','unknown')""",
             {"run": identity["agent_run_id"], "action": tool_name})["n"] == 1
         _settle_tool(store, ctx, identity, forged_ingress, "settled")
+    finally:
+        store.close()
+
+
+def test_fund_exact_authorization_target():
+    tool_name = "byq_market_fund_research"
+    ctx = _context(f"market-read-{tool_name.removeprefix('byq_market_')}")
+    store = AgentResearchStore()
+    try:
+        authority = store.rotate_runtime_authority(uuid4().hex)
+        ctx["x-byq-runtime-boot-id"] = authority["boot_id"]
+        native = str(uuid4())
+        root, identity = _open_root(store, ctx, f"acp-root-{uuid4().hex}", native)
+        _bind(store, ctx, identity)
+        trusted_scope = _scope(ctx, root)
+        trusted_identity = {key: identity[key] for key in (
+            "root_run_id", "runtime_boot_id", "native_root_session_id",
+            "native_agent_session_id", "native_parent_session_id", "origin", "depth")}
+
+        authorization_args = {"run_id": identity["agent_run_id"], "action": tool_name,
+            "resource_type": "market_data", "resource_id": "512480.SH"}
+        authorization_ingress = _observe_tool(store, ctx, identity, "byq_agent_authorize", authorization_args)
+        result = _authorize_tool(store, ctx, identity, authorization_ingress, authorization_args)
+        assert result["authorization"]["decision"] == "allowed"
+        _settle_tool(store, ctx, identity, authorization_ingress)
+
+        read = _observe_tool(store, ctx, identity, tool_name, {"symbol": "512480.SH"})
+        for symbol in (None, "015915.OF", "512480.SZ"):
+            with pytest.raises(AgentForbidden):
+                store.require_acp_market_read_authorization(mcp_request_id=read["mcp_request_id"],
+                    trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name, fund_symbol=symbol)
+        accepted = store.require_acp_market_read_authorization(mcp_request_id=read["mcp_request_id"],
+            trusted_scope=trusted_scope, trusted_identity=trusted_identity, tool_name=tool_name, fund_symbol="512480.SH")
+        assert accepted["agent_run_id"] == identity["agent_run_id"]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("tool_name,arguments,resource_id,outcome", [
+    ("byq_market_series", {"symbol": "000300.SH", "endpoint": "index_daily"}, "000300.SH", "success"),
+    ("byq_market_index_daily", {"symbols": ["000905.SH", "000300.SH"]}, "000300.SH,000905.SH", "success"),
+    ("byq_market_fund_research", {"symbol": "512480.SH"}, "512480.SH", "failed"),
+    ("byq_market_macro_releases", {"as_of_date": "2025-02-14"}, "CN_MACRO", "success"),
+    ("byq_market_industry_comparison", {"start_date": "2024-01-02"}, "SW2021", "failed"),
+    ("byq_data_demand_create", {"purpose": "research", "scope_kind": "capability",
+        "symbols": ["场内股票型"], "idempotency_key": "private-precise-source-id"}, "场内股票型", "unknown"),
+    ("byq_data_demand_create", {"purpose": "research", "scope_kind": "capability", "capability_id": "fund_nav_research",
+        "symbols": ["015915.OF"], "start_date": "2025-01-02", "end_date": "2025-02-28",
+        "idempotency_key": "private-refused-demand-key"}, "015915.OF", "failed"),
+])
+def test_managed_acp_research_audits_exact_original_ingress_only(tool_name, arguments, resource_id, outcome):
+    ctx = _context("managed-research-audit")
+    store = AgentResearchStore()
+    try:
+        ctx["x-byq-runtime-boot-id"] = store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+        root, binding = _open_root(store, ctx, uuid4().hex, str(uuid4()))
+        _bind(store, ctx, binding)
+        scope = _scope(ctx, root)
+        identity = {key: value for key, value in binding.items() if key not in {"agent_run_id", "parent_run_id"}}
+        authorization_args = {"run_id": binding["agent_run_id"], "action": tool_name,
+            "resource_type": "market_data", "resource_id": resource_id}
+        authorization = _observe_tool(store, ctx, binding, "byq_agent_authorize", authorization_args)
+        assert _authorize_tool(store, ctx, binding, authorization, authorization_args)["authorization"]["decision"] == "allowed"
+        _settle_tool(store, ctx, binding, authorization)
+        read = _observe_tool(store, ctx, binding, tool_name, arguments)
+        if arguments.get("capability_id") == "fund_nav_research":
+            from app.fund_demand_refusal import record_fund_demand_refusal
+
+            refusal = record_fund_demand_refusal(store, payload=arguments, trusted_scope=scope,
+                trusted_identity=identity, observation_id=read["mcp_request_id"],
+                assessment={"state": "fund_too_many_sessions", "max_sessions": 40, "verified_sessions": 41})
+            assert refusal["outcome"] == "rejected_before_submit"
+        payload = {"schema_version": "byq-acp-managed-research-audit.v1", "mcp_request_id": read["mcp_request_id"],
+            "outcome": outcome, "arguments": arguments, "authorization_request_id": authorization["mcp_request_id"]}
+
+        def audit(data=payload, trusted_scope=scope, trusted_identity=identity):
+            return store.record_acp_market_read_audit(data, trusted_scope=trusted_scope, trusted_identity=trusted_identity)
+
+        with pytest.raises(AgentForbidden, match="exact authorization request and resource"):
+            audit({**payload, "authorization_request_id": uuid4().hex})
+        with pytest.raises(AgentForbidden, match="arguments do not match observed ingress"):
+            audit({**payload, "arguments": {**arguments, "extra": "substitute"}})
+        with pytest.raises(AgentUnauthorized, match="exact Backend root scope"):
+            audit(trusted_scope={**scope, "session": uuid4().hex})
+        with pytest.raises(AgentForbidden, match="ordinary root AgentRun"):
+            audit(trusted_identity={**identity, "origin": "subagent", "depth": 1,
+                "native_agent_session_id": str(uuid4()), "native_parent_session_id": identity["native_root_session_id"]})
+        with pytest.raises(ValueError, match="exact ACP market read audit request"):
+            audit({**payload, "resource_id": resource_id})
+        with pytest.raises((AgentForbidden, ValueError)):
+            audit({"schema_version": "byq-acp-market-read-audit.v1",
+                "mcp_request_id": read["mcp_request_id"], "outcome": outcome})
+        if arguments.get("capability_id") == "fund_nav_research":
+            with pytest.raises(AgentConflict, match="durable demand refusal"):
+                audit({**payload, "outcome": "success"})
+
+        recorded = audit()
+        assert recorded == {"status": "ok", "action": tool_name, "mcp_request_id": read["mcp_request_id"],
+            "audit_id": recorded["audit_id"]}
+        assert audit() == recorded
+        changed_outcome = "unknown" if outcome == "failed" else "failed"
+        with pytest.raises(AgentConflict, match="conflicts with exact outcome"):
+            audit({**payload, "outcome": changed_outcome})
+        stored = store._fetch_one("SELECT * FROM agent_audit WHERE audit_id=:audit", {"audit": recorded["audit_id"]})
+        assert stored["outcome"] == outcome
+        assert (stored["resource_type"], stored["resource_id"]) == ("market_data", resource_id)
+        assert stored["detail_json"] == {"acp_verified_read": {"mcp_request_id": read["mcp_request_id"],
+            "event_sha256": read["event_sha256"], "sequence": read["sequence"], "root_run_id": root,
+            "runtime_boot_id": identity["runtime_boot_id"], "agent_run_id": binding["agent_run_id"],
+            "authorize_request_id": authorization["mcp_request_id"], "arguments_sha256": _test_acp_sha256(arguments)}}
+        _settle_tool(store, ctx, binding, read, "unknown" if outcome == "unknown" else "settled")
+        with pytest.raises(AgentConflict, match="already been dispatched"):
+            audit()
+        if tool_name == "byq_data_demand_create":
+            fence = "unresolved ACP data demand" if outcome == "unknown" else "already consumed this key"
+            with pytest.raises(AgentConflict, match=fence):
+                _observe_tool(store, ctx, binding, tool_name, arguments)
+        else:
+            second_read = _observe_tool(store, ctx, binding, tool_name, arguments)
+            with pytest.raises(AgentForbidden, match="immediately preceding exact authorization"):
+                audit({**payload, "mcp_request_id": second_read["mcp_request_id"]})
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("tool_name,arguments,error", [
+    ("byq_market_daily", {"symbols": ["600000.SH"]}, "unsupported managed ACP research"),
+    ("byq_market_session_context", {}, "unsupported managed ACP research"),
+    ("byq_data_demand_create", {"purpose": "research", "scope_kind": "conversation_research", "symbols": ["600000.SH"]},
+        "requires research capability scope"),
+])
+def test_managed_acp_research_audit_rejects_other_actions_and_demand_scopes(tool_name, arguments, error):
+    ctx = _context("managed-research-scope")
+    store = AgentResearchStore()
+    try:
+        ctx["x-byq-runtime-boot-id"] = store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+        root, binding = _open_root(store, ctx, uuid4().hex, str(uuid4()))
+        _bind(store, ctx, binding)
+        identity = {key: value for key, value in binding.items() if key not in {"agent_run_id", "parent_run_id"}}
+        read = _observe_tool(store, ctx, binding, tool_name, arguments)
+        with pytest.raises(AgentForbidden, match=error):
+            store.record_acp_market_read_audit({"schema_version": "byq-acp-managed-research-audit.v1",
+                "mcp_request_id": read["mcp_request_id"], "outcome": "success", "arguments": arguments,
+                "authorization_request_id": uuid4().hex}, trusted_scope=_scope(ctx, root), trusted_identity=identity)
+    finally:
+        store.close()
+
+
+def test_managed_acp_demand_fences_new_requests_while_same_root_demand_is_unresolved():
+    ctx = _context("managed-demand-fence")
+    store = AgentResearchStore()
+    try:
+        ctx["x-byq-runtime-boot-id"] = store.rotate_runtime_authority(uuid4().hex)["boot_id"]
+        _, binding = _open_root(store, ctx, uuid4().hex, str(uuid4()))
+        _bind(store, ctx, binding)
+        tool = "byq_data_demand_create"
+        args = {"purpose": "research", "scope_kind": "capability", "capability_id": "index_daily",
+            "symbols": ["000300.SH"], "start_date": "2025-01-02", "end_date": "2025-01-03",
+            "idempotency_key": "first-scope"}
+        new_scope = {**args, "symbols": ["000905.SH"], "idempotency_key": "separate-scope"}
+        aborted = _abort_tool(store, ctx, binding, tool, args)
+        assert aborted["outcome"] == "aborted_before_dispatch"
+        first = _observe_tool(store, ctx, binding, tool, args)
+        observed = store._fetch_one("""SELECT research_demand_key_sha256 FROM agent_acp_tool_ingress_observations
+            WHERE mcp_request_id=:id""", {"id": first["mcp_request_id"]})
+        assert observed["research_demand_key_sha256"] == _test_acp_sha256({"idempotency_key": args["idempotency_key"]})
+        assert _observe_tool(store, ctx, binding, tool, args, request_id=first["mcp_request_id"]) == first
+        for new_args in (args, new_scope):
+            with pytest.raises(AgentConflict, match="unresolved ACP data demand"):
+                _observe_tool(store, ctx, binding, tool, new_args)
+        _settle_tool(store, ctx, binding, first)
+        for reused_key in (args, {**new_scope, "idempotency_key": args["idempotency_key"]}):
+            with pytest.raises(AgentConflict, match="already consumed this key"):
+                _observe_tool(store, ctx, binding, tool, reused_key)
+        second = _observe_tool(store, ctx, binding, tool, new_scope)
+        _settle_tool(store, ctx, binding, second, "unknown")
+        for new_args in (new_scope, args):
+            with pytest.raises(AgentConflict, match="unresolved ACP data demand"):
+                _observe_tool(store, ctx, binding, tool, new_args)
+
+        other_ctx = _context("managed-demand-other-root")
+        other_ctx["x-byq-runtime-boot-id"] = ctx["x-byq-runtime-boot-id"]
+        _, other_binding = _open_root(store, other_ctx, uuid4().hex, str(uuid4()))
+        _bind(store, other_ctx, other_binding)
+        independent = _observe_tool(store, other_ctx, other_binding, tool, args)
+        assert independent["sequence"] == 1
+        _settle_tool(store, other_ctx, other_binding, independent)
     finally:
         store.close()

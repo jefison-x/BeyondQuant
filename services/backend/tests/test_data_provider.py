@@ -1032,3 +1032,44 @@ def test_sw2021_members_include_both_partitions_and_reject_repeated_pages() -> N
     with pytest.raises(ProviderProtocolError, match="overlapping"):
         provider(repeated, request_interval_seconds=0).fetch_sw2021_level1_members(code)
     assert repeated.calls[1][1]["params"]["offset"] == "2000"
+
+
+@pytest.mark.parametrize("bad", ["wrong_code", "wrong_day", "duplicate", "truncated", None])
+def test_sw2021_code_range_integrity(bad):
+    code = "801010.SI"
+    fields = ["ts_code", "trade_date", "close", "amount", "pe", "pb"]
+    first = [code, "20261202", 110.0, 1234.5, None, 1.2]
+    last = [code, "20261203", 120.0, 5678.0, 15.0, 1.3]
+    rows = [last, first]
+    if bad == "wrong_code":
+        last[0] = "801020.SI"
+    if bad == "wrong_day":
+        first[1] = "20261201"
+    if bad == "duplicate":
+        rows.append(first)
+    if bad == "truncated":
+        rows *= 2000
+    transport = FakeTransport([TransportResponse(200, envelope(rows, fields=fields))])
+    client = provider(transport, request_interval_seconds=0)
+    if bad:
+        with pytest.raises(ProviderProtocolError):
+            client.fetch_sw2021_level1_range(code, "20261202", "20261203")
+        return
+    series = client.fetch_sw2021_level1_range(code, "20261202", "20261203")
+    assert [bar.trade_date for bar in series.bars] == ["20261202", "20261203"]
+    assert series.bars[0].pe is None and series.bars[-1].close == 120
+    assert transport.calls[0][1]["params"] == {"ts_code": code, "start_date": "20261202", "end_date": "20261203"}
+
+
+def test_sw2021_empty_history_has_a_receipt_but_unavailable_history_fails():
+    code = "801010.SI"
+    fields = ["l1_code", "l2_code", "l3_code", "ts_code", "in_date", "out_date", "is_new"]
+    current = TransportResponse(200, envelope(
+        [[code, "802010.SI", "851010.SI", "600001.SH", "20260101", None, "Y"]], fields=fields))
+    empty = TransportResponse(200, envelope([], fields=fields))
+    rows, proofs = provider(FakeTransport([current, empty])).fetch_sw2021_level1_members(code)
+    assert len(rows) == 1 and [proof.row_count for proof in proofs] == [1, 0]
+    unavailable = FakeTransport([current, TransportResponse(503, b"{}")])
+    with pytest.raises(ProviderUnavailable):
+        provider(unavailable, max_retries=0).fetch_sw2021_level1_members(code)
+    assert unavailable.calls[-1][1]["params"]["is_new"] == "N"

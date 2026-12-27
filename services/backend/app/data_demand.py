@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .business_job import project_business_job
 from .db import PgStoreMixin, execute, fetch_one
-from .market_automation import CONVERSATION_REPAIR_ACTOR
+from .market_automation import CONVERSATION_REPAIR_ACTOR, ResearchSyncAdmissionBlocked
 from .research import InvalidTransition, ResearchNotFound
 from .task_progress import progress_percent
 from .user_auth import research_sync_groups
@@ -117,6 +117,9 @@ class DataDemandStore(PgStoreMixin):
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS stopped_attempt INTEGER",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS error_message TEXT",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ",
+        "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS preparation_root TEXT",
+        "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS research_paused BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS control_revision BIGINT NOT NULL DEFAULT 0",
         "ALTER TABLE data_demands ADD COLUMN IF NOT EXISTS conversation_submission_keys JSONB NOT NULL DEFAULT '[]'::jsonb",
         "CREATE INDEX IF NOT EXISTS data_demands_task_status ON data_demands(task_id,status,created_at) WHERE task_id IS NOT NULL",
     ])
@@ -185,10 +188,11 @@ class DataDemandStore(PgStoreMixin):
                      purpose,stock_pool_snapshot_id,scope_json,requirements_json,
                      repair_request_ids_json,task_id,result_artifact_id,error_code,error_message,started_at,
                      status,progress_json,idempotency_key,request_sha256,
-                     created_at,updated_at)
+                     created_at,updated_at,preparation_root)
                     VALUES (:id,:owner,:workspace,:actor,:trace,:session,:purpose,:snapshot,
                             :scope,:requirements,:repairs,:task,NULL,NULL,NULL,NULL,
-                            'queued',:progress,:key,:sha,:now,:now)""", {
+                            'queued',:progress,:key,:sha,:now,:now,:preparation_root)""", {
+                    "preparation_root": context.get("preparation_root"),
                     "id": demand_id, "owner": context["owner_principal"],
                     "workspace": context["workspace_id"], "actor": context["actor_principal"],
                     "trace": context["trace_id"], "session": context["session_id"],
@@ -266,16 +270,39 @@ class DataDemandStore(PgStoreMixin):
                 {"scope": "conversation-research|" + context["workspace_id"]})
 
     @staticmethod
+    def _require_group_slot(connection, context, existing_id=None):
+        # Called under the workspace lock before writes, including new watches
+        # on a reused demand. Replaying the same group member needs no slot.
+        root = context.get("preparation_root")
+        if not root:
+            return
+        group = fetch_one(connection, """SELECT count(*) AS n FROM data_demands d
+            WHERE d.workspace_id=:workspace AND d.owner_principal=:owner AND d.session_id=:session
+              AND d.demand_id IS DISTINCT FROM CAST(:existing AS text)
+              AND (d.preparation_root=:root OR EXISTS (
+                  SELECT 1 FROM research_data_continuations c
+                  WHERE c.demand_id=d.demand_id AND c.source_root_id=:root))""", {
+            "workspace": context["workspace_id"], "owner": context["owner_principal"],
+            "session": context["session_id"], "root": root, "existing": existing_id})
+        if group["n"] >= 8:
+            raise ResearchSyncAdmissionBlocked("research_group_full", "本轮已申请八组数据。")
+
+    @staticmethod
     def _require_no_active_preparation(connection, context):
-        found = fetch_one(connection, """SELECT d.demand_id FROM data_demands d
+        # Only trusted ACP admission supplies a source root. Keep ownership
+        # independent of whether the user has enabled automatic continuation.
+        params = {"workspace": context["workspace_id"], "owner": context["owner_principal"],
+                  "session": context["session_id"], "root": context.get("preparation_root")}
+        other = fetch_one(connection, """SELECT d.demand_id FROM data_demands d
             JOIN market_data_repair_requests r ON r.request_id=d.repair_request_ids_json->>0
             WHERE d.workspace_id=:workspace AND d.owner_principal=:owner
               AND d.scope_json->>'kind'='conversation_research'
-              AND d.status<>'cancelled' AND r.status IN ('queued','running','waiting_for_sessions') LIMIT 1""", {
-                "workspace": context["workspace_id"], "owner": context["owner_principal"],
-            })
-        if found is not None:
-            raise DataDemandConflict("当前已有一项研究数据准备任务，请等待完成后再申请其他范围。")
+              AND d.status<>'cancelled' AND r.status IN ('queued','running','waiting_for_sessions')
+              AND (d.session_id<>:session OR d.preparation_root IS NULL
+                   OR d.preparation_root IS DISTINCT FROM CAST(:root AS text))
+            LIMIT 1""", params)
+        if other is not None:
+            raise ResearchSyncAdmissionBlocked("research_preparation_busy", "已有其他研究任务正在准备数据。")
 
     def submit_conversation_preparation(
         self, *, context, scope, requirement, automation_store, idempotency_key=None, on_submit=None,
@@ -305,11 +332,19 @@ class DataDemandStore(PgStoreMixin):
                 if (by_key["owner_principal"] != context["owner_principal"]
                         or by_key["session_id"] != context["session_id"] or by_key["scope_json"] != public_scope):
                     raise DataDemandConflict("准备请求标识已用于其他范围。")
+                self._require_group_slot(connection, context, by_key["demand_id"])
                 return finish(self._public(by_key), False)
             repeat = fetch_one(connection, """SELECT * FROM data_demands
                 WHERE workspace_id=:workspace AND owner_principal=:owner AND session_id=:session
                   AND scope_json=:scope ORDER BY created_at DESC LIMIT 1""", rows)
-            if repeat is not None and repeat.get("error_code") != "research_sync_stopped":
+            # Only cold series requests reach submission. A new key may refresh an
+            # expired snapshot or retry a known terminal failure. Same-key replay
+            # always returned above and an active repair remains shared.
+            refresh_series = scope.get("asset_type") == "series" and idempotency_key is not None
+            if refresh_series and repeat is not None and repeat["status"] in {"ready", "failed", "partial"}:
+                repeat = None
+            if repeat is not None and repeat.get("error_code") not in {"research_sync_stopped", "subscription_cancelled"}:
+                self._require_group_slot(connection, context, repeat["demand_id"])
                 keys = list(repeat["conversation_submission_keys"])
                 if idempotency_key is not None:
                     if len(keys) >= 8:
@@ -317,9 +352,10 @@ class DataDemandStore(PgStoreMixin):
                     execute(connection, "UPDATE data_demands SET conversation_submission_keys=:keys WHERE demand_id=:id",
                             {"keys": [*keys, idempotency_key], "id": repeat["demand_id"]})
                 return finish(self._public(repeat), False)
+            self._require_group_slot(connection, context)
             self._require_no_active_preparation(connection, context)
             repair = automation_store.request_data_repair(requirement=requirement,
-                requested_by=CONVERSATION_REPAIR_ACTOR, retry_terminal=False, _connection=connection)
+                requested_by=CONVERSATION_REPAIR_ACTOR, retry_terminal=refresh_series, _connection=connection)
             return finish(*self.create(payload, context=context, scope=public_scope, requirements=[requirement],
                 repair_request_ids=[str(repair["request_id"])], _connection=connection))
 
@@ -465,14 +501,19 @@ class DataDemandStore(PgStoreMixin):
             raise DataDemandNotFound("data demand not found")
         # Task-bound DataImportJobs are advanced by the trusted Data Worker.
         # Agent reads only observe this persisted projection.
-        if row.get("task_id") is not None or row["status"] == "cancelled":
+        if row.get("task_id") is not None or row["status"] == "cancelled" or row["research_paused"]:
+            return self._public(row)
+        if row["scope_json"].get("asset_type") == "series" and row["status"] in {"ready", "failed", "partial"}:
+            # Cache expiry or a later attempt cannot rewrite an earlier receipt.
             return self._public(row)
         status, progress, _ = self._evaluate(row, readiness_store=readiness_store,
             automation_store=automation_store)
         terminal = status in {"ready", "partial", "failed"}
         self._execute("""UPDATE data_demands SET status=:status,progress_json=:progress,
             completed_at=CASE WHEN :terminal THEN COALESCE(completed_at,now()) ELSE NULL END,
-            updated_at=now() WHERE demand_id=:id AND status<>'cancelled'""",
+            updated_at=now() WHERE demand_id=:id AND status<>'cancelled' AND NOT research_paused
+            AND (scope_json->>'asset_type' IS DISTINCT FROM 'series'
+                 OR status NOT IN ('ready','failed','partial'))""",
             {"status": status, "progress": progress, "terminal": terminal, "id": str(demand_id)})
         updated = self._fetch_one("SELECT * FROM data_demands WHERE demand_id=:id", {"id": str(demand_id)})
         assert updated is not None
@@ -490,7 +531,7 @@ class DataDemandStore(PgStoreMixin):
             for date in list(assessment.get("missing_trade_dates", []))
         })
         session_jobs = ({"queued": 0, "running": 0, "failed": 0, "completed": 0}
-                        if row["scope_json"].get("asset_type") in {"index", "fund", "industry", "macro"}
+                        if row["scope_json"].get("asset_type") in {"index", "fund", "industry", "macro", "series"}
                         else automation_store.session_job_counts(missing_dates))
         conversation_preparation = row["scope_json"].get("kind") == "conversation_research"
         ready_count = sum(item.get("state") == "ready" and (not conversation_preparation or (
@@ -526,6 +567,9 @@ class DataDemandStore(PgStoreMixin):
             "stage": "verified" if status == "ready" else "failed" if status in {"failed", "partial"}
                      else "synchronizing" if active else "queued",
         })
+        if scope.get("asset_type") == "series" and status == "ready":
+            # A later refresh of the same range must not change a waiting continuation.
+            progress["series_data_version"] = assessments[0]["ready_input_sha256"]
         if row["scope_json"].get("kind") == "index_snapshot":
             progress["missing_periods"] = sorted({period for item in assessments for period in item.get("missing_periods", [])})
             progress["verified_snapshot_date"] = (assessments[0].get("snapshot") or {}).get("snapshot_date")
@@ -685,7 +729,7 @@ class DataDemandStore(PgStoreMixin):
             owner_filter = "AND d.owner_principal=:owner AND d.workspace_id=:workspace"
         rows = self._execute(f"""SELECT d.demand_id, d.scope_json, d.status, d.owner_principal,
                 d.updated_at, c.conversation_id, c.runtime_session_id, c.trace_id, r.request_id, r.status AS sync_status,
-                d.error_code, r.attempt, audit.stopped_at, r.requested_by AS repair_source,
+                d.error_code, d.research_paused, r.research_progress, r.attempt, audit.stopped_at, r.requested_by AS repair_source,
                 audit.actor AS stop_actor, audit.reason AS stop_reason, audit.requested_at AS stop_time,
                 continuation.status AS continuation_status
             FROM data_demands d
@@ -710,6 +754,11 @@ class DataDemandStore(PgStoreMixin):
                 "symbols": scope.get("symbols", []), "start_date": scope.get("start_date"),
                 "end_date": scope.get("end_date"), "asset_type": scope.get("asset_type", "stock"),
             }
+            if row["status"] in {"queued", "syncing"}:
+                if row["research_paused"]:
+                    item["paused"] = True
+                if row["research_progress"]:
+                    item["progress"] = row["research_progress"]
             if "capability_id" in scope:
                 item.update({key: scope[key] for key in ("capability_id", "fields", "industry_code", "as_of_date")
                              if key in scope})
@@ -742,7 +791,7 @@ class DataDemandStore(PgStoreMixin):
         rows = self._execute("""SELECT d.demand_id,d.owner_principal,d.workspace_id,d.session_id
             FROM data_demands d JOIN market_data_repair_requests r ON r.request_id=d.repair_request_ids_json->>0
             WHERE d.scope_json->>'kind'='conversation_research' AND d.status IN ('queued','syncing')
-              AND r.status IN ('completed','failed')
+              AND NOT d.research_paused AND r.status IN ('completed','failed')
             ORDER BY d.updated_at,d.demand_id LIMIT 8""")
         for row in rows:
             try:

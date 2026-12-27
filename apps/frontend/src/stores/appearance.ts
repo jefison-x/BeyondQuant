@@ -8,7 +8,7 @@ export const ACCENT_THEMES: AccentTheme[] = ["emerald", "ocean", "indigo", "ambe
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   schema_version: "ui-preferences.v1",
   color_mode: "system",
-  accent_theme: "emerald",
+  accent_theme: "amber",
   version: 0,
   updated_at: null,
 };

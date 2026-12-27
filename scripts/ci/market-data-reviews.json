@@ -1,0 +1,171 @@
+[
+  {
+    "owner": "Data Plane",
+    "basis": "ADR-0120 through ADR-0127 qualified research scopes. Exact frontend copy enforced independently.",
+    "review_by": "2027-12-25",
+    "files": {
+      "packages/contracts/qualifiedScopes.json": "0004ad3af9c9640008014a0bc4084ab4652a98e1911a8f50f18eff44d4f5602c",
+      "apps/frontend/src/qualifiedScopes.json": "0004ad3af9c9640008014a0bc4084ab4652a98e1911a8f50f18eff44d4f5602c"
+    }
+  },
+  {
+    "owner": "Data Plane",
+    "basis": "ADR-0126/0127 published historical evidence, kept outside executable code and verified by the evidence loader.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/evidence/fund-disclosures.v1.json": "33862c35e27d7ae026742e2bd14d1b3056c81b19ebd7cfb611ca815eaa0a3216",
+      "services/backend/app/evidence/macro-releases.v1.json": "8401e797054f40010de68f33a5bb07c4af0f2162e97fc964151c24c5f922befa"
+    }
+  },
+  {
+    "owner": "Data Plane",
+    "basis": "Closed index-catalogue.v1 for pool creation and snapshot preparation, and the ADR-0123 SW2021 comparison set. These identities do not grant index valuation or history access.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/index_catalog.py": "3093a8628f29eb195d15340df5e02844b1169c127c6cc4f98457ad7d6d363f86",
+      "services/backend/app/industry_preparation.py": "8747d53d4ca6ef26a154508a6a28b07e4a0884e970e4ef649da837a8a980c49b",
+      "apps/frontend/src/components/IndexSnapshotPreparation.vue": "d13988395ca42c4e7df5875856022abba1720396fd32207ffdeeb3ba92cd2bd0",
+      "services/mcp/src/research-preparation.ts": "3697d50eede489703291adec22044eaa021918451d6e36df672330b15730fe5c"
+    }
+  },
+  {
+    "owner": "Research",
+    "basis": "ADR-0121 CSI 500 valuation qualification only. Strategy checks must align with sandbox, backtest and readiness.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/backtest.py": "e34ebb852869b6d894d2324c3ec91acfbdbe345e4bb82174c26fdbdc1f1ec6a3",
+      "services/backend/app/market_readiness.py": "f7848c76a6d666c9b0542ee68a701db5b9b4237b4d5201d55e670d429de53e2e",
+      "services/backend/app/strategy_artifact.py": "931cff4fff14396896092e4c1bdc6239605056effbbde26aac0883bbade45fc5",
+      "services/mcp/src/strategy.ts": "11f70cd8dae3ba72b6acff1b3ddb77b2c427eda05085c4d6b9150da889877195",
+      "services/signal-sandbox/runner.py": "6cfbcf03e43f861519897aa437a3cfc33ebeb88c310fb21e848473139e24bb8c"
+    }
+  },
+  {
+    "owner": "Research",
+    "basis": "Strategy benchmark defaults, model regime definition, reference index and deterministic training seed. No price series.",
+    "review_by": "2027-12-25",
+    "files": {
+      "apps/frontend/src/views/StrategyView.vue": "903e30238431bb6ed34b482ba623c84dcabc2a1acf6ee27d67a874bc06b711d9",
+      "apps/frontend/src/views/BacktestView.vue": "ba32d1fc81e6fb36cafdf93974e75cc3f7f4b512a007cb53aaccddab23486304",
+      "services/backend/app/market_automation.py": "7f8aa26e99aa39bf1d0a63f3a3bac1ca6894e28d86bc7b1a56a5056bb03ccb25",
+      "services/backend/app/ml_capabilities.py": "6f75bac6148d8d35d0c605729f537376da97761cc3903910d31b3eea66605fa6",
+      "services/backend/app/ml_regime.py": "cab50fd0a69bb46f0eb71946331ab3ac34ad773e601e4230e98339d1f254274b",
+      "services/backend/app/ml_strategy.py": "3e182f531dbc8e8135bad2e89dc96e827d8cbcd34a09ded8e944fe1534d6bfb8"
+    }
+  },
+  {
+    "owner": "ML Worker",
+    "basis": "Startup learner probe only. Synthetic folds and fixed seed, isolated from user jobs.",
+    "review_by": "2027-12-25",
+    "files": {
+      "workers/ml/startup_probe.py": "57bc228189802773b1ac209b80c31213517c21780e6eb5223664c9b60bf9e197"
+    }
+  },
+  {
+    "owner": "Product UI",
+    "basis": "Editable examples and input placeholders. No observations or scheduled fetches.",
+    "review_by": "2027-12-25",
+    "files": {
+      "apps/frontend/src/components/agent/ResearchDataPreparationPanel.vue": "b3611a858a46619fe6b162c6d4015ce84fa8c1c2c72a2c73f9aea807079f8358",
+      "apps/frontend/src/views/AgentView.vue": "0cd157e48e0865f4f1f6040b04656e6ffd264cf1c49352e95f73a3b2d4ac9107",
+      "apps/frontend/src/views/PaperTradingView.vue": "085839883e3faa5e31c6d7bf099470799b315ad803bcdb88a4dd22935d037c82",
+      "apps/frontend/src/views/StockPoolView.vue": "525e3e8df67ff95b5d2da6f8beea8f6ec74e16a8052c83a2b5d28e2b455676bd"
+    }
+  },
+  {
+    "owner": "Data Plane",
+    "basis": "Admin daily connection probe and stock code normalization date only. Neither measures other endpoint permissions.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/main.py": "cbdd30e6f8a545fe09c4531b783c0499fccb39d957e540dd4a5a0a07af31e1ed"
+    }
+  },
+  {
+    "owner": "Engineering",
+    "basis": "ADR-0117 one retained read only. Never generalize the historical identifier.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/readonly_market_reconciliation.py": "086573400230f457fdaafbce63d40d1742a1a0d8d2a2b6f6a21d0f20f4e552cb"
+    }
+  },
+  {
+    "owner": "Product Agent",
+    "basis": "Declared CSI 300 strategy and ML benchmarks and qualified index scope instructions. No observed returns.",
+    "review_by": "2027-12-25",
+    "files": {
+      "plugins/dsh-byq/profiles/acp-0.3.0-rc.4/byq-product.patch.yml": "1991b7c1510a045399dd1fcc638bc27a5c91cc9777b1c69a1eeb1475d0a0b5c8",
+      "plugins/dsh-byq/skills/byq-backtest-analyst/SKILL.md": "6d7d50e0d4eb043f90529038276ccaec2d998c080b202bd8de4ad8ebfdad344a",
+      "plugins/dsh-byq/skills/byq-ml-researcher/SKILL.md": "1c15b4843dfba1418db13c9b531f49e6b068aab69a1dbf043b5f90d837c5b67d",
+      "plugins/dsh-byq/skills/byq-product-guide/references/ml-and-backtest.md": "ea166177c511062df8b31727cd895507ff2f7d60de7c3e8136f240545b707a9b",
+      "plugins/dsh-byq/skills/byq-strategy-researcher/SKILL.md": "a4e4ec7b5f602a6379bdebde4858d162809a57b0ea5d59b4afbf81bdd33b38f1"
+    }
+  },
+  {
+    "owner": "Engineering",
+    "basis": "Retained historical DSH profiles and templates. Requalify before activating any retained profile.",
+    "review_by": "2027-12-25",
+    "files": {
+      "plugins/dsh-byq/compositions/byq-product-sdk.cordis.yml": "a7a2420b2cb983bdb8cf5fd99bc11d06912b9090451651c2bd87e205e4814e01",
+      "plugins/dsh-byq/compositions/templates/byq-product-sdk.cordis.yml": "a7a2420b2cb983bdb8cf5fd99bc11d06912b9090451651c2bd87e205e4814e01",
+      "plugins/dsh-byq/profiles/acp-0.2.0-rc.2/byq-product.patch.yml": "a95bc7f9b37814afef6ebaf711613f8d2aab603969ed370d2b8ac0253f879c40",
+      "plugins/dsh-byq/profiles/dsh-0.1.2rc1/byq-product.patch.yml": "a7a2420b2cb983bdb8cf5fd99bc11d06912b9090451651c2bd87e205e4814e01",
+      "plugins/dsh-byq/profiles/dsh-0.1.5rc1-continuable/byq-product.patch.yml": "a7a2420b2cb983bdb8cf5fd99bc11d06912b9090451651c2bd87e205e4814e01",
+      "plugins/dsh-byq/profiles/root-scoped/dsh-0.1.1rc1/byq-product.yml": "a7a2420b2cb983bdb8cf5fd99bc11d06912b9090451651c2bd87e205e4814e01",
+      "plugins/dsh-byq/profiles/root-scoped/dsh-0.1.2rc1/byq-product.yml": "a7a2420b2cb983bdb8cf5fd99bc11d06912b9090451651c2bd87e205e4814e01"
+    }
+  },
+  {
+    "owner": "Engineering",
+    "basis": "Deployment identity history, incident dates, dependency versions and protocol revision headers only.",
+    "review_by": "2027-12-25",
+    "files": {
+      "config/dsh/generated/product-plugin-registry.json": "3b7bcfd796a997d29cf923af8c9d95a98afeba53a0b6fab4d176f9fadc6a7dc5",
+      "deploy/feedback-hub-cloudflare/package.json": "a18137fa6ab466d4caf87ba852f353c9454ee7acd383adc8b8ba668a33c7bc16",
+      "packages/contracts/acp_operator_process_fence.py": "072f43941bc362dafc9f80a5a919a87fc8dce716c4bac23c76b70ba90c829e00",
+      "packages/contracts/product_turn_request.py": "b136388699ec6ea7e377a682e91e37210efca9ea937f36352972f36518121a45",
+      "packages/contracts/signal_snapshot_summary.py": "4090337b05d13da892c3b001bb5486997bd5ecdf19e7ec5a66aa731268245cdb",
+      "plugins/dsh-byq/compositions/byq-product-sdk.identity.json": "25d5157084d571fc12551049bf99df8f3988f328faa9ee750aa8547fd9e918ff",
+      "plugins/dsh-byq/profiles/root-scoped/dsh-0.1.1rc1/byq-product.identity.json": "25d5157084d571fc12551049bf99df8f3988f328faa9ee750aa8547fd9e918ff",
+      "plugins/dsh-byq/registry/plugins.json": "a48a89fce8651d42edc3e5ca267b77e02def6a06fb7e5f96be344c7b32362ae7",
+      "services/backend/app/agent_research.py": "73dc14564384bb160e0667b6785c8f0c4b643ce9b6e8c6161957bd3c184308c4",
+      "services/mcp/src/continuation-admission.ts": "70063f2b1bebc970c0ee60d98c48d1c69169e8a0a1cb5b27fa69e298891be92f",
+      "services/runtime-adapter/app/research_judgment_acp_provider_routes.py": "a0d5eb30cf35155a1171a7e4af4ea82fd55d7c0256cf1bcc8578de80d7b81088",
+      "workers/feedback-publisher-cloudflare/src/index.ts": "637a1e7e2db3e9e09fd2ef93f3a4b44581216686d96bf9a3a9a4e29e3c337e65"
+    }
+  },
+  {
+    "owner": "Data Plane",
+    "basis": "ADR-0148 reviewed historical PBOC and NBS releases. macro_releases_cn and macro_analysis verify pinned manifests, source URLs and publication dates. These archived observations do not substitute for missing provider data or authorize live collection.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/evidence/macro-cn-v1.json": "3b9af6b2a778ffd9fc09500c6e9ed4c7e93d3a36d8bd67d59f2bd30256ca2bee",
+      "services/backend/app/evidence/nbs-gdp-v1.json": "5cdddd4ae746008292995cc69e795fc7175bd5439b27825ea1cd8d5fc252f624"
+    }
+  },
+  {
+    "owner": "Data Plane",
+    "basis": "ADR-0148/0149 economic definition boundaries for LPR (2019-08-20) and M1 (2025-01). Prevent cross-regime calculations and flag changes in coverage. No observations or query defaults.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/macro_database.py": "9193be4b1b381ce0a316667e6aae2ce4241f5416f835e0e673c7d8151aef5f01",
+      "services/backend/app/series_comparison.py": "069f24a5646ec6344c608409ef2485b3359b626521ea2ad4f6d1157c5f1cc858"
+    }
+  },
+  {
+    "owner": "Data Plane",
+    "basis": "ADR-0149 exchange repo series. GC007 is identified by its registered Tushare instrument code, independent of the access decision or returned rates.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/macro_registry.py": "d9e8ec3ea8a1ade828585520b120c725a8317c1d0c556a2c019c455b2d0c641e"
+    }
+  },
+  {
+    "owner": "Research",
+    "basis": "ADR-0151 Stock Connect disclosure change on 2024-08-19. Both the backend calculation and agent instruction prevent interpreting the later turnover as northbound net purchases. No example trades.",
+    "review_by": "2027-12-25",
+    "files": {
+      "services/backend/app/flow_analysis.py": "8ed05d807bd06bb2904801f5e12a484fc878fe82cf3f0dd9929f8fb12d9f84f9",
+      "plugins/dsh-byq/runtime/byq-product-policy.mjs": "3db4fe04a28bad034dc0e99438f69bd9f36517d362378e378c7442309f141fe1"
+    }
+  }
+]

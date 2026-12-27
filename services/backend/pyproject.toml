@@ -24,3 +24,7 @@ test = [
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+"packages.contracts" = ["qualifiedScopes.json"]
+app = ["evidence/*.json"]

@@ -47,3 +47,5 @@ __all__ = [
     "project_public_answer_text",
     "render_fund_answer",
 ]
+
+from contracts.market_inventory import inventory_answer, UNCONFIRMED  # noqa: E402,F401

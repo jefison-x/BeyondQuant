@@ -28,7 +28,7 @@ elif mode == 'prepare':
             return IndexWeightResult(weights=rows, provenance=provenance)
     sync_declared_inputs(repair['requirement_json'], provider=SyntheticProvider(), readiness_store=main.market_readiness_store)
     assert main.market_readiness_store.assess(repair['requirement_json'])['state'] == 'ready'
-    main.market_automation_store.complete_data_repair(repair['request_id'])
+    main.market_automation_store.complete_data_repair(repair['request_id'], expected_generation=repair['repair_generation'])
 elif mode == 'materialize':
     run = main.stock_pool_producer_store.claim_next_run(worker_id='h5-synthetic-browser')
     assert run and run['requested_as_of'] == '20210815'

@@ -11,6 +11,7 @@ import {
 describe("system settings navigation", () => {
   it("keeps personal Agent preferences out of the administrator surface", () => {
     expect(systemSettingsGroupsForRole(false)).toEqual([]);
+    expect(findSystemSettingsItem("/settings/system/data").label).toBe("数据中心");
     expect(systemSettingsGroupsForRole(true).flatMap(group => group.items)
       .some(item => item.path === "/settings/agent-runtime")).toBe(false);
   });

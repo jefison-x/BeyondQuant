@@ -69,7 +69,7 @@ let observationMode: "valid" | "invalid" = "valid";
 let ingressMode: "valid" | "invalid" = "valid";
 let bindingStatus: "pending" | "bound" = "bound";
 let domainMode: "success" | "reject422" | "conflict409" | "timeout" = "success";
-let settlementMode: "valid" | "invalid" = "valid";
+let settlementMode: "valid" | "invalid" | "lost-demand" = "valid";
 let authorizationDenialMode: "valid" | "missing" | "ok" = "valid";
 let backtestAnalysisMode: "success" | "not_found" = "success";
 let marketReadMode: "error" | "outcome_unknown" = "error";
@@ -223,7 +223,8 @@ const backend = createServer(async (req, res) => {
       mcp_request_id: body?.mcp_request_id, root_run_id: claims.root_run_id,
       runtime_boot_id: claims.runtime_boot_id, native_agent_session_id: claims.native_agent_session_id,
       tool_name: body?.tool_name, sequence: body?.sequence,
-      event_sha256: settlementMode === "invalid" ? "f".repeat(64) : body?.event_sha256,
+      event_sha256: settlementMode === "invalid" || (settlementMode === "lost-demand"
+        && body?.tool_name === "byq_data_demand_create") ? "f".repeat(64) : body?.event_sha256,
       outcome: body?.outcome };
     if (body?.outcome === "denied") {
       const refusalReceipt = body.refusal_receipt as Record<string, unknown>;
@@ -239,6 +240,7 @@ const backend = createServer(async (req, res) => {
         ...(body?.index_data_version ? { index_data_version: body.index_data_version } : {}),
         ...(body?.fund_data_version ? { fund_data_version: body.fund_data_version } : {}),
         ...(body?.industry_data_version ? { industry_data_version: body.industry_data_version } : {}),
+        ...(body?.series_data_version ? { series_data_version: body.series_data_version } : {}),
         ...(body?.macro_data_version ? { macro_data_version: body.macro_data_version } : {}) });
     }
     return;
@@ -253,12 +255,20 @@ const backend = createServer(async (req, res) => {
     assert.equal(entry.headers.get("x-byq-acp-depth"), "0");
     assert.equal(entry.headers.get("x-byq-acp-observation-id"), body?.mcp_request_id,
       "Backend audit is bound to the exact observed read and native context");
-    assert.equal(body?.schema_version, "byq-acp-market-read-audit.v1");
+
     assert.ok(["success", "failed", "unknown"].includes(String(body?.outcome)));
     const observed = observedIngress.get(String(body?.mcp_request_id));
     assert.ok(observed);
-    assert.ok(["byq_market_session_context", "byq_market_data_capabilities"].includes(
-      String(observed.receipt.tool_name)));
+    if (["byq_market_session_context", "byq_market_data_capabilities"].includes(String(observed.receipt.tool_name))) {
+      assert.equal(body?.schema_version, "byq-acp-market-read-audit.v1");
+    } else {
+      assert.equal(body?.schema_version, "byq-acp-managed-research-audit.v1");
+      assert.deepEqual(body?.arguments, observed.arguments);
+      const auth = observedIngress.get(String(body?.authorization_request_id));
+      assert.equal(auth?.receipt.tool_name, "byq_agent_authorize");
+      assert.equal(auth?.arguments.action, observed.receipt.tool_name);
+      assert.equal(Number(auth?.receipt.sequence) + 1, observed.receipt.sequence);
+    }
     if (metadataAuditHttpStatus !== 200) {
       send(metadataAuditHttpStatus, { detail: "synthetic metadata audit denial" });
       return;
@@ -310,6 +320,19 @@ const backend = createServer(async (req, res) => {
     assert.equal(req.method, "GET");
     assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
     send(200, { run: { run_id: runId, parent_run_id: null, status: "active" } });
+    return;
+  }
+  if (req.url === "/v1/data-center/capabilities/catalog") {
+    assert.equal(req.method, "POST");
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    const observed = observedIngress.get(entry.headers.get("x-byq-acp-observation-id") ?? "");
+    assert.ok(observed);
+    assert.deepEqual(body, observed.arguments, "the wire body matches the catalog ingress exactly");
+    send(200, { schema_version: "local-catalog.v1", dataset: "funds", version: "a".repeat(64),
+      offset: 0, limit: 20, total: 0, next_offset: null, items: [],
+      counts: { market: {}, status: {}, category: {}, exchange: {} },
+      provenance: { source: "tushare", endpoint: "fund_basic", source_version: null, observed_at: null },
+      coverage: { status: "no_rows_observed", scope: "shared", inventory_total: 0 } });
     return;
   }
   if (req.url === "/v1/data/research/daily"
@@ -428,6 +451,10 @@ const backend = createServer(async (req, res) => {
     const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
     assert.ok(observed);
     assert.equal(observed.receipt.tool_name, "byq_data_demand_create");
+    if (body?.idempotency_key === "paused-test") {
+      send(409, {detail: {code: "research_sync_paused"}});
+      return;
+    }
     assert.deepEqual(body, observed.arguments);
     if (body?.idempotency_key === "oversized-nav") {
       send(202, { preparation: { request_id: null, status: "fund_too_many_sessions", scope: {
@@ -455,6 +482,50 @@ const backend = createServer(async (req, res) => {
     assert.equal(observed.receipt.tool_name, "byq_market_index_daily");
     assert.deepEqual(body, observed.arguments);
     send(200, { state: "ready", data_version: body?.data_version, rows: [{ symbol: "000300.SH" }] });
+    return;
+  }
+  if (req.url === "/v1/data/research/series" && req.method === "POST") {
+    assert.equal(entry.headers.get("authorization"), `Bearer ${backendProof}`);
+    assert.equal(entry.headers.get("x-byq-root-run-id"), claims.root_run_id);
+    const observed = observedIngress.get(String(entry.headers.get("x-byq-acp-observation-id")));
+    assert.equal(observed?.receipt.tool_name, "byq_market_series");
+    assert.deepEqual(body, observed?.arguments);
+    if (body?.endpoint === "fina_indicator") {
+      send(200, { ...body, state: "not_prepared", rows: [], data_version: null });
+      return;
+    }
+    if (body?.endpoint === "fund_screen" && body?.end_date === "20250104") {
+      send(422, { detail: { code: "historical_date_required", field: "end_date",
+        latest_allowed_date: "20250103", private: "private-provider-token" } });
+      return;
+    }
+    const listedScreen = body?.endpoint === "fund_screen" && String(body?.symbol).startsWith("场内");
+    if (listedScreen && body?.symbol === "场内全部") {
+      send(200, { ...body, state: "ready", offset: 0, next_offset: null, total_rows: 1,
+        integrity: { status: "observed_only", segment_count: 1, missing_count: null,
+          market: "E", category: null, catalog_source: "local", catalog_version: "ab".repeat(16),
+          detail_count: 1, matching_classes: 1, distinct_products: 1, full_scan: true, deep_scan: false,
+          selection_order: "global_return", ranking_version: "b".repeat(64),
+          batch: { explicit: true, requested_start: 1, requested_end: 1, screened_start: 1, screened_end: 1,
+            next_selector: null, shortfall_reason: null } },
+        analysis: { count: 1, basis: "price", eligible_count: 0, excluded_count: 1, global_ranking: [] },
+        rows: [{ fund_code: "160119.SZ", gaps: ["价格不足"] }] });
+      return;
+    }
+    if (listedScreen && body?.data_version === "a".repeat(64)) {
+      send(200, { ...body, state: "ready", offset: 0, next_offset: null, total_rows: 0,
+        integrity: { status: "observed_only", segment_count: 1, missing_count: null,
+          market: "E", category: "混合型", catalog_source: "local", catalog_version: "ab".repeat(16),
+          detail_count: 0, matching_classes: 0, distinct_products: 0 },
+        analysis: { count: 0 }, rows: [] });
+      return;
+    }
+    send(200, { ...body, state: "ready", offset: 0, next_offset: null, total_rows: 1,
+      integrity: { status: "observed_only", segment_count: 31, missing_count: null, dates_sha256: "f".repeat(64),
+        ...(listedScreen ? { market: "E", category: "混合型", catalog_source: "local", catalog_version: "a".repeat(64) } : {}) },
+      analysis: { count: 1 }, rows: body?.endpoint === "fund_screen"
+        ? [{fund_code: listedScreen ? "160119.SZ" : "123456.OF", name: "示例行业基金"}]
+        : [{ ts_code: body?.symbol, close: 2 }] });
     return;
   }
   if (req.url === "/v1/data/research/macro-releases" && req.method === "POST") {
@@ -489,10 +560,15 @@ const backend = createServer(async (req, res) => {
     assert.deepEqual(body, observed.arguments);
     const rows = body?.scope_kind === "etf_price_share_research"
       ? [{ trade_date: "20261203", etf_close: 0.841, benchmark_close: 5035, share_ten_thousand: 2034600.72 }]
-      : [{ nav_date: "20261203", unit_nav: 1.58 }];
-    const projection = body?.scope_kind === "fund_holdings_research" ? { positions: [{ symbol: "688981.SH" }] }
-      : body?.scope_kind === "fund_dividend_research" ? { events: [{ div_cash: 0.143 }] } : { rows };
-    send(200, { state: "ready", data_version: "d".repeat(64), ...projection });
+      : [{ nav_date: "20261203", ann_date: "20261203", unit_nav: 1.58 }];
+    const projection = body?.scope_kind === "fund_holdings_research" ? { report_period: "20241231", report_announcement_date: "20250122", positions: [{ symbol: "688981.SH" }] }
+      : body?.scope_kind === "fund_dividend_research" ? { events: [{ ts_code: "510880.SH", ann_date: "20260116", div_cash: 0.143 }] } : body?.scope_kind === "etf_split_research" ? { rows: [{trade_date:"20260701"}] } : { rows };
+    send(200, { ...body, state: "ready", data_version: "d".repeat(64), ...projection,
+      ...(body?.scope_kind === "etf_price_share_research" ? { benchmark_symbol: "000300.SH" } : {}),
+      start_date: String(body?.start_date).replaceAll("-", ""),
+      end_date: String(body?.end_date).replaceAll("-", ""),
+      as_of_date: body?.as_of_date ? String(body.as_of_date).replaceAll("-", "") : undefined,
+    });
     return;
   }
   if (req.url === "/v1/research/backtest-tasks" && req.method === "POST") {
@@ -698,6 +774,59 @@ try {
   assert.equal(settlements.find(entry => entry.mcp_request_id === readOnlyIngress.body?.mcp_request_id)?.outcome,
     "settled", "only the explicit read-only allowlist settles a completed read error");
 
+  function managedTrace(start: number) {
+    const calls = requests.slice(start);
+    assert.match(calls[0].path, /^\/internal\/acp\/agent-binding\?/);
+    assert.deepEqual(calls.slice(1, 4).map(c => c.path), [
+      "/internal/acp/tool-ingress-observe", "/internal/acp/agent-authorize", "/internal/acp/tool-ingress-settle",
+    ]);
+    assert.equal(calls[3].body?.outcome, "settled");
+    assert.equal(calls[3].body?.mcp_request_id, calls[1].body?.mcp_request_id);
+    assert.equal(calls[6].path, "/internal/acp/market-read-audit");
+    assert.equal(calls[6].body?.mcp_request_id, calls[4].body?.mcp_request_id);
+    assert.equal(calls[6].body?.outcome, "success");
+    assert.equal(calls.length, 8);
+    return [calls[4], calls[5], calls[7]];
+  }
+  const autoArgs = { purpose: "research", scope_kind: "capability", capability_id: "market_series",
+    fields: ["daily"], symbols: ["000001.SZ"], start_date: "20211231", end_date: "20211231",
+    idempotency_key: "auto-test" };
+  for (const mode of ["missing", "valid"] as const) {
+    authorizationDenialMode = mode;
+    const start = requests.length;
+    const denied = await acp.value.callTool({name: "byq_data_demand_create", arguments: autoArgs});
+    assert.equal(denied.isError, true);
+    assert.equal(requests.slice(start).some(r => r.path === "/v1/agent/data-demands"), false);
+    assert.equal(requests.at(-1)?.body?.outcome, mode === "missing" ? "unknown" : "denied");
+  }
+  authorizationDenialMode = "ok";
+  metadataAuditHttpStatus = 503;
+  const failedAuditStart = requests.length;
+  const unverified = await acp.value.callTool({name: "byq_data_demand_create", arguments: autoArgs});
+  assert.equal(unverified.isError, true);
+  assert.equal(requests.slice(failedAuditStart).filter(r => r.path === "/v1/agent/data-demands").length, 1);
+  assert.equal(requests.at(-1)?.body?.outcome, "unknown");
+  assert.doesNotMatch(JSON.stringify(unverified.content), /datademand_/);
+  metadataAuditHttpStatus = 200;
+  settlementMode = "lost-demand";
+  const lostStart = requests.length;
+  const lost = await acp.value.callTool({name: "byq_data_demand_create", arguments: autoArgs});
+  settlementMode = "valid";
+  assert.equal(requests.slice(lostStart).filter(r => r.path === "/v1/agent/data-demands").length, 1);
+  for (const uncertain of [unverified, lost]) {
+    assert.equal(uncertain.isError, true);
+    const block = uncertain.content[0];
+    assert.ok(block.type === "text");
+    const result = JSON.parse(block.text);
+    assert.equal(result.status, "outcome_unknown");
+    assert.equal(result.retryable, false);
+    assert.deepEqual(result.reconciliation.arguments, {idempotency_key: autoArgs.idempotency_key});
+  }
+  const paused = await acp.value.callTool({name: "byq_data_demand_create",
+    arguments: {...autoArgs, idempotency_key: "paused-test"}});
+  assert.equal(paused.isError, false);
+  assert.equal(requests.at(-2)?.body?.outcome, "failed");
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
   const beforePreparation = requests.length;
   const preparation = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
     purpose: "research", scope_kind: "conversation_research", symbols: ["600036.SH"],
@@ -745,7 +874,7 @@ try {
       ...scope, scope_kind: "capability", capability_id: capabilityId, idempotency_key: key,
     } });
     assert.equal(capability.isError, false, `${capabilityId} must carry the existing ACP Backend proof`);
-    assert.deepEqual(requests.slice(beforeCapability).map(request => request.path), [
+    assert.deepEqual(managedTrace(beforeCapability).map(request => request.path), [
       "/internal/acp/tool-ingress-observe", "/v1/agent/data-demands", "/internal/acp/tool-ingress-settle",
     ]);
   }
@@ -782,13 +911,101 @@ try {
     symbols: ["000300.SH"], start_date: "2016-11-25", end_date: "2026-11-24", data_version: "f".repeat(64),
   } });
   assert.equal(indexRead.isError, false);
-  assert.deepEqual(requests.slice(beforeIndexRead).map(request => request.path), [
+  assert.deepEqual(managedTrace(beforeIndexRead).map(request => request.path), [
     "/internal/acp/tool-ingress-observe", "/v1/data/research/index-daily", "/internal/acp/tool-ingress-settle",
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
-  assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexRead].body?.mcp_request_id);
+  assert.equal(requests.at(-1)?.body?.mcp_request_id, requests[beforeIndexRead + 4].body?.mcp_request_id);
   assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
 
+  const series = { endpoint: "fund_daily", symbol: "510300.SH", start_date: "20200102", end_date: "20250103" };
+  const seriesRead = await acp.value.callTool({ name: "byq_market_series",
+    arguments: { ...series, data_version: "d".repeat(64) } });
+  assert.equal(seriesRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.series_data_version, "d".repeat(64));
+  // Real SDK, observation, callback and settlement, including the historical
+  // ALL hand-off. The screen belongs to the read and never changes job scope.
+  const report = await acp.value.callTool({ name: "byq_market_series", arguments: {
+    endpoint: "fina_indicator", symbol: "ALL", start_date: "2021-12-31", end_date: "20211231",
+    screen: { field: "roe", ascending: false, limit: 3 },
+  } });
+  assert.equal(report.isError, false);
+  const block = report.content[0];
+  assert.ok(block.type === "text");
+  const draft = JSON.parse(block.text).preparation_args;
+  assert.match(draft.idempotency_key, /^research-[a-f0-9]{32}$/);
+  assert.deepEqual(draft, { idempotency_key: draft.idempotency_key, purpose: "research", scope_kind: "capability", capability_id: "market_series",
+    symbols: ["ALL"], fields: ["fina_indicator"], start_date: "20211231", end_date: "20211231" });
+  const beforeFiscal = requests.length;
+  const fiscalDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    ...draft, start_date: "2021-12-31", end_date: "2021-12-31",
+  } });
+  assert.equal(fiscalDemand.isError, false);
+  assert.equal(requests.length, beforeFiscal + 8);
+  assert.deepEqual(managedTrace(beforeFiscal)[1].body, draft);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+  const seriesDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    purpose: "research", scope_kind: "capability", capability_id: "market_series",
+    symbols: [series.symbol], fields: [series.endpoint], start_date: series.start_date,
+    end_date: series.end_date, idempotency_key: "series-test",
+  } });
+  assert.equal(seriesDemand.isError, false);
+  const offExchange = { ...series, endpoint: "fund_screen", symbol: "医疗健康" };
+  const invalidCutoff = await acp.value.callTool({ name: "byq_market_series",
+    arguments: { ...offExchange, end_date: "20250104" } });
+  assert.equal(invalidCutoff.isError, true);
+  assert.match(JSON.stringify(invalidCutoff.content), /historical_date_required/);
+  assert.doesNotMatch(JSON.stringify(invalidCutoff.content), /private-provider-token/);
+  assert.equal(requests.at(-1)?.body?.outcome, "settled");
+  assert.equal(requests.at(-1)?.body?.series_data_version, undefined);
+  const screenDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    purpose: "research", scope_kind: "capability", capability_id: "market_series",
+    symbols: [offExchange.symbol], fields: [offExchange.endpoint], start_date: offExchange.start_date,
+    end_date: offExchange.end_date, idempotency_key: "screen-test",
+  } });
+  assert.equal(screenDemand.isError, false);
+  const screenRead = await acp.value.callTool({ name: "byq_market_series",
+    arguments: { ...offExchange, data_version: "e".repeat(64) } });
+  assert.equal(screenRead.isError, false);
+  assert.match(JSON.stringify(screenRead.content), /示例行业基金/);
+  assert.equal(requests.at(-1)?.body?.series_data_version, "e".repeat(64));
+  const allListed = { ...offExchange, symbol: "场内全部" };
+  const allDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
+    purpose: "research", scope_kind: "capability", capability_id: "market_series",
+    symbols: [allListed.symbol], fields: [allListed.endpoint], start_date: allListed.start_date,
+    end_date: allListed.end_date, idempotency_key: "screen-entire-market-test",
+  } });
+  assert.equal(allDemand.isError, false);
+  const allRead = await acp.value.callTool({ name: "byq_market_series",
+    arguments: { ...allListed, data_version: "d".repeat(64) } });
+  assert.equal(allRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.series_data_version, "d".repeat(64));
+  const listedScreen = { ...offExchange, symbol: "场内消费混合型" };
+  const listedAuthorizationArgs = { run_id: runId, action: "byq_market_series",
+    resource_type: "market_data", resource_id: listedScreen.symbol };
+  authorizationDenialMode = "ok";
+  const listedAuthorization = await acp.value.callTool({ name: "byq_agent_authorize",
+    arguments: listedAuthorizationArgs });
+  assert.equal(listedAuthorization.isError, false);
+  assert.deepEqual([...requests].reverse().find(request => request.path === "/internal/acp/agent-authorize")
+    ?.body?.arguments, listedAuthorizationArgs);
+  const listedRead = await acp.value.callTool({ name: "byq_market_series",
+    arguments: { ...listedScreen, data_version: "f".repeat(64) } });
+  assert.equal(listedRead.isError, false);
+  assert.match(JSON.stringify(listedRead.content), /160119\.SZ/);
+  assert.equal([...requests].reverse().find(request => request.path === "/v1/data/research/series")?.body?.symbol,
+    listedScreen.symbol);
+  assert.equal(requests.at(-1)?.body?.series_data_version, "f".repeat(64));
+  const emptyRead = await acp.value.callTool({ name: "byq_market_series",
+    arguments: { ...listedScreen, data_version: "a".repeat(64) } });
+  assert.equal(emptyRead.isError, false);
+  assert.equal(requests.at(-1)?.body?.series_data_version, "a".repeat(64));
+  const listedDemandArgs = { purpose: "research", scope_kind: "capability", capability_id: "market_series",
+    symbols: [listedScreen.symbol], fields: [listedScreen.endpoint], start_date: listedScreen.start_date,
+    end_date: listedScreen.end_date, idempotency_key: "listed-screen-test" };
+  const listedDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: listedDemandArgs });
+  assert.equal(listedDemand.isError, false);
+  assert.deepEqual([...requests].reverse().find(request => request.path === "/v1/agent/data-demands")?.body, listedDemandArgs);
   const macroCutoff = "2025-12-25";
   const macroRead = await acp.value.callTool({ name: "byq_market_macro_releases", arguments: {
     as_of_date: macroCutoff, data_version: "c".repeat(64),
@@ -806,12 +1023,12 @@ try {
     start_date: "2026-12-03", end_date: "2026-12-03", fields: ["close", "pb"],
   } });
   assert.equal(comparison.isError, false);
-  assert.deepEqual(requests.slice(beforeComparison).map(request => request.path), [
+  assert.deepEqual(managedTrace(beforeComparison).map(request => request.path), [
     "/internal/acp/tool-ingress-observe", "/v1/data/research/industry-comparison", "/internal/acp/tool-ingress-settle",
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
 
-  const swWindow = { start_date: "2026-11-27", end_date: "2026-12-02" };
+  const swWindow = { start_date: "2021-12-03", end_date: "2026-12-02" };
   for (const selection of [{ fields: ["close"] }, { mode: "breadth", industry_code: "801010.SI" }]) {
     const pinnedIndustry = await acp.value.callTool({ name: "byq_market_industry_comparison", arguments: {
       ...swWindow, ...selection, data_version: "c".repeat(64),
@@ -833,23 +1050,29 @@ try {
   const unselected = await acp.value.callTool({ name: "byq_data_demand_create", arguments: noSelection });
   assert.equal(unselected.isError, true);
   assert.equal(requests.length, beforeWrongIndustryDemand);
+  for (const selection of ["aggregate", null]) {
+    const aggregate = await acp.value.callTool({ name: "byq_data_demand_create",
+      arguments: { ...swRequest, industry_code: selection } });
+    assert.equal(aggregate.isError, false);
+    assert.equal(requests.at(-1)?.body?.outcome, "settled");
+  }
   const industryDemand = await acp.value.callTool({ name: "byq_data_demand_create", arguments: swRequest });
   assert.equal(industryDemand.isError, false);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
 
   const beforeFundRead = requests.length;
   const fundRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
-    scope_kind: "fund_nav_research", start_date: "2026-11-02", end_date: "2026-12-03",
+    scope_kind: "fund_nav_research", symbol: "015915.OF", start_date: "2026-11-02", end_date: "2026-12-03",
     as_of_date: "2026-12-03", nav_basis: "unit_nav",
   } });
   assert.equal(fundRead.isError, false);
-  assert.deepEqual(requests.slice(beforeFundRead).map(request => request.path), [
+  assert.deepEqual(managedTrace(beforeFundRead).map(request => request.path), [
     "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
   ]);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
 
   const pinnedFundRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
-    scope_kind: "fund_nav_research", start_date: "2026-11-02", end_date: "2026-12-03",
+    scope_kind: "fund_nav_research", symbol: "015915.OF", start_date: "2026-11-02", end_date: "2026-12-03",
     as_of_date: "2026-12-03", nav_basis: "unit_nav", data_version: "d".repeat(64),
   } });
   assert.equal(pinnedFundRead.isError, false);
@@ -882,39 +1105,46 @@ try {
   assert.equal(etfCreated.isError, false);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   const etfRead = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
-    scope_kind: "etf_price_share_research", ...etfWindow, data_version: "d".repeat(64),
+    scope_kind: "etf_price_share_research", symbol: "512480.SH", ...etfWindow, data_version: "d".repeat(64),
   } });
   assert.equal(etfRead.isError, false);
   assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
 
   const fundEventScopes = [
-    { scope_kind: "fund_holdings_research", start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-22" },
-    { scope_kind: "fund_dividend_research", start_date: "2026-01-16", end_date: "2026-01-16", as_of_date: "2026-01-16" },
-    { scope_kind: "etf_split_research", start_date: "2026-06-29", end_date: "2026-07-08" },
+    { scope_kind: "fund_holdings_research", symbol: "512480.SH", start_date: "2024-12-31", end_date: "2024-12-31", as_of_date: "2025-01-22" },
+    { scope_kind: "fund_dividend_research", symbol: "510880.SH", start_date: "2026-01-16", end_date: "2026-01-16", as_of_date: "2026-01-16" },
+    { scope_kind: "etf_split_research", symbol: "512480.SH", start_date: "2026-06-29", end_date: "2026-07-08" },
   ];
   for (const scope of fundEventScopes) {
     const before = requests.length;
     const result = await acp.value.callTool({ name: "byq_market_fund_research", arguments: scope });
     assert.equal(result.isError, false);
-    assert.deepEqual(requests.slice(before).map(request => request.path), [
+    assert.deepEqual(managedTrace(before).map(request => request.path), [
       "/internal/acp/tool-ingress-observe", "/v1/data/research/fund", "/internal/acp/tool-ingress-settle",
     ]);
-    assert.deepEqual(requests[before + 1]?.body, scope);
+    assert.deepEqual(requests[before + 5]?.body, scope);
     assert.equal(requests.at(-1)?.body?.fund_data_version, undefined);
     const verified = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
       ...scope, data_version: "d".repeat(64),
     } });
     assert.equal(verified.isError, false);
     assert.equal(requests.at(-1)?.body?.fund_data_version, "d".repeat(64));
-    const { scope_kind: capability_id, ...dates } = scope;
+    const { scope_kind: capability_id, symbol, ...dates } = scope;
     const queued = await acp.value.callTool({ name: "byq_data_demand_create", arguments: {
       ...dates, capability_id, scope_kind: "capability", purpose: "research",
-      symbols: [capability_id === "fund_dividend_research" ? "510880.SH" : "512480.SH"],
+      symbols: [symbol],
       idempotency_key: capability_id + "-event-test",
     } });
     assert.equal(queued.isError, false);
   }
   const beforeInvalid = requests.length;
+  const { symbol: omitted, ...missingSymbol } = fundEventScopes[0];
+  for (const args of [missingSymbol, {...fundEventScopes[0], symbol:"510880.SH"},
+                      {...fundEventScopes[0], start_date:"2024-12-30"}]) {
+    const rejected = await acp.value.callTool({name: "byq_market_fund_research", arguments: args});
+    assert.equal(rejected.isError, true);
+    assert.equal(requests.length, beforeInvalid);
+  }
   const invalidFundEvent = await acp.value.callTool({ name: "byq_market_fund_research", arguments: {
     ...fundEventScopes[0], nav_basis: "unit_nav",
   } });
@@ -927,11 +1157,11 @@ try {
     fields: ["pe_ttm", "pb", "pe"], data_version: "f".repeat(64), offset: 100, limit: 50,
   } });
   assert.equal(indexValuationRead.isError, false);
-  assert.deepEqual(requests.slice(beforeIndexValuationRead).map(request => request.path), [
+  assert.deepEqual(managedTrace(beforeIndexValuationRead).map(request => request.path), [
     "/internal/acp/tool-ingress-observe", "/v1/data/research/index-daily", "/internal/acp/tool-ingress-settle",
   ]);
-  assert.deepEqual(requests[beforeIndexValuationRead + 1]?.body?.fields, ["pe_ttm", "pb", "pe"]);
-  assert.equal(requests[beforeIndexValuationRead + 1]?.body?.offset, 100);
+  assert.deepEqual(requests[beforeIndexValuationRead + 5]?.body?.fields, ["pe_ttm", "pb", "pe"]);
+  assert.equal(requests[beforeIndexValuationRead + 5]?.body?.offset, 100);
   assert.equal(requests.at(-1)?.body?.outcome, "settled");
   assert.equal(requests.at(-1)?.body?.index_data_version, "f".repeat(64));
 
@@ -1354,6 +1584,23 @@ try {
     assert.equal(authorization.isError, false,
       `${toolName} failure case is preceded by exact allowed authorization`);
   };
+
+  await authorizeMetadataRead("byq_market_data_capabilities");
+  const beforeLocalCatalog = requests.length;
+  const catalogArgs = { catalog: { dataset: "funds", market: "E", q: " 医药 ", name_contains: " 先锋 " } };
+  const localCatalog = await acp.value.callTool({
+    name: "byq_market_data_capabilities", arguments: catalogArgs,
+  });
+  assert.equal(localCatalog.isError, false);
+  const localRequests = requests.slice(beforeLocalCatalog + 4);
+  const catalogIngress = localRequests.find(request => request.path === "/internal/acp/tool-ingress-observe");
+  const catalogRead = localRequests.filter(request => request.path === "/v1/data-center/capabilities/catalog");
+  assert.equal(catalogRead.length, 1);
+  assert.deepEqual(catalogRead[0].body, catalogArgs, "no defaulting or trimming changes the admitted arguments");
+  const catalogAudit = localRequests.filter(request => request.path === "/internal/acp/market-read-audit");
+  assert.equal(catalogAudit.length, 1);
+  assert.equal(catalogAudit[0].body?.mcp_request_id, catalogIngress?.body?.mcp_request_id);
+  assert.equal(catalogAudit[0].body?.outcome, "success");
 
   metadataHttpStatus = 503;
   metadataAuditHttpStatus = 403;

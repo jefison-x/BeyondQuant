@@ -59,6 +59,7 @@ from packages.contracts.acp_product_prebind import (
 from packages.contracts.product_turn_request import (
     OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID,
     valid_official_product_retry_policy,
+    valid_official_ordinary_config_fields,
     OFFICIAL_PRODUCT_TURN_MODEL,
     PRODUCT_TURN_LIMITS,
     product_turn_execution_output_cap,
@@ -304,8 +305,7 @@ def _validate_guard(encoded: object) -> dict:
         route = value[0]
         route_config = route.get("config") if set(route) == {"id", "config"} else None
         models = route_config.get("models") if isinstance(route_config, dict) else None
-        expected_config_keys = {"apiKeyEnv", "baseURL", "retryPolicy", "models"}
-        if (not isinstance(route_config, dict) or set(route_config) != expected_config_keys
+        if (not isinstance(route_config, dict) or not valid_official_ordinary_config_fields(route_config)
                 or route_config.get("apiKeyEnv") != "DEEPSEEK_API_KEY"
                 or not _valid_local_proxy_url(route_config.get("baseURL"))
                 or not valid_official_product_retry_policy(route_config.get("retryPolicy"))

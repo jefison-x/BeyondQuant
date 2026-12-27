@@ -392,7 +392,7 @@ class UserAuthStore(PgStoreMixin):
             return {
                 "schema_version": _UI_PREFERENCES_SCHEMA,
                 "color_mode": "system",
-                "accent_theme": "emerald",
+                "accent_theme": "amber",
                 "version": 0,
                 "updated_at": None,
             }

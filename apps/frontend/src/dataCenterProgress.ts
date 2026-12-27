@@ -23,3 +23,13 @@ export function mergeDataCenterProgress(
     },
   };
 }
+
+/** Unknown codes must never be rendered as raw provider errors. */
+export function syncFailureLabel(code?: string | null): string | null {
+  switch (code) {
+    case "authorization_failed": return "本次请求被拒绝，请核对 Tushare 凭据和该接口的访问权限。";
+    case "rate_limited": return "本次请求触发 Tushare 限流，请核对调用频率与额度。";
+    case "credentials_missing": return "未配置可用的 Tushare 凭据，请在“数据源配置”中核对。";
+    default: return null;
+  }
+}

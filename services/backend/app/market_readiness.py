@@ -469,6 +469,7 @@ class MarketReadinessStore(PgStoreMixin):
         self, database_url: str | None = None, *,
         fund_research_assessor: Callable[[dict[str, object]], dict[str, object]] | None = None,
         industry_research_assessor: Callable[[dict, dict], dict] | None = None,
+        series_assessor: Callable[[dict, dict], dict] | None = None,
         macro_release_assessor: Callable[[dict, dict], dict] | None = None,
         fund_event_assessor: Callable[[dict, dict], dict] | None = None,
     ) -> None:
@@ -480,6 +481,7 @@ class MarketReadinessStore(PgStoreMixin):
             self.index_indicators = IndexIndicatorStore(self.database_url)
             self._fund_research_assessor = fund_research_assessor
             self._industry_research_assessor = industry_research_assessor
+            self._series_assessor = series_assessor
             self._macro_release_assessor = macro_release_assessor
             self._fund_event_assessor = fund_event_assessor
         except SQLAlchemyError as error:
@@ -1875,6 +1877,10 @@ class MarketReadinessStore(PgStoreMixin):
 
         from .macro_releases import MACRO_KIND
 
+        if requirement.get("kind") == "market_series" and projection_scope is not None:
+            if self._series_assessor is None:
+                raise ValueError("series assessor is unavailable")
+            return self._series_assessor(requirement, projection_scope)
         if requirement.get("kind") == MACRO_KIND and projection_scope is not None:
             if self._macro_release_assessor is None:
                 raise ValueError("macro release assessor is unavailable")

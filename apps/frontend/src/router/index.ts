@@ -131,7 +131,7 @@ const router = createRouter({
             { path: "appearance", name: "user-appearance", component: () => import("@/views/AppearanceView.vue"), meta: { title: "外观与主题", kicker: "用户中心", subtitle: "跨设备显示模式和主题颜色" } },
             { path: "assets", name: "user-assets", component: () => import("@/views/AssetsView.vue"), meta: { title: "资产管理", kicker: "用户中心", subtitle: "资产清单与安全导入导出" } },
             { path: "paper-trading", redirect: (to) => ({ path: "/paper-trading", query: to.query, hash: to.hash }) },
-            { path: "models", name: "user-models", component: () => import("@/views/ModelsView.vue"), meta: { title: "模型配置", kicker: "用户中心", subtitle: "写入保密凭据、模型档案和 Agent 绑定" } },
+            { path: "models", name: "user-models", component: () => import("@/views/ModelsView.vue"), meta: { title: "模型配置", kicker: "用户中心", subtitle: "管理模型凭据、档案和小巴默认模型" } },
             { path: "agent-policy", name: "user-agent-policy", component: () => import("@/views/AgentPolicyView.vue"), meta: { title: "智能助手偏好", kicker: "用户中心", subtitle: "用户运行参数、审批偏好与操作边界" } },
             { path: "research", name: "user-research", component: () => import("@/views/ResearchCenterView.vue"), meta: { title: "审批历史", kicker: "用户中心", subtitle: "已决审批记录与只读领域详情" } },
             { path: "research-sync", name: "user-research-sync", component: () => import("@/components/ResearchSyncRequests.vue"),
@@ -146,6 +146,22 @@ const router = createRouter({
         { path: "models", redirect: "/user/models" },
         { path: "agent-settings", redirect: "/user/agent-policy" },
         { path: "research-center", redirect: "/user/research" },
+        {
+          path: "data-center/macro", name: "macro-data",
+          component: () => import("@/views/ReadOnlyDataCenter.vue"),
+          meta: { title: "宏观经济", kicker: "市场数据", subtitle: "核对经济指标、统计口径和发布版本" },
+        },
+        {
+          path: "data-center/funds",
+          name: "fund-catalogue",
+          component: () => import("@/views/ReadOnlyDataCenter.vue"),
+          meta: { title: "基金目录", kicker: "市场数据", subtitle: "按市场、分类和状态查找基金" },
+        },
+        {
+          path: "data-center/quality", name: "lifecycle-quality",
+          component: () => import("@/components/LifecycleQuality.vue"),
+          meta: { title: "数据质量", kicker: "市场数据", subtitle: "核对证券生命周期与历史成分" },
+        },
         { path: "data-center", redirect: "/settings/system/data", meta: { requiresAdmin: true } },
         { path: "operations", redirect: "/settings/system/overview", meta: { requiresAdmin: true } },
         {
@@ -171,6 +187,13 @@ router.beforeEach((to) => {
   const auth = useAuthStore();
   if (!to.meta.public && !auth.isAuthenticated) {
     return { name: "login", query: { redirect: to.fullPath } };
+  }
+  if (auth.isAdmin && (to.name === "macro-data" || to.name === "fund-catalogue")) {
+    return {
+      name: "system-settings-data",
+      query: { ...to.query, tab: to.name === "macro-data" ? "macro" : "funds" },
+      hash: to.hash,
+    };
   }
   if (to.matched.some((record) => Boolean(record.meta.requiresAdmin)) && !auth.isAdmin) {
     return { name: "agent" };

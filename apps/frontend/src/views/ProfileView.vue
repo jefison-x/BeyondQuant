@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
+import KeyHistory from "./KeyHistory.vue";
 import { changePassword, PasswordChangeError } from "@/api/auth";
 import { getProfile, updateProfile } from "@/api/settings";
 import type { UserProfile } from "@/api/types";
@@ -148,6 +149,7 @@ async function checkPasswordChangeByLogin() {
         </div>
       </el-form>
     </el-card>
+    <h2 id="account-security">账户安全</h2>
     <el-card shadow="never">
       <template #header>
         <div class="page-card-title">修改密码</div>
@@ -170,6 +172,7 @@ async function checkPasswordChangeByLogin() {
         </div>
       </el-form>
     </el-card>
+    <KeyHistory />
   </section>
 </template>
 
@@ -179,6 +182,8 @@ async function checkPasswordChangeByLogin() {
   gap: 1rem;
   min-width: 0;
 }
+
+#account-security { font-size: 18px; margin: 0.5rem 0 0; }
 
 .page-card-heading {
   align-items: center;

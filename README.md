@@ -21,6 +21,7 @@ BeyondQuant（BYQ）是面向个人非商业使用的 AI 量化研究平台。�
 当前架构采用 [BYQ 0.10 Clean Break](docs/clean-break/adr/README.md) 基线。当前已完成 Phase 17 的
 [限定范围技术验收](docs/clean-break/phase17-final-acceptance-20261102.md)。开发阶段和历史进度见
 [项目状态](docs/roadmap/STATUS.md)，发布及候选版本见 [GitHub Releases](https://github.com/jefison-x/BeyondQuant/releases)。
+本地候选版本的功能范围、升级与回退步骤见 [0.9.7-rc2 说明](docs/releases/0.9.7-rc2.md)。
 
 ## 产品架构与研究流程
 

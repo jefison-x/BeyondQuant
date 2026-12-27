@@ -13,7 +13,10 @@ stage-specific behavior.
 
 from __future__ import annotations
 
+import errno
 import http.client
+import logging
+import ssl
 import json
 import os
 import select
@@ -509,9 +512,16 @@ class ResearchRequestGate:
             completed = [row for row in self._receipts if row.get("phase") == "completed"]
             if not completed:
                 return None
-            status = max(completed, key=lambda row: row["attempt"]).get("status")
+            last = max(completed, key=lambda row: row["attempt"])
+            status = last.get("status")
             if type(status) is not int:
                 return None
+            if status == 502 and last.get("dispatched") is False:
+                if (self.product_turn_v2 or self.product_turn_official) and len(completed) == 1 and last["attempt"] == 1:
+                    return "model-initial-connection-failed"
+                return "model-connection-failed"
+            if status == 402:
+                return "model-balance-insufficient"
             if 500 <= status <= 599:
                 return "model-service-unavailable"
             if status == 429:
@@ -1321,7 +1331,20 @@ class _NoProviderRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _registered_upstream_opener(proxy: "RequestGateProxy"):
+_CONNECT_BACKOFF = (0.5, 1.0, 2.0)
+
+
+def _transient_connect_error(error):
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    if isinstance(error, ssl.SSLError):
+        return isinstance(error, ssl.SSLEOFError)
+    return isinstance(error, (TimeoutError, ConnectionError)) or error.errno in {
+        errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.ETIMEDOUT,
+    }
+
+
+def _registered_upstream_opener(proxy: "RequestGateProxy", client=None):
     """Build a stdlib urllib opener whose live connection can be cancelled.
 
     HTTPConnection.connect() registers itself before connection setup and
@@ -1340,28 +1363,53 @@ def _registered_upstream_opener(proxy: "RequestGateProxy"):
 
             def connect(self):
                 connections.append(self)
-                # Register before DNS/TCP/TLS so close() can fence an
-                # in-progress connection. Register again after connect: if
-                # close raced while no socket existed yet, this second check
-                # closes the newly-created socket before HTTPConnection.request
-                # is allowed to send provider bytes.
+                gate = proxy._gate
+                # Only retry opening the transport. Never call request(), send(),
+                # or the SDK again. A tunnel or any socket write fences retries.
                 proxy._register_upstream(self)
-                read_timeout = self.timeout
-                self.timeout = (UPSTREAM_CONNECT_TIMEOUT_SECONDS if read_timeout is None
-                                else min(read_timeout, UPSTREAM_CONNECT_TIMEOUT_SECONDS))
-                try:
-                    super().connect()
-                finally:
-                    # Bound TCP/TLS establishment after stdlib name resolution.
-                    # getaddrinfo itself has no cancellation hook; if the OS
-                    # resolver stalls, close leaves this request unpaired and
-                    # its root fenced rather than claiming a proven outcome.
-                    # A configured runtime deadline remains the read timeout;
-                    # otherwise a healthy provider response has no hidden one.
-                    self.timeout = read_timeout
+                original_timeout = self.timeout
+                for index in range(len(_CONNECT_BACKOFF) + 1):
+                    remaining = gate.remaining_seconds()
+                    if (proxy._closed or gate.cancelled or
+                            (remaining is not None and remaining <= 0) or
+                            (client is not None and not _client_still_connected(client))):
+                        raise OSError("connection scope ended")
+                    self.timeout = (UPSTREAM_CONNECT_TIMEOUT_SECONDS if remaining is None
+                                    else min(remaining, UPSTREAM_CONNECT_TIMEOUT_SECONDS))
+                    try:
+                        super().connect()
+                    except OSError as exc:
+                        # HTTPConnection.close() also resets the pending request state.
+                        if self.sock is not None:
+                            self.sock.close()
+                            self.sock = None
+                        retry = (index < len(_CONNECT_BACKOFF) and not self._tunnel_host
+                                 and not any(c._byq_dispatch_started for c in connections)
+                                 and _transient_connect_error(exc))
+                        logging.getLogger(__name__).warning(
+                            "provider_connect request=%s try=%d error=%s retry=%s",
+                            gate.request_id, index + 1, type(exc).__name__, retry)
+                        if not retry:
+                            raise
+                        wait = _CONNECT_BACKOFF[index]
+                        remaining = gate.remaining_seconds()
+                        if remaining is not None and remaining <= wait:
+                            raise
+                        with gate._cond:
+                            if gate._cond.wait_for(lambda: gate._cancelled or gate._gate_closed, wait):
+                                raise
+                        continue
+                    finally:
+                        self.timeout = original_timeout
+                    proxy._register_upstream(self)
+                    remaining = gate.remaining_seconds()
+                    if (gate.cancelled or (remaining is not None and remaining <= 0)
+                            or (client is not None and not _client_still_connected(client))):
+                        self.close()
+                        raise OSError("connection scope ended")
                     if self.sock is not None:
-                        self.sock.settimeout(read_timeout)
-                proxy._register_upstream(self)
+                        self.sock.settimeout(remaining)
+                    return
 
             def send(self, data):
                 # HTTPConnection.send() normally calls connect() itself when
@@ -1597,7 +1645,7 @@ class _GateProxyHandler(BaseHTTPRequestHandler):
         try:
             if gate.continuation_mode:
                 if gate._optional_execution:
-                    opener, upstream_connections = _registered_upstream_opener(proxy)
+                    opener, upstream_connections = _registered_upstream_opener(proxy, self.connection)
                 else:
                     # Preserve the legacy F6 opener/deadline path. The
                     # pre-response connection registry is scoped to optional

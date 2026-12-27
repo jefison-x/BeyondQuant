@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  controlResearchPreparation, progressText,
   createConversationResearchPreparation,
   DataCenterRequestError,
   getConversationResearchPreparation,
@@ -13,9 +14,11 @@ import {
 import type { DataReadinessResult } from "@/api/types";
 import {
   FINANCIAL_FIELDS,
+  MARKET_SCOPE_VERSION,
   INDEX_VALUATION_FIELD_LABELS,
   formatResearchPreparationDate,
   fundEventLabel,
+  seriesLabel,
   normalizeResearchPreparationScope,
   type ResearchPreparationScope,
   VALUATION_FIELDS,
@@ -31,6 +34,11 @@ const otherPreparations = ref<ConversationResearchPreparationReceipt[]>([]);
 const stoppingOtherIds = ref<string[]>([]);
 const visibleOtherPreparations = computed(() => otherPreparations.value.filter(
   (receipt) => receipt.request_id !== preparation.value?.request_id && receiptIsActive(receipt)));
+// The list is conversation-wide, not a claim that requests share a question.
+const activeReceipts = computed(() => preparation.value && receiptIsActive(preparation.value)
+  ? [preparation.value, ...visibleOtherPreparations.value] : visibleOtherPreparations.value);
+const preparedCount = computed(() => activeReceipts.value.filter((item) => ["ready", "completed"].includes(item.status)).length);
+const failedPeers = ref(new Map<string, ConversationResearchPreparationReceipt>());
 const observedStatuses = new Map<string, string>();
 const reportedCompletions = new Set<string>();
 const observedManualStatuses = new Map<string, string>();
@@ -49,6 +57,7 @@ const checkedScope = ref<ResearchPreparationScope | null>(null);
 const readiness = ref<DataReadinessResult | null>(null);
 const preparation = ref<ConversationResearchPreparationReceipt | null>(null);
 const preparationError = ref("");
+const incompatibleReceipts = ref(0);
 const preparing = ref(false);
 const refreshingPreparation = ref(false);
 const retryingPreparation = ref(false);
@@ -93,6 +102,7 @@ const preparationMatchesCurrentScope = computed(() => Boolean(preparation.value 
 const autoContinuationStatus = computed(() => preparation.value?.auto_continuation?.status ?? null);
 const isIndexHistory = computed(() => preparation.value?.scope.asset_type === "index");
 const isFundResearch = computed(() => preparation.value?.scope.asset_type === "fund");
+const isSeries = computed(() => preparation.value?.scope.asset_type === "series");
 const isMacroResearch = computed(() => preparation.value?.scope.asset_type === "macro");
 const isIndustryResearch = computed(() => preparation.value?.scope.asset_type === "industry");
 const isIndexValuation = computed(() => isIndexHistory.value
@@ -106,7 +116,7 @@ const automaticContinuationNeedsObservation = computed(() => ["waiting", "dispat
 const preparationNeedsObservation = computed(() => ["queued", "running"].includes(preparation.value?.status ?? ""));
 const shouldObservePreparation = computed(() => preparationNeedsObservation.value || automaticContinuationNeedsObservation.value);
 const manualFallbackAvailable = computed(() => !isIndexHistory.value && ["failed", "cancelled"].includes(autoContinuationStatus.value ?? ""));
-const manualToolsAvailable = computed(() => !isFundResearch.value && !isIndustryResearch.value && !isMacroResearch.value && (props.enabled || manualFallbackAvailable.value)
+const manualToolsAvailable = computed(() => !isFundResearch.value && !isIndustryResearch.value && !isMacroResearch.value && !isSeries.value && (props.enabled || manualFallbackAvailable.value)
   && !automaticContinuationNeedsObservation.value && autoContinuationStatus.value !== "succeeded");
 const manualToolsVisible = computed(() => manualToolsAvailable.value && (expanded.value || Boolean(
   preparation.value && (preparation.value.status === "failed" || preparation.value.status === "not_published"
@@ -120,12 +130,13 @@ function openManualTools() {
 }
 
 function refreshAfterAgentResult() {
-  if (!props.observe || (!showAutomaticStatus.value && !visibleOtherPreparations.value.length)) return;
+  if (!props.observe) return;
   // A result can precede its durable receipt or belong to another task.
   // Confirm each active request independently, then resume normal polling.
   resultRefreshUntil = Date.now() + 3 * BOUND_STATUS_POLL_MS;
   if (showAutomaticStatus.value) scheduleAutomaticStatusPoll(0);
-  if (visibleOtherPreparations.value.length) scheduleOtherPoll(0);
+  // A tool may have created the first task since initial discovery.
+  scheduleOtherPoll(0);
 }
 
 defineExpose({ manualToolsAvailable, openManualTools, refreshAfterAgentResult });
@@ -138,31 +149,52 @@ const statusLabel = computed(() => emptyTradingScope.value ? "日期范围内没
   : currentReadiness.value?.verdict === "usable" ? "所选范围覆盖检查通过"
   : currentReadiness.value?.verdict === "limited" ? "所选范围部分缺失"
     : currentReadiness.value?.verdict === "unavailable" ? "所选范围暂不可用" : "");
-const automaticStatusLabel = computed(() => {
-  const status = autoContinuationStatus.value;
-  if (status === "waiting" && preparation.value?.status === "completed"
-      && preparation.value.auto_continuation?.wait_reason === "tool_outcome_unknown") {
-    return "数据已准备好。上一轮有工具调用结果尚未确认，自动续研正在等待。无需重复补数。如长时间未恢复，请联系管理员。";
+function waitNotice(item: ConversationResearchPreparationReceipt) {
+  if (item.control?.paused) return "本任务已暂停，恢复后复用已核验的数据。其他会话的共享同步可继续。";
+  if (item.auto_continuation?.wait_reason === "tool_outcome_unknown") {
+    return "上一轮有工具调用结果尚未确认。自动续研正在等待，请勿重复补数。如长时间未恢复，请联系管理员核对。";
   }
-  if (status === "waiting") return ["queued", "running"].includes(preparation.value?.status ?? "")
+  if (item.auto_continuation?.wait_reason === "recovery_pending") {
+    return "服务重启后，原任务正在等待核验。符合条件后将按顺序续研，无需重新提交。";
+  }
+  if (item.auto_continuation?.wait_reason === "dispatch_unconfirmed") {
+    return "服务中断前的续研结果尚未确认。系统不会重复派发，请联系管理员核对执行记录。";
+  }
+  if (item.auto_continuation?.wait_reason === "continuation_delayed") {
+    return "续研等待较久，系统仍在检查进度。无需重复提交。";
+  }
+  return "";
+}
+
+function automaticStatusLabel(item: ConversationResearchPreparationReceipt) {
+  const status = item.auto_continuation?.status;
+  if (waitNotice(item)) return "";
+  if (status === "waiting") return ["queued", "running"].includes(item.status)
     ? "后台正在准备数据；完成后将自动复查并继续原研究。"
     : "数据准备已结束，正在等待自动复查并继续原研究。";
   if (status === "dispatching") return "数据已核验，正在原会话自动继续研究。";
   if (status === "bound") return "小巴已在原会话继续研究；如需停止当前回复，请使用会话下方的“停止本轮”。";
-  if (isMacroResearch.value) return preparation.value?.error ?? (status === "failed" ? "宏观数据续研未完成。" : "");
-  if (isIndustryResearch.value) return preparation.value?.error ?? (status === "failed" ? "行业数据续研未完成。" : "");
-  if (isFundResearch.value) return preparation.value?.error ?? (status === "failed" ? "基金数据续研未完成。" : "");
-  if (isIndexHistory.value) {
-    if (status === "failed") return preparation.value?.error ?? (isIndexValuation.value
-      ? "本次续研未能读取已核验的指数估值数据。" : "本次续研未能读取已核验的指数数据。");
-    if (status === "cancelled") return isIndexValuation.value ? "已停止指数估值自动续研。" : "已停止自动续研。";
-    return preparation.value?.error ?? "";
-  }
-  if (status === "failed") return "自动续研未完成。可展开数据准备面板手动检查或准备数据。";
-  if (status === "cancelled") return "自动续研已停止。可展开数据准备面板手动检查或准备数据。";
   return "";
-});
+}
+
+function activeStatusLabel(item: ConversationResearchPreparationReceipt) {
+  if (item.control?.paused) return "研究已暂停";
+  const status = item.auto_continuation?.status;
+  if (waitNotice(item)) return ["completed", "ready"].includes(item.status) ? "数据已就绪，等待续研" : "等待续研";
+  if (status === "bound") return "小巴正在继续研究";
+  if (status === "dispatching") return "正在自动续研";
+  if (item.status === "queued") return "补数请求已排队";
+  if (item.status === "running") return item.scope.data_requirements.index_valuation?.length
+    ? "指数估值：等待自动续研" : "正在补数";
+  return ["ready", "completed"].includes(item.status) ? "数据已就绪，等待续研" : "等待自动续研";
+}
+
+function failureLabel(item: ConversationResearchPreparationReceipt) {
+  if (item.status === "failed") return item.failure_kind === "provider" ? "补数失败（数据源异常）" : "补数失败";
+  return "自动续研未完成";
+}
 const preparationStatusLabel = computed(() => {
+  if (preparation.value?.status === "failed" && preparation.value.failure_kind === "provider") return failureLabel(preparation.value);
   if (autoContinuationStatus.value) {
     const label = ({
       waiting: "等待自动续研",
@@ -191,14 +223,13 @@ const preparationStatusLabel = computed(() => {
     not_published: "所需行情尚未发布，暂未创建补数任务",
   }[preparation.value?.status ?? ""] ?? (preparation.value ? "数据准备状态待核对" : ""));
 });
-const preparationScopeLabel = computed(() => {
-  const scope = preparation.value?.scope;
-  if (!scope) return "";
+function scopeLabel(scope: ResearchPreparationScope) {
   if (scope.asset_type === "macro" && scope.as_of_date) {
-    return `中国宏观官方发布 · 日终截止 ${formatResearchPreparationDate(scope.as_of_date)}`;
+    return `内置宏观历史样本 · 样本期末日范围 ${formatResearchPreparationDate(scope.start_date)} 至 ${formatResearchPreparationDate(scope.end_date)} · 日终截止 ${formatResearchPreparationDate(scope.as_of_date)}`;
   }
   const parts = [scope.symbols.join("、")];
-  if (isIndexValuation.value) {
+  if (scope.asset_type === "series" && scope.fields) parts.push(...scope.fields.map(seriesLabel));
+  if (scope.asset_type === "index" && scope.data_requirements.index_valuation?.length) {
     const fields = (scope.data_requirements.index_valuation ?? []).map((field) =>
       INDEX_VALUATION_FIELD_LABELS[field as keyof typeof INDEX_VALUATION_FIELD_LABELS] ?? field);
     parts.unshift(`中证500历史估值（${fields.join("、")}）`);
@@ -211,7 +242,7 @@ const preparationScopeLabel = computed(() => {
   parts.push(`${formatResearchPreparationDate(scope.start_date)} 至 ${formatResearchPreparationDate(scope.end_date)}`);
   if (eventLabel && scope.as_of_date) parts.push(`日终截止 ${formatResearchPreparationDate(scope.as_of_date)}`);
   return parts.join(" · ");
-});
+}
 const retryEligible = computed(() => Boolean(preparationMatchesCurrentScope.value && preparation.value?.request_id
   && preparation.value.retry_token && preparation.value.status === "failed"
   && !retryingPreparation.value && !refreshingPreparation.value && !preparationUncertain.value));
@@ -268,6 +299,9 @@ function acceptReceipt(receipt: ConversationResearchPreparationReceipt) {
     waiting: 0, dispatching: 1, bound: 2, succeeded: 3, failed: 3, cancelled: 3,
   };
   if (previous && (order[status] < order[previous] || (order[previous] === 3 && status !== previous))) return false;
+  if (status === "failed" && previous && previous !== "failed" && id !== preparation.value?.request_id) {
+    failedPeers.value.set(id, receipt);
+  }
   observedStatuses.set(id, status);
   if (status === "succeeded" && !reportedCompletions.has(id)) {
     reportedCompletions.add(id);
@@ -286,7 +320,8 @@ function manualStatusRank(status: string) {
 
 // A response may contain the same request more than once. Select its most
 // advanced receipt before updating the observed state or choosing a display.
-function consolidateReceipts(receipts: ConversationResearchPreparationReceipt[]) {
+function consolidateReceipts(raw: unknown[]) {
+  incompatibleReceipts.value = 0;
   const unique: ConversationResearchPreparationReceipt[] = [];
   const indices = new Map<string, number>();
   const conflicting = new Set<string>();
@@ -296,7 +331,15 @@ function consolidateReceipts(receipts: ConversationResearchPreparationReceipt[])
     if (["succeeded", "failed", "cancelled"].includes(status)) return 3;
     return status === "bound" ? 2 : status === "dispatching" ? 1 : 0;
   };
-  for (const receipt of receipts) {
+  for (const item of raw) {
+    const receipt = parseReceipt(item);
+    if (!receipt) {
+      // A legacy duplicate must not re-enable an action for an unknown version.
+      const id = item && typeof item === "object" && "request_id" in item ? item.request_id : null;
+      if (typeof id === "string" && id) conflicting.add(id);
+      else incompatibleReceipts.value++;
+      continue;
+    }
     const id = receipt.request_id;
     if (!id) { unique.push(receipt); continue; }
     if (conflicting.has(id)) continue;
@@ -314,17 +357,23 @@ function consolidateReceipts(receipts: ConversationResearchPreparationReceipt[])
     const a = autoRank(prior), b = autoRank(receipt);
     if (b > a || (b === a && manualStatusRank(receipt.status) > manualStatusRank(prior.status))) unique[index] = receipt;
   }
+  incompatibleReceipts.value += conflicting.size;
   return unique.filter((receipt) => !receipt.request_id || !conflicting.has(receipt.request_id));
 }
 
+watch(activeReceipts, (tasks) => {
+  if (!tasks.length) failedPeers.value.clear();
+});
 watch(storageKey, restoreScope, { immediate: true });
 watch([storageKey, () => props.observe], ([key, observe]) => {
   resultRefreshUntil = 0;
   otherGeneration++;
   observedStatuses.clear();
+  failedPeers.value.clear();
   reportedCompletions.clear();
   observedManualStatuses.clear();
   otherPreparations.value = [];
+  incompatibleReceipts.value = 0;
   stoppingOtherIds.value = [];
   clearOtherTimer();
   preparationGeneration++;
@@ -408,27 +457,37 @@ function sameScope(left: ResearchPreparationScope, right: ResearchPreparationSco
 function parseReceipt(value: unknown): ConversationResearchPreparationReceipt | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
-  const scope = normalizeResearchPreparationScope(candidate.scope, { allowIndexHistory: true, allowFundResearch: true, allowIndustryResearch: true, allowMacroResearch: true });
-  if (!scope || typeof candidate.status !== "string"
+  if (candidate.scope_version !== undefined && candidate.scope_version !== MARKET_SCOPE_VERSION) return null;
+  const scope = normalizeResearchPreparationScope(candidate.scope, { allowIndexHistory: true, allowFundResearch: true, allowIndustryResearch: true, allowMacroResearch: true, allowSeries: true });
+  if (!scope || typeof candidate.status !== "string" || manualStatusRank(candidate.status) < 0
       || !(candidate.request_id === null || (typeof candidate.request_id === "string" && Boolean(candidate.request_id)))
       || !(candidate.retry_token === undefined || candidate.retry_token === null || typeof candidate.retry_token === "string")
       || !(candidate.error === undefined || candidate.error === null || typeof candidate.error === "string")) return null;
-  const autoContinuation = typeof candidate.auto_continuation === "object" && candidate.auto_continuation !== null
+  const waitReason = (candidate.auto_continuation as { wait_reason?: unknown } | null)?.wait_reason;
+  const autoContinuation: ConversationResearchPreparationReceipt["auto_continuation"] = typeof candidate.auto_continuation === "object" && candidate.auto_continuation !== null
     && !Array.isArray(candidate.auto_continuation)
     && AUTO_CONTINUATION_STATUSES.includes((candidate.auto_continuation as { status?: unknown }).status as AutoContinuationStatus)
     ? {
       status: (candidate.auto_continuation as { status: AutoContinuationStatus }).status,
-      ...((candidate.auto_continuation as { wait_reason?: unknown }).wait_reason === "tool_outcome_unknown"
-        ? { wait_reason: "tool_outcome_unknown" as const } : {}),
+      ...(waitReason === "tool_outcome_unknown" || waitReason === "continuation_delayed"
+          || waitReason === "recovery_pending" || waitReason === "dispatch_unconfirmed"
+        ? { wait_reason: waitReason } : {}),
     }
     : undefined;
+  if (candidate.auto_continuation != null && !autoContinuation) return null;
+  const control = candidate.control as ConversationResearchPreparationReceipt["control"];
+  const progress = candidate.progress as ConversationResearchPreparationReceipt["progress"];
   return {
     request_id: candidate.request_id as string | null,
     status: candidate.status,
     retry_token: candidate.retry_token as string | null | undefined,
     error: candidate.error as string | null | undefined,
+    ...(candidate.status === "failed" && candidate.failure_kind === "provider" ? { failure_kind: "provider" as const } : {}),
     scope,
     ...(autoContinuation ? { auto_continuation: autoContinuation } : {}),
+    ...(control && typeof control.paused === "boolean" && Number.isSafeInteger(control.revision)
+      && control.revision >= 0 ? { control } : {}),
+    ...(progress && progressText(progress) ? { progress } : {}),
   };
 }
 
@@ -448,7 +507,7 @@ async function discoverPreparation(hydrateEmptyScope = false) {
     const result = await listConversationResearchPreparations(props.conversationId);
     if (currentGeneration !== preparationGeneration || !props.observe) return;
     if (!Array.isArray(result.preparations)) throw new Error("服务端未返回会话准备记录列表。");
-    const receipts = consolidateReceipts(result.preparations.map(parseReceipt).filter((receipt): receipt is ConversationResearchPreparationReceipt => receipt !== null));
+    const receipts = consolidateReceipts(result.preparations);
     const latest = receipts[0] ?? null;
     const savedScope = parsedCurrentScope.value;
     const selected = latest?.auto_continuation || !savedScope
@@ -517,7 +576,7 @@ async function refreshPreparation() {
       const result = await listConversationResearchPreparations(props.conversationId);
       if (!Array.isArray(result.preparations)) throw new Error("服务端未返回会话准备记录列表。");
       if (currentGeneration !== preparationGeneration) return;
-      const receipts = consolidateReceipts(result.preparations.map(parseReceipt).filter((receipt): receipt is ConversationResearchPreparationReceipt => receipt !== null));
+      const receipts = consolidateReceipts(result.preparations);
       const selected = (current?.scope && receipts.find((receipt) => sameScope(receipt.scope, current.scope))) ?? receipts[0] ?? null;
       if (!selected || acceptReceipt(selected)) preparation.value = selected;
     }
@@ -538,7 +597,7 @@ function clearAutomaticStatusTimer() {
 
 function receiptIsActive(receipt: ConversationResearchPreparationReceipt) {
   return ["waiting", "dispatching", "bound"].includes(receipt.auto_continuation?.status ?? "")
-    || (!receipt.auto_continuation && ["queued", "running"].includes(receipt.status));
+    || ((receipt.control || !receipt.auto_continuation) && ["queued", "running"].includes(receipt.status));
 }
 
 function clearOtherTimer() {
@@ -569,8 +628,7 @@ async function pollOtherPreparations() {
       if (generation !== otherGeneration || mutation !== receiptMutation || retryingPreparation.value
           || conversation !== props.conversationId || !props.observe
           || !Array.isArray(result.preparations)) return;
-      const receipts = consolidateReceipts(result.preparations.map(parseReceipt)
-        .filter((receipt): receipt is ConversationResearchPreparationReceipt => receipt !== null));
+      const receipts = consolidateReceipts(result.preparations);
       for (const receipt of receipts) {
         const id = receipt.request_id;
         if (!id) continue;
@@ -755,9 +813,41 @@ async function retryPreparation() {
 }
 
 function shortSymbols(scope: ResearchPreparationScope) {
+  if (scope.capability_id === "sw2021_comparison") return "申万一级与宽基对照";
+  if (scope.capability_id === "sw2021_breadth") return "申万一级历史成分与广度";
   if (scope.asset_type === "macro") return "中国宏观";
   const symbols = scope.symbols ?? [];
-  return symbols.slice(0, 2).join("、") + (symbols.length > 2 ? ` 等 ${symbols.length} 个标的` : "");
+  const label = scope.asset_type === "series" ? seriesLabel(scope.fields?.[0] ?? "") : fundEventLabel(scope.capability_id);
+  const name = symbols.slice(0, 2).join("、") + (symbols.length > 2 ? ` 等 ${symbols.length} 个标的` : "");
+  return label ? `${name} · ${label}` : name;
+}
+
+const controlling = ref("");
+const controlError = ref("");
+watch(storageKey, () => { controlling.value = ""; controlError.value = ""; });
+async function changeTask(item: ConversationResearchPreparationReceipt, action: "pause" | "resume" | "cancel") {
+  const conversation = props.conversationId, id = item.request_id;
+  if (!conversation || !id || !item.control || controlling.value) return;
+  if (action === "cancel" && !window.confirm("取消本次取数和自动续研？已核验的数据会保留。")) return;
+  controlling.value = id;
+  controlError.value = "";
+  receiptMutation++;
+  try {
+    const result = parseReceipt(await controlResearchPreparation(conversation, id, action, item.control.revision));
+    if (conversation !== props.conversationId) return;
+    if (!result || result.request_id !== id || !sameScope(result.scope, item.scope)) throw new Error();
+    if (!acceptReceipt(result)) return;
+    if (preparation.value?.request_id === id) preparation.value = result;
+    otherPreparations.value = otherPreparations.value.map(r => r.request_id === id ? result : r).filter(receiptIsActive);
+  } catch {
+    if (conversation === props.conversationId) controlError.value = "操作结果待核对，正在刷新任务状态。";
+  } finally {
+    if (conversation === props.conversationId) {
+      receiptMutation++;
+      controlling.value = "";
+      scheduleOtherPoll(500);
+    }
+  }
 }
 
 function resumeDraft() {
@@ -773,50 +863,56 @@ function resumeDraft() {
 </script>
 
 <template>
-  <section v-if="conversationId && (manualToolsVisible || showFailure || showAutomaticStatus || visibleOtherPreparations.length)" class="research-preparation" aria-label="研究数据准备">
+  <section v-if="conversationId && (incompatibleReceipts || manualToolsVisible || showFailure || showAutomaticStatus || visibleOtherPreparations.length)" class="research-preparation" aria-label="研究数据准备">
+    <p v-if="incompatibleReceipts" role="alert" class="stale-note">
+      有 {{ incompatibleReceipts }} 条数据准备记录的范围或版本无法核对，已暂停显示相关操作。请到“我的同步任务”核对，避免重复提交。
+    </p>
     <button v-if="manualToolsVisible" class="entry-button" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
       {{ expanded ? "收起数据准备" : "查看补数详情" }}
       <span v-if="preparation && (expanded || !isAutoTerminal)" class="entry-status">{{ preparationStatusLabel }}</span>
     </button>
-    <p v-if="showFailure" class="error" role="alert">{{ preparation?.error || "自动续研未完成。请在原会话核对研究结果。" }}</p>
-    <div v-if="showAutomaticStatus || visibleOtherPreparations.length" class="task-notices">
-      <div v-if="showAutomaticStatus && preparation" class="automatic-status" role="status" aria-live="polite">
+    <p v-if="showFailure && preparation" class="error" role="alert">
+      <strong>{{ shortSymbols(preparation.scope) }}</strong>
+      {{ failureLabel(preparation) }}。{{ preparation.error || "请在原会话核对研究结果。" }}
+    </p>
+    <p v-if="controlError" role="alert" class="error">{{ controlError }}</p>
+    <div v-if="activeReceipts.length" class="task-notices">
+      <p v-if="activeReceipts.length > 1" class="progress-summary">
+        本会话进行中的 {{ activeReceipts.length }} 组任务中，{{ preparedCount }} 组数据已就绪。
+        <span v-if="preparedCount && preparedCount < activeReceipts.length">其余数据仍待核验。</span>
+      </p>
+      <p v-for="[id, peer] in failedPeers" :key="id" role="alert" class="stale-note">
+        {{ shortSymbols(peer.scope) }} 该组未完成。{{ failureLabel(peer) }}。{{ peer.error || "请在我的同步任务中核对。" }}
+      </p>
+      <div v-for="item in activeReceipts" :key="item.request_id ?? ''" class="automatic-status" role="status" aria-live="polite">
         <div class="task-summary">
-          <strong>{{ preparationStatusLabel }}</strong>
-          <span class="task-symbols">{{ shortSymbols(preparation.scope) }}</span>
-          <button v-if="automaticContinuationCanStop" type="button" class="secondary-button" :disabled="stoppingContinuation"
-            @click="stopAutomaticContinuation">{{ stoppingContinuation ? "正在停止…" : "停止自动续研" }}</button>
-        </div>
-        <p v-if="preparation.auto_continuation?.wait_reason === 'tool_outcome_unknown'" class="stale-note">
-          上一轮有工具调用结果尚未确认。自动续研正在等待，请勿重复补数。
-        </p>
-        <details class="task-details">
-          <summary>任务详情</summary>
-          <p>研究范围：{{ preparationScopeLabel }}</p>
-          <p v-if="automaticStatusLabel">{{ automaticStatusLabel }}</p>
-        </details>
-        <p v-if="automaticStatusRefreshFailed" class="stale-note">状态暂时无法更新，稍后会再次检查。</p>
-        <p v-if="preparationError && !manualToolsVisible" class="error" role="alert">{{ preparationError }}</p>
-      </div>
-      <div v-for="item in visibleOtherPreparations" :key="item.request_id ?? ''" class="automatic-status" role="status" aria-live="polite">
-        <div class="task-summary">
-          <strong>{{ item.auto_continuation?.status === "bound" ? "小巴正在继续研究" : "后台研究数据准备" }}</strong>
+          <strong>{{ activeStatusLabel(item) }}</strong>
           <span class="task-symbols">{{ shortSymbols(item.scope) }}</span>
-          <button v-if="item.request_id && ['waiting', 'dispatching'].includes(item.auto_continuation?.status ?? '')"
-            type="button" class="secondary-button" :disabled="stoppingOtherIds.includes(item.request_id)"
-            @click="stopOtherPreparation(item)">停止自动续研</button>
+          <template v-if="item.control && item.request_id">
+            <button class="secondary-button" type="button" :disabled="!!controlling"
+              @click="changeTask(item, item.control.paused ? 'resume' : 'pause')">{{ item.control.paused ? "恢复取数" : "暂停取数" }}</button>
+            <button class="secondary-button" type="button" :disabled="!!controlling"
+              @click="changeTask(item, 'cancel')">取消任务</button>
+          </template>
+          <button v-if="!item.control?.paused && item.request_id && ['waiting', 'dispatching'].includes(item.auto_continuation?.status ?? '')"
+            type="button" class="secondary-button"
+            :disabled="item === preparation ? stoppingContinuation : stoppingOtherIds.includes(item.request_id)"
+            @click="item === preparation ? stopAutomaticContinuation() : stopOtherPreparation(item)">停止自动续研</button>
         </div>
-        <p v-if="item.auto_continuation?.wait_reason === 'tool_outcome_unknown'" class="stale-note">
-          上一轮有工具调用结果尚未确认。自动续研正在等待，请勿重复补数。
-        </p>
+        <div v-if="item.progress" class="batch-progress">
+          <progress :value="item.progress.done" :max="item.progress.total" aria-label="当前阶段进度"></progress>
+          <span>{{ progressText(item.progress) }}</span>
+        </div>
+        <p v-if="waitNotice(item)" class="stale-note">{{ waitNotice(item) }}</p>
         <details class="task-details">
           <summary>任务详情</summary>
-          <p>{{ item.scope.symbols.join("、") }} · {{ formatResearchPreparationDate(item.scope.start_date) }} 至 {{ formatResearchPreparationDate(item.scope.end_date) }}</p>
+          <p>研究范围：{{ scopeLabel(item.scope) }}</p>
+          <p v-if="automaticStatusLabel(item)">{{ automaticStatusLabel(item) }}</p>
         </details>
+        <p v-if="item === preparation && automaticStatusRefreshFailed" class="stale-note">状态暂时无法更新，稍后会再次检查。</p>
       </div>
+      <p v-if="preparationError && !manualToolsVisible" class="error" role="alert">{{ preparationError }}</p>
     </div>
-    <p v-if="preparationError && visibleOtherPreparations.length && !manualToolsVisible && !showAutomaticStatus"
-      class="error" role="alert">{{ preparationError }}</p>
     <div v-if="expanded && manualToolsVisible" class="preparation-body">
       <p class="intro">手动补齐后，可在这里复查并继续研究。每次最多选择 20 只股票和 180 个自然日。</p>
       <label class="field-label">股票代码 <small>用逗号分隔，最多 20 只；填写规范代码，如 600036.SH</small>
@@ -850,9 +946,9 @@ function resumeDraft() {
 
       <div v-if="preparation" class="preparation-receipt" role="status">
         <strong>{{ preparationStatusLabel }}</strong>
-        <p>准备范围：{{ preparationScopeLabel }}</p>
+        <p>准备范围：{{ scopeLabel(preparation.scope) }}</p>
         <p v-if="preparation.request_id">请求编号：<code>{{ preparation.request_id }}</code></p>
-        <p v-if="preparation.error">{{ preparation.error }}</p>
+        <p v-if="preparation.error && !showFailure">{{ preparation.error }}</p>
         <p v-if="preparation.status === 'not_published'">当前尚无可补齐的已发布行情；日历就绪不代表收盘行情已发布。可稍后重新检查该范围。</p>
         <p v-if="!autoContinuationStatus && preparationMatchesCurrentScope && ['completed', 'ready'].includes(preparation.status)">准备回执不代替浏览器重新读取覆盖情况。请复查下面的同一范围，再决定是否把续研草稿带入输入框。</p>
         <p v-if="!preparationMatchesCurrentScope">这是当前会话此前提交的其他范围；不会用于当前选中范围的续研或重试。</p>
@@ -913,6 +1009,8 @@ function resumeDraft() {
 </template>
 
 <style scoped>
+.batch-progress { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; font-size: .85rem; }
+.batch-progress progress { flex: 1; min-width: 90px; height: 8px; accent-color: var(--byq-brand); }
 .research-preparation { width: min(900px, 100%); margin: 0 auto 1rem; padding: 0 .75rem; color: var(--byq-text); }
 .entry-button, .primary-button { border: 1px solid var(--byq-border); border-radius: 7px; padding: .55rem .8rem; color: var(--byq-text); background: var(--byq-surface); cursor: pointer; }
 .entry-button { display: inline-flex; align-items: center; gap: .55rem; }
@@ -920,7 +1018,8 @@ function resumeDraft() {
 .primary-button { color: white; background: var(--el-color-primary); border-color: var(--el-color-primary); }
 button:disabled { opacity: .6; cursor: wait; }
 .preparation-body { margin-top: .65rem; padding: 1rem; border: 1px solid var(--byq-border); border-radius: 12px; background: var(--byq-surface); display: grid; gap: .8rem; }
- .task-notices { max-height: min(24dvh, 180px); overflow: auto; overscroll-behavior: contain; margin-top: .35rem; }
+.progress-summary { margin: .2rem .55rem; color: var(--byq-text-muted); font-size: .82rem; }
+.task-notices { max-height: min(24dvh, 180px); overflow: auto; overscroll-behavior: contain; margin-top: .35rem; }
 .automatic-status { width: 100%; box-sizing: border-box; padding: .3rem .55rem; border-bottom: 1px solid var(--byq-border); background: var(--byq-surface); display: grid; gap: .2rem; }
 .task-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .6rem; font-size: .85rem; }
 .task-symbols { color: var(--byq-text-muted); overflow-wrap: anywhere; }
@@ -928,7 +1027,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .task-details { border: 0; padding: 0; font-size: .8rem; }
 .task-details summary { width: fit-content; color: var(--byq-text-muted); font-weight: 500; }
 .task-details p { margin: .2rem 0; }
-.automatic-status p { margin: 0; color: var(--byq-text-muted); line-height: 1.5; }
+.automatic-status p:not(.stale-note) { margin: 0; color: var(--byq-text-muted); line-height: 1.5; }
 .intro, fieldset p, .readiness-result p, small { color: var(--byq-text-muted); line-height: 1.55; }
 .intro, fieldset p, .readiness-result p { margin: 0; }
 .field-label { display: grid; gap: .35rem; font-weight: 600; }

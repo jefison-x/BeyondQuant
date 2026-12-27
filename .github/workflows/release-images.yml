@@ -40,6 +40,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check market data and prompt governance
+        run: |
+          python3 -m unittest tests.architecture.test_market_data_governance
+          python3 scripts/ci/check-market-data.py
+
       - name: Set up Node toolchain
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:

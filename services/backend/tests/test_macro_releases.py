@@ -47,3 +47,13 @@ def test_macro_continuation_is_closed_to_the_original_cutoff():
             _require_research_continuation_arguments(scope, MACRO_TOOL, {**args, **delta}, data_version=v)
     with pytest.raises(AgentUnauthorized):
         _require_research_continuation_arguments(scope, "byq_data_demand_create", {}, data_version=v)
+
+
+def test_versioned_macro_document_preserves_snapshot_digest_and_rejects_tampering():
+    from app.macro_releases import macro_evidence_digest
+    from app.market_evidence import _load_evidence
+
+    assert macro_evidence_digest() == "74aa88776aae78000f17a423bede43189c6b3ef7e5b3f16244c2e4a464d739b8"
+    for name in ("macro-releases.v1", "fund-disclosures.v1"):
+        with pytest.raises(ValueError, match="unverified historical market evidence"):
+            _load_evidence(name, "0" * 64)

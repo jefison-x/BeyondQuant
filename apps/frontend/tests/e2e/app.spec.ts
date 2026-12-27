@@ -638,7 +638,7 @@ test("backtest workspace renders backtest result list", async ({ page }) => {
 });
 
 test("my space pages render profile, models, assets, and agent policy", async ({ page }) => {
-  let appearance = { schema_version: "ui-preferences.v1", color_mode: "system", accent_theme: "emerald", version: 0, updated_at: null as string | null };
+  let appearance = { schema_version: "ui-preferences.v1", color_mode: "system", accent_theme: "amber", version: 0, updated_at: null as string | null };
   await page.route("**/api/product/settings/appearance", async (route) => {
     if (route.request().method() === "PUT") {
       const payload = route.request().postDataJSON();
@@ -669,7 +669,7 @@ test("my space pages render profile, models, assets, and agent policy", async ({
           { provider: "opencode-go", model: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash", reasoning_supported: false },
           { provider: "opencode-zen", model: "gpt-5.6-sol", display_name: "GPT 5.6 Sol", reasoning_supported: true },
         ],
-        agents: [], credential_items: [], profiles: [], bindings: [], audit: [],
+        agents: [], credential_items: [], profiles: [], bindings: [],
         search_credential: { configured: false, status: "missing", masked: null, version: null, credential_id: null, provider: "deepseek" },
         encryption: { configured: true, status: "ready" }, credentials: { masked: true, write_only: true },
       }),
@@ -942,10 +942,13 @@ test("mocked UI navigation covers core product routes", async ({ page }) => {
   expect(new URL(page.url()).searchParams.get("returnTo")).toBe("/user/appearance");
   await expect(page.getByRole("dialog").getByRole("heading", { name: "系统概览" })).toBeVisible();
   const settingsNavigation = page.getByRole("navigation", { name: "系统设置导航" });
-  await settingsNavigation.getByRole("button", { name: /数据管理/ }).click();
+  await settingsNavigation.getByRole("button", { name: /数据中心/ }).click();
   await expect(
     page.getByRole("dialog").getByRole("heading", { name: "数据中心" }),
   ).toBeVisible();
+  for (const name of ["宏观经济", "基金目录"]) {
+    await expect(page.getByRole("dialog").getByRole("tab", { name, exact: true })).toBeVisible();
+  }
   await page.getByRole("dialog").getByRole("tab", { name: "行情同步" }).click();
   await expect(page.getByText("未复权全市场日线", { exact: true })).toBeVisible();
   await expect(page.getByText("创建日线同步", { exact: true })).toHaveCount(0);

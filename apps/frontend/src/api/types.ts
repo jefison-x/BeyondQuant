@@ -241,6 +241,7 @@ export interface UiPreferences {
 }
 
 export interface ModelSettings {
+  system_model?: { status: "configured"; model: string } | { status: "missing" | "unavailable" };
   provider: string;
   providers: ModelProvider[];
   configured: boolean;
@@ -250,7 +251,6 @@ export interface ModelSettings {
   search_credential: SearchCredentialSettings;
   profiles: ModelProfile[];
   bindings: ModelBinding[];
-  audit: Array<Record<string, unknown>>;
   encryption: { configured: boolean; status: string; envelope_version?: string };
   credentials: { masked: boolean; write_only: boolean };
 }
@@ -780,19 +780,80 @@ export interface PluginDetail {
   projection_status: "ready" | "partial";
 }
 
+export interface MarketInterfaceEvidence {
+  status: "observed" | "empty" | "passed" | "denied" | "rate_limited" | "unavailable" | "unknown";
+  checked_at: string | null;
+  source: "connection_test" | "sync" | "access_log" | null;
+}
+
+export interface MarketAssetStatus {
+  schema_version: "market-assets.v1";
+  checked_at: string;
+  stock_basic: {
+    total: number;
+    listed: number;
+    paused: number;
+    delisted: number;
+    quarantined: number;
+    last_sync_at: string | null;
+  };
+  fund_basic?: {
+    total: number;
+    listed: number;
+    otc: number;
+    etf: number;
+    lof: number;
+    issuing: number;
+    delisted: number;
+    last_sync_at: string | null;
+  };
+  historical_probe?: {
+    endpoint: "daily";
+    status: "passed";
+    checked_at: string;
+    source: "access_log";
+    row_count: null;
+    credential_binding: "unverified" | "historical";
+  } | null;
+  interfaces: Array<MarketInterfaceEvidence & {
+    endpoint: string;
+    row_count: number | null;
+    credential_binding: "current" | "historical" | "unverified";
+  }>;
+  recent_syncs: Array<{
+    kind: "stock_basic" | "fund_basic" | "daily" | "market_session";
+    status: string;
+    updated_at: string;
+    received: number;
+    imported: number;
+    quarantined: number;
+    error_code: string | null;
+  }>;
+}
+
 export interface MarketDataCapabilities {
+  asset_status?: MarketAssetStatus;
   schema_version: "market-data-capabilities.v1";
+  answer_guidance?: string;
+  index_uses?: Array<{ purpose: string; symbols: string[] }>;
   provider: "tushare";
   provider_access_checked: false;
   coverage_completeness_claimed: false;
   datasets: Array<{
     id: string;
     capability_id: string;
-    asset_type: "stock" | "index" | "fund" | "industry" | "macro";
+    asset_type: "stock" | "index" | "fund" | "industry" | "macro" | "series";
     label: string;
     endpoint: string;
     market: string;
     modes: Array<"trade_date" | "series" | "as_of" | "breadth">;
+    source_kind?: "tushare" | "embedded_official";
+    scope_type?: "qualified_sample" | "bounded" | "general";
+    scope_version?: string;
+    qualification_window?: { start_date: string; end_date: string };
+    qualification_periods?: Record<string, string[]>;
+    max_calendar_days?: number;
+    max_verified_sessions?: number;
     preparation_symbols?: string[];
     symbols?: string[];
     fields: string[];
@@ -800,7 +861,8 @@ export interface MarketDataCapabilities {
     read_tool: string;
     backtest_use: "bars" | "declared_fields" | "benchmark" | "not_eligible";
     observed_coverage: {
-      date_field: "trade_date" | "announcement_date" | "nav_date" | "report_period";
+      date_field: "trade_date" | "announcement_date" | "nav_date" | "report_period" | "request_range";
+      cached_series?: Array<{ endpoint: string; snapshot_count: number }>;
       windows: Array<{ symbol?: string; start_date: string; end_date: string }>;
     };
     research_contract?: {
@@ -822,9 +884,10 @@ export interface MarketDataCapabilities {
       };
     };
     availability: {
-      provider_access: { status: "unknown"; checked_at: null; source: null };
+      credential?: { status: "missing" | "configured" | "unavailable" | "not_required" };
+      provider_access: MarketInterfaceEvidence | { status: "not_required"; checked_at: null; source: null };
       persisted_coverage: {
-        status: "bounds_observed" | "no_rows_observed";
+        status: "bounds_observed" | "snapshots_observed" | "no_rows_observed";
         checked_at: string;
         source: "byq_database_snapshot";
       };
@@ -850,7 +913,12 @@ export interface DataCenterStatus {
     schema_version: "provider-budget.v1";
     profile: string;
     official_calls_per_minute: number;
-    official_calls_per_api_per_day: number;
+    configured_points?: number;
+    official_calls_per_api_per_day: number | null;
+    official_calls_per_day?: number | null;
+    calls_today?: Record<string, number>;
+    telemetry_unavailable?: boolean;
+    interfaces?: Array<MarketInterfaceEvidence & { endpoint: string; row_count: number | null }>;
     daily_rows_per_call: number;
     configured_request_interval_seconds: number;
     actual_credential_tier_detected: false;

@@ -20,6 +20,17 @@ describe("appearance store", () => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn() }));
   });
 
+  it("defaults to orange and honors an explicitly saved emerald accent", async () => {
+    const store = useAppearanceStore();
+    expect(store.preferences.accent_theme).toBe("amber");
+    vi.mocked(getAppearance).mockResolvedValue({ preferences: {
+      ...DEFAULT_UI_PREFERENCES, accent_theme: "emerald", version: 1,
+    } });
+    await store.load();
+    expect(document.documentElement.dataset.accent).toBe("emerald");
+    expect(readCachedUiPreferences()?.accent_theme).toBe("emerald");
+  });
+
   it("accepts only the closed non-authoritative cache fields", () => {
     localStorage.setItem(UI_PREFERENCES_CACHE_KEY, JSON.stringify({
       schema_version: "ui-preferences.v1", color_mode: "dark", accent_theme: "ocean", user_id: "must-not-be-read",

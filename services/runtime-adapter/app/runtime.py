@@ -108,7 +108,8 @@ from .contracts import WorkflowTraceEvent, make_workflow_trace_event, validate_w
 from . import session_isolation, session_replacement
 from .acp_usage import provider_totals
 from .child_lease import ChildLease
-from .normalization import close_public_activities
+from .normalization import close_public_activities, explicit_market_targets
+from .quantitative_answer import requests_market_computation
 from .compat import (
     ACP_COMPATIBILITY_FAMILY, RuntimeCompatibility, RuntimeObservation,
     compatibility_for_release,
@@ -334,6 +335,9 @@ class ActiveRun:
     child_leases: dict[str, ChildLease] = field(default_factory=dict)
     finished_children: set[str] = field(default_factory=set)
     last_root_sequence: int = -1
+    market_computation: bool = False
+    requested_window: tuple[str, str] | None = field(default=None, repr=False)
+    requested_codes: frozenset[str] = field(default_factory=frozenset, repr=False)
     has_public_answer: bool = False
     observed_registrations: set[str] = field(default_factory=set, repr=False)
     domain_calls: set[str] = field(default_factory=set, repr=False)
@@ -1421,6 +1425,10 @@ class RuntimeAdapter:
             self._compatibility.close(harness)
             raise
 
+    def _research_receipts(self):
+        from .approval_prompt_receipts import ResearchPromptReceipts
+        return ResearchPromptReceipts(self._approval_receipts().root)
+
     def _approval_receipts(self):
         from .approval_prompt_receipts import ApprovalPromptReceipts
         root = os.environ.get("BYQ_APPROVAL_RECEIPT_ROOT")
@@ -1461,18 +1469,20 @@ class RuntimeAdapter:
                        and research_data_continuation_id is None and approval_key is None
                        and isinstance(idempotency_key, str)
                        and re.fullmatch(r"message_[0-9a-f]{32}", idempotency_key) is not None)
-        approval_digest = None
-        approval_scope = None
+        receipt_store = None
+        receipt_digest = None
+        receipt_scope = None
         if approval_key:
             if continuation_budget is not None or research_data_continuation_id is not None:
                 raise ValueError("approval continuation cannot use another continuation scope")
             if not require_model_key:
                 raise ValueError("approval continuation requires model admission")
-            approval_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            approval_scope = self._approval_scope(record)
+            receipt_store = self._approval_receipts()
+            receipt_digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            receipt_scope = self._approval_scope(record)
             try:
-                receipt = self._approval_receipts().prepare(
-                    session_id, approval_key, approval_digest, approval_scope)
+                receipt = receipt_store.prepare(
+                    session_id, approval_key, receipt_digest, receipt_scope)
             except ValueError as exc:
                 raise SessionConflict(str(exc)) from exc
             if receipt["state"] == "accepted":
@@ -1539,6 +1549,15 @@ class RuntimeAdapter:
                     {'content': content,
                      'research_data_continuation_id': research_data_continuation_id},
                     sort_keys=True, separators=(',', ':'))
+                receipt_store = self._research_receipts()
+                receipt_scope = self._approval_scope(record)
+                receipt_digest = hashlib.sha256(identity_content.encode("utf-8")).hexdigest()
+                try:
+                    receipt = receipt_store.inspect(session_id, idempotency_key, receipt_digest, receipt_scope)
+                except ValueError as exc:
+                    raise SessionConflict(str(exc)) from exc
+                if receipt["state"] == "accepted":
+                    return receipt["run_id"]
             else:
                 identity_content = content if continuation_budget is None else json.dumps(
                     {'content': content, 'reservation': continuation_budget},
@@ -1551,11 +1570,11 @@ class RuntimeAdapter:
                     existing_content, existing_run_id = existing
                     if existing_content != identity_content:
                         raise SessionConflict("prompt idempotency key was reused with different content")
-                    if approval_key:
-                        receipt = self._approval_receipts().inspect(
-                            session_id, approval_key, approval_digest, approval_scope)
+                    if receipt_store is not None:
+                        receipt = receipt_store.inspect(
+                            session_id, idempotency_key, receipt_digest, receipt_scope)
                         if receipt["state"] != "accepted":
-                            raise SessionConflict("approval continuation admission is not yet durable")
+                            raise SessionConflict("continuation admission is not yet durable")
                         return receipt["run_id"]
                     return existing_run_id
             if (research_data_continuation_id is not None
@@ -1658,6 +1677,8 @@ class RuntimeAdapter:
                         provider_session_id=str(uuid.uuid5(uuid.NAMESPACE_URL,
                             "beyondquant:provider-session:" + record.session_id)),
                         provider=first_provider, model=first_model,
+                        reasoning_enabled=(record.model_resolution.get("reasoning_enabled")
+                                           if first_provider == "deepseek-official" else None),
                         interactive=interactive, execution_profile=first_profile)).decode('ascii')
                     first_search_key = (
                         self._resolve_search_credential(
@@ -1923,6 +1944,15 @@ class RuntimeAdapter:
                 generation = f"generation-{uuid.uuid4().hex}"
                 root_id = uuid.uuid4().hex
                 if research_data_continuation_id is not None:
+                    # Reserve once, after local refusal checks and before the
+                    # first external effect. A lost bind response is ambiguous.
+                    try:
+                        receipt = receipt_store.prepare(
+                            session_id, idempotency_key, receipt_digest, receipt_scope)
+                    except ValueError as exc:
+                        raise SessionConflict(str(exc)) from exc
+                    if receipt["state"] == "accepted":
+                        return receipt["run_id"]
                     self._bind_research_data_continuation(record, research_data_continuation_id, root_id, content)
                 storage_root = (self._compatibility.session_storage_root(
                     self._session_root, record.workspace_id)
@@ -2029,6 +2059,8 @@ class RuntimeAdapter:
                                 proxy_base_url=request_proxy.base_url,
                                 provider_session_id=product_provider_session_id,
                                 provider=runtime_provider, model=runtime_model,
+                                reasoning_enabled=(record.model_resolution.get("reasoning_enabled")
+                                                   if runtime_provider == "deepseek-official" else None),
                                 interactive=interactive, execution_profile=product_execution_profile)).decode('ascii')
                     search_api_key = None
                     if (self._acp_product_slots and budget is None
@@ -2221,6 +2253,9 @@ class RuntimeAdapter:
             now = time.monotonic()
             run = ActiveRun(run_id=record.process_root_id if self._root_scoped else uuid.uuid4().hex,
                             started_at=now, last_runtime_activity_at=now)
+            # Keep only explicit codes from this prompt, never rehydrated history.
+            run.requested_codes, run.requested_window = explicit_market_targets(content)
+            run.market_computation = requests_market_computation(content)
             if (record.current_generation is not None
                     and record.current_generation.ordinary_execution_profile is not None):
                 execution_profile = validate_ordinary_product_execution_profile(
@@ -2279,8 +2314,8 @@ class RuntimeAdapter:
             prompt_generation = record.runtime_generation
             prompt_executor_epoch = record.executor_epoch
         # The worker records acceptance immediately before crossing the
-        # provider boundary. Before this point a prepared receipt is safe to
-        # retry after the existing runtime cleanup fence has been satisfied.
+        # provider boundary. Only approval prompts may retry preparation.
+        # Research prompts may already have been bound to a Backend root.
         admitted = threading.Event()
         admission_errors = []
         accepted = False
@@ -2288,8 +2323,8 @@ class RuntimeAdapter:
         def before_dispatch():
             nonlocal accepted
             try:
-                self._approval_receipts().accept(
-                    session_id, approval_key, approval_digest, approval_scope, run.run_id)
+                receipt_store.accept(
+                    session_id, idempotency_key, receipt_digest, receipt_scope, run.run_id)
                 accepted = True
             except BaseException as exc:
                 admission_errors.append(SessionConflict(str(exc)) if isinstance(exc, ValueError) else exc)
@@ -2307,7 +2342,7 @@ class RuntimeAdapter:
                 # admission. Wake the submitting thread without claiming success.
                 admitted.set()
 
-        if approval_key:
+        if receipt_store is not None:
             worker = threading.Thread(
                 target=run_with_receipt, name=f"byq-dsh-session-{session_id}", daemon=True)
         else:
@@ -2319,12 +2354,12 @@ class RuntimeAdapter:
 
         try:
             worker.start()
-            if approval_key:
+            if receipt_store is not None:
                 admitted.wait()
                 if admission_errors:
                     raise admission_errors[0]
                 if not accepted:
-                    raise SessionConflict("approval worker did not durably accept the prompt")
+                    raise SessionConflict("continuation worker did not durably accept the prompt")
         except BaseException:
             with record.lock:
                 if record.active_run is run:
@@ -2345,8 +2380,9 @@ class RuntimeAdapter:
         return run.run_id
 
     def reconcile_prompt(self, session_id: str, idempotency_key: str, content_sha256: str) -> dict[str, object]:
-        from .approval_prompt_receipts import KEY as APPROVAL_PROMPT_KEY
-        if isinstance(idempotency_key, str) and APPROVAL_PROMPT_KEY.fullmatch(idempotency_key):
+        from .approval_prompt_receipts import KEY as APPROVAL_PROMPT_KEY, RESEARCH_KEY
+        research = isinstance(idempotency_key, str) and RESEARCH_KEY.fullmatch(idempotency_key)
+        if research or (isinstance(idempotency_key, str) and APPROVAL_PROMPT_KEY.fullmatch(idempotency_key)):
             try:
                 try:
                     record = self._get(session_id)
@@ -2354,7 +2390,8 @@ class RuntimeAdapter:
                     scope = None
                 else:
                     scope = self._approval_scope(record)
-                return self._approval_receipts().inspect(session_id, idempotency_key, content_sha256, scope)
+                store = self._research_receipts() if research else self._approval_receipts()
+                return store.inspect(session_id, idempotency_key, content_sha256, scope)
             except ValueError as exc:
                 raise SessionConflict(str(exc)) from exc
             except SessionConflict:
@@ -7318,7 +7355,17 @@ class RuntimeAdapter:
         except KeyError:
             return {"ready": False}
         with record.lock:
-            return {"ready": self._research_data_continuation_ready(record, source_root_id)}
+            if not self._research_data_continuation_ready(record, source_root_id):
+                return {"ready": False}
+            # Defer the one-shot claim while another conversation holds the slot.
+            # Prompt admission still checks and acquires its own binding.
+            if self._acp_product_slots:
+                from .acp_product_slot_client import ProductSlotError
+                try:
+                    self._compatibility.product_slots.get_available_binding(record.workspace_id)
+                except ProductSlotError:
+                    return {"ready": False}
+            return {"ready": True}
 
     def _research_data_continuation_ready(self, record: RuntimeSession, source_root_id: str) -> bool:
         generation = record.current_generation
@@ -7967,7 +8014,10 @@ class RuntimeAdapter:
             api_key = resolution.get("api_key")
             if not all(isinstance(value, str) and value for value in (provider, model, api_key)):
                 raise ModelCredentialUnavailable("credential resolver returned an invalid response")
+            if "reasoning_enabled" in resolution and type(resolution["reasoning_enabled"]) is not bool:
+                raise ModelCredentialUnavailable("invalid model reasoning preference")
             return {
+                **({"reasoning_enabled": resolution["reasoning_enabled"]} if "reasoning_enabled" in resolution else {}),
                 "source": "user_binding",
                 "provider": provider,
                 "model": model,
@@ -8070,6 +8120,11 @@ class RuntimeAdapter:
                             "run_id": run.run_id, "registration_fingerprint": fingerprint,
                         })
             self._record_usage(record, observation)
+            if run is not None and observation.root_session and observation.kind == "assistant.message":
+                record.normalization.market_computation = run.market_computation
+            if run is not None and observation.root_session and observation.kind == "tool.result":
+                record.normalization.requested_codes = run.requested_codes
+                record.normalization.requested_window = run.requested_window
             events = normalize_runtime_observation(
                 observation,
                 trace_id=record.trace_id,

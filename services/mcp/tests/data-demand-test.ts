@@ -296,3 +296,39 @@ assert.equal(pausedAdmission.isError, false);
 assert.deepEqual(JSON.parse(pausedAdmission.content[0].text).preparation, {
   request_id: null, status: "research_sync_paused",
 });
+
+const seriesScope = { asset_type: "series", use_case: "research", capability_id: "market_series",
+  symbols: ["CPI"], fields: ["cn_cpi"], start_date: "20250201", end_date: "20250228" };
+for (const patch of [{}, { symbols: ["PPI"] }, { fields: ["cn_ppi"] }, { end_date: "20250301" }]) {
+  const { asset_type, use_case, ...scope } = seriesScope;
+  const preparation = await fetchByqDataDemandCreate("http://backend", {
+    ...scope, purpose: use_case, scope_kind: "capability", idempotency_key: "series-no-job",
+  }, async () => Response.json({ preparation: { request_id: null, scope: { ...seriesScope, ...patch }, status: "ready" } }));
+  const receipt = JSON.parse(preparation.content[0].text);
+  assert.equal(receipt.preparation?.status === "ready", !Object.keys(patch).length);
+  if (Object.keys(patch).length) assert.equal(receipt.reconciliation?.arguments.idempotency_key, "series-no-job");
+}
+
+for (const code of ["research_preparation_busy", "research_group_full", "unclassified_conflict"]) {
+  const refused = await fetchByqDataDemandCreate("http://backend", {
+    scope_kind: "capability", capability_id: "sw2021_comparison", purpose: "research",
+    symbols: ["SW2021"], fields: ["close"], start_date: "20260105", end_date: "20260109",
+    idempotency_key: "group-refusal",
+  }, async () => Response.json({ detail: { code } }, { status: 409 }));
+  assert.equal(refused.isError, code === "unclassified_conflict");
+  if (!refused.isError) assert.deepEqual(JSON.parse(refused.content[0].text).preparation,
+    { request_id: null, status: code });
+}
+
+const screenFailure = await fetchByqDataDemandCreate("http://backend", {
+  purpose: "research", scope_kind: "capability", capability_id: "market_series", fields: ["fund_screen"],
+  symbols: ["医疗健康"], start_date: "20240101", end_date: "20250101", idempotency_key: "screen-once",
+}, async () => Response.json({ detail: {
+  code: "historical_date_required", field: "end_date", latest_allowed_date: "20241231", debug: "/tmp/private-token"
+} }, { status: 422 }));
+assert.equal(screenFailure.isError, true);
+const issue = JSON.parse(screenFailure.content[0].text).backend;
+assert.equal(issue.status, "data_demand_invalid");
+assert.equal(issue.retry_same_request, false);
+assert.equal(issue.validation.latest_allowed_date, "20241231");
+assert.doesNotMatch(screenFailure.content[0].text, /private-token/);

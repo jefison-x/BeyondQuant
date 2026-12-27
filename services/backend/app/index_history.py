@@ -7,9 +7,11 @@ import json
 import re
 from datetime import date, datetime
 
+from packages.contracts.market_scopes import INDEX_HISTORY
+
 
 INDEX_HISTORY_REQUIREMENT_SCHEMA = "index-history-requirement.v1"
-SUPPORTED_INDEX_HISTORY_SYMBOLS = frozenset({"000300.SH", "000905.SH"})
+SUPPORTED_INDEX_HISTORY_SYMBOLS = frozenset(INDEX_HISTORY)
 INDEX_PAGE_DEFAULT = 20
 INDEX_PAGE_MAX = 200
 INDEX_PAGE_MAX_OFFSET = 7_500
@@ -46,7 +48,7 @@ def build_index_history_requirement(
         raise ValueError("symbols must be a list of one or two supported index symbols")
     normalized = {symbol.strip().upper() for symbol in symbols}
     if len(normalized) != len(symbols) or not normalized <= SUPPORTED_INDEX_HISTORY_SYMBOLS:
-        raise ValueError("symbols must contain only 000300.SH and 000905.SH")
+        raise ValueError("symbols must contain only " + " and ".join(INDEX_HISTORY))
     first, last = _date(start_date, "start_date"), _date(end_date, "end_date")
     if first > last:
         raise ValueError("start_date must not be after end_date")

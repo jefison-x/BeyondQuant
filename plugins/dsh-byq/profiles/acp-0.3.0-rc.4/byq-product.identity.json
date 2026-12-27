@@ -26,5 +26,5 @@
     "web-fetch-http"
   ],
   "enabled_plugin_ids_scope": "selected-configured-plugins-not-complete-runtime-graph",
-  "composition_hash": "sha256:d009fc54eb276c55067d040afeb11c8f60215264403ad864f9eb409a8728db9c"
+  "composition_hash": "sha256:7824e81780096e0661dbf0a0f67eb2c41f4cb002a6dedd32a7e1317f56baef06"
 }
