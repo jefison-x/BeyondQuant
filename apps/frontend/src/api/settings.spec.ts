@@ -7,6 +7,7 @@ import {
   getAppearance,
   getAgentPolicyStatus,
   getAssetSummary,
+  getKeyHistory,
   getModelSettings,
   getProfile,
   discoverModelCredentialModels,
@@ -21,6 +22,14 @@ import {
 
 describe("settings api client", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("loads key history separately with the signed-in session", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ events: [] }));
+    expect(await getKeyHistory()).toEqual({ events: [] });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "/api/product/settings/security/key-history", expect.objectContaining({ credentials: "include" }),
+    );
+  });
 
   it("loads and updates durable profile fields", async () => {
     const fetchMock = vi.fn().mockImplementation(() =>
@@ -42,14 +51,14 @@ describe("settings api client", () => {
   it("loads and updates the closed durable appearance contract", async () => {
     const fetchMock = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify({ preferences: {
-        schema_version: "ui-preferences.v1", color_mode: "system", accent_theme: "emerald", version: 0, updated_at: null,
+        schema_version: "ui-preferences.v1", color_mode: "system", accent_theme: "amber", version: 0, updated_at: null,
       } }), { status: 200 })))
       .mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify({ preferences: {
         schema_version: "ui-preferences.v1", color_mode: "dark", accent_theme: "indigo", version: 1, updated_at: "2026-08-24T00:00:00Z",
       } }), { status: 200 })));
     vi.stubGlobal("fetch", fetchMock);
 
-    expect((await getAppearance()).preferences.accent_theme).toBe("emerald");
+    expect((await getAppearance()).preferences.accent_theme).toBe("amber");
     const updated = await updateAppearance({
       schema_version: "ui-preferences.v1", color_mode: "dark", accent_theme: "indigo", expected_version: 0,
     });

@@ -1,3 +1,5 @@
+import { marketValidation } from "./market-validation.js";
+import { qualifiedFundWindow, qualifiedScopes } from "./qualified-scopes.js";
 import { isWriteRequest, unknownWriteResult } from "./write-outcome.js";
 
 const BACKEND_TIMEOUT_MS = 8000;
@@ -19,16 +21,14 @@ function errorStatus(status: number): string {
   return "data_demand_unavailable";
 }
 
-const FUND_EVENT_SYMBOLS = {
-  fund_holdings_research: "512480.SH", fund_dividend_research: "510880.SH", etf_split_research: "512480.SH",
-} as const;
-type FundEventKind = keyof typeof FUND_EVENT_SYMBOLS;
+const eventKinds = ["fund_holdings_research", "fund_dividend_research", "etf_split_research"] as const;
+type FundEventKind = typeof eventKinds[number];
 
 type ConversationResearchScope = {
   purpose: "research";
   scope_kind: "conversation_research" | "conversation_index_history" | "conversation_index_valuation" | "capability";
   capability_id?: "index_daily" | "index_valuation" | "fund_nav_research" | "etf_price_share_research"
-    | "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | FundEventKind;
+    | "sw2021_comparison" | "sw2021_breadth" | "cn_macro_release_research" | "market_series" | FundEventKind;
   symbols: string[];
   start_date?: string;
   end_date?: string;
@@ -55,9 +55,9 @@ function conversationResearchRequest(init: RequestInit): ConversationResearchSco
         || (body.capability_id === "cn_macro_release_research" ? typeof body.as_of_date !== "string"
           : typeof body.start_date !== "string" || typeof body.end_date !== "string")) return undefined;
     if (body.scope_kind === "capability" && !["index_daily", "index_valuation", "fund_nav_research", "etf_price_share_research",
-      "sw2021_comparison", "sw2021_breadth", "cn_macro_release_research", ...Object.keys(FUND_EVENT_SYMBOLS)].includes(String(body.capability_id))) return undefined;
+      "sw2021_comparison", "sw2021_breadth", "cn_macro_release_research", "market_series", ...eventKinds].includes(String(body.capability_id))) return undefined;
     if ((body.scope_kind === "conversation_index_valuation" || body.capability_id === "index_valuation")
-        && (body.symbols.length !== 1 || body.symbols[0] !== "000905.SH" || !validIndexValuationFields(body.fields))) return undefined;
+        && (body.symbols.length !== 1 || !qualifiedScopes.index_valuation.includes(body.symbols[0]) || !validIndexValuationFields(body.fields))) return undefined;
     return body as ConversationResearchScope;
   } catch { return undefined; }
 }
@@ -95,13 +95,25 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
       || keys.join(",") === "error,request_id,scope,status")) return false;
   const indexHistory = request.scope_kind === "conversation_index_history" || request.capability_id === "index_daily";
   const indexValuation = request.scope_kind === "conversation_index_valuation" || request.capability_id === "index_valuation";
+  if (request.capability_id === "market_series") {
+    const scope = result.scope as Record<string, unknown> | null;
+    return result.request_id === null && ["ready", "empty", "not_published"].includes(String(result.status))
+      && scope !== null && typeof scope === "object" && !Array.isArray(scope)
+      && Object.keys(scope).sort().join(",") === "asset_type,capability_id,end_date,fields,start_date,symbols,use_case"
+      && scope.asset_type === "series" && scope.capability_id === request.capability_id && scope.use_case === "research"
+      && scope.start_date === request.start_date && scope.end_date === request.end_date
+      && request.symbols.length === 1 && Array.isArray(scope.symbols) && scope.symbols.length === 1
+      && scope.symbols[0] === request.symbols[0]
+      && Array.isArray(request.fields) && request.fields.length === 1 && Array.isArray(scope.fields)
+      && scope.fields.length === 1 && scope.fields[0] === request.fields[0];
+  }
   if (request.capability_id === "cn_macro_release_research") {
     const scope = result.scope as Record<string, unknown> | null;
     return result.request_id === null && ["ready", "not_published"].includes(String(result.status))
       && scope !== null && typeof scope === "object" && !Array.isArray(scope)
       && Object.keys(scope).sort().join(",") === "as_of_date,asset_type,capability_id,end_date,start_date,symbols,use_case"
       && scope.asset_type === "macro" && scope.capability_id === request.capability_id && scope.use_case === "research"
-      && scope.start_date === "20241231" && scope.end_date === "20260331"
+      && scope.start_date === qualifiedScopes.macro.start_date && scope.end_date === qualifiedScopes.macro.end_date
       && request.symbols.length === 1 && request.symbols[0] === "CN_MACRO"
       && Array.isArray(scope.symbols) && scope.symbols.length === 1 && scope.symbols[0] === "CN_MACRO"
       && canonicalDate(request.as_of_date) !== undefined
@@ -110,9 +122,10 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
   const swComparison = request.capability_id === "sw2021_comparison";
   if (swComparison || request.capability_id === "sw2021_breadth") {
     const scope = result.scope as Record<string, unknown> | null;
+    const selected = request.industry_code === "aggregate" ? undefined : request.industry_code ?? undefined;
     const fields = [
       "asset_type", "capability_id", "end_date", "start_date", "symbols", "use_case",
-      ...(swComparison ? ["fields"] : request.industry_code ? ["industry_code"] : []),
+      ...(swComparison ? ["fields"] : selected ? ["industry_code"] : []),
     ].sort();
     return result.request_id === null
       && ["ready", "not_published", "no_sessions", "insufficient_sessions", "unsupported_scope"].includes(String(result.status))
@@ -129,15 +142,17 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
           && scope.fields.length === request.fields.length
           && new Set(scope.fields).size === scope.fields.length
           && request.fields.every(field => (scope.fields as unknown[]).includes(field))
-        : scope.industry_code === (request.industry_code ?? undefined));
+        : scope.industry_code === selected);
   }
-  if (request.capability_id && Object.hasOwn(FUND_EVENT_SYMBOLS, request.capability_id)) {
+  if (request.capability_id && eventKinds.some(kind => kind === request.capability_id)) {
     const kind = request.capability_id as FundEventKind;
     const scope = result.scope as Record<string, unknown> | null;
     const disclosure = kind !== "etf_split_research";
     const fields = `${disclosure ? "as_of_date," : ""}asset_type,capability_id,end_date,start_date,symbols,use_case`;
     const cutoff = canonicalDate(request.as_of_date);
-    const symbol = FUND_EVENT_SYMBOLS[kind];
+    const symbol = request.symbols[0];
+    if (!request.start_date || !request.end_date
+        || !qualifiedFundWindow(kind, symbol, request.start_date, request.end_date)) return false;
     return result.request_id === null && (result.status === "ready" || (disclosure && result.status === "not_disclosed"))
       && scope !== null && typeof scope === "object" && !Array.isArray(scope)
       && Object.keys(scope).sort().join(",") === fields
@@ -153,7 +168,7 @@ function validNoJobPreparation(payload: Record<string, unknown>, request: Conver
     const scope = result.scope as Record<string, unknown> | null;
     const fields = fundNav ? "as_of_date,asset_type,end_date,nav_basis,start_date,symbols,use_case"
       : "asset_type,end_date,start_date,symbols,use_case";
-    const symbol = fundNav ? "015915.OF" : "512480.SH";
+    const symbol = qualifiedScopes.funds[fundNav ? "fund_nav_research" : "etf_price_share_research"].symbol;
     const start = canonicalDate(request.start_date);
     const end = canonicalDate(request.end_date);
     return result.request_id === null && typeof result.status === "string"
@@ -205,7 +220,7 @@ function validIndexValuationRequirements(value: unknown, expectedFields: unknown
   return actual.length === expected.length && actual.every((field, index) => field === expected[index]);
 }
 
-function unknownDemand(init: RequestInit, path: string) {
+export function unknownDemand(init: RequestInit, path: string) {
   const response = unknownWriteResult(init);
   const body = JSON.parse(response.content[0].text);
   const cancelledId = /^\/v1\/agent\/data-demands\/(datademand_[0-9a-f]{32})\/cancel$/.exec(path)?.[1];
@@ -242,13 +257,15 @@ async function requestDataDemand(
       const admission = detail?.code;
       if (response.status === 409 && path === "/v1/agent/data-demands" && conversationResearchRequest(init)
           && (admission === "research_sync_paused" || admission === "research_sync_capacity_reached"
-              || admission === "research_sync_stopping")) {
+              || admission === "research_sync_stopping" || admission === "research_group_full"
+              || admission === "research_preparation_busy")) {
         // The Backend fenced admission before persisting any demand or repair.
         return result({ service: "beyondquant-mcp", status: "ok",
           preparation: { request_id: null, status: admission } }, false);
       }
       return result({ service: "beyondquant-mcp", status: "error",
-        backend: { status: errorStatus(response.status), http_status: response.status } }, true);
+        backend: { status: errorStatus(response.status), http_status: response.status,
+          ...(conversationResearchRequest(init) ? marketValidation(response.status, payload) : {}) } }, true);
     }
     const value = payload as Record<string, any>;
     if (!path.endsWith("/data-demand-notifications")) {

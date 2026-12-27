@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, defineAsyncComponent, ref } from "vue";
 import { ElMessageBox } from "element-plus";
 import { resetCurrentWorkspace, resetCurrentWorkspaceRuntime, WorkspaceResetRequestError, type WorkspaceResetReceipt } from "@/api/workspaceReset";
 import { applyUiPreferences, DEFAULT_UI_PREFERENCES, useAppearanceStore } from "@/stores/appearance";
@@ -9,7 +9,10 @@ import { createRequestId } from "@/utils/requestId";
 
 type ResetOperation = "runtime" | "workspace";
 
+const ModelSetup = defineAsyncComponent(() => import("./ModelsView.vue"));
 const auth = useAuthStore();
+const scope = computed(() => auth.user && JSON.stringify([auth.user.subject, auth.user.workspace.workspace_id]));
+const resetScope = ref<string | null>(null);
 const workspaceId = computed(() => auth.user?.workspace.workspace_id ?? "");
 const workspaceName = computed(() => auth.user?.workspace.display_name ?? "当前工作区");
 const confirmationPhrase = "重置工作区";
@@ -115,7 +118,11 @@ async function resetWorkspace() {
   workspaceResult.value = null;
   try {
     const requestKey = currentWorkspaceRequestKey();
+    const requestedScope = scope.value;
     const receipt = await resetCurrentWorkspace(workspaceId.value, requestKey);
+    if (!requestedScope || requestedScope !== scope.value) return;
+    auth.clearModelSetupCheck();
+    resetScope.value = requestedScope;
     workspaceResult.value = receipt;
     confirmation.value = "";
     clearWorkspaceRequestKey();
@@ -233,6 +240,8 @@ async function resetWorkspace() {
         工作区重置已完成。{{ workspaceResult.already_empty ? "工作区原本已为空。" : `已清理 ${deletedRecordCount} 条记录。` }}账户和工作区身份已保留，个人设置已恢复默认；原数据归档保留七天。
       </p>
     </section>
+    <ModelSetup v-if="workspaceResult && scope && resetScope === scope && auth.modelSetupChecked !== scope"
+      :key="workspaceResult.archive.reset_id" automatic />
   </main>
 </template>
 

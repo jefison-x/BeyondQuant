@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { dismissModelSetup } from "./modelSetupDismissal";
 
+test.beforeEach(async ({ page }) => { await dismissModelSetup(page); });
 const username = process.env.BYQ_R2_TEST_ADMIN_USERNAME;
 const password = process.env.BYQ_R2_TEST_ADMIN_PASSWORD;
 

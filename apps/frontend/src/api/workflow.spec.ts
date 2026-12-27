@@ -17,7 +17,10 @@ function event(sequence: number, kind: string, payload: Record<string, unknown>)
 describe("workflow projections", () => {
   it.each([
     ["model-service-unavailable", "暂时不可用"],
-    ["model-service-rate-limited", "请求过多或额度不足"],
+    ["model-service-rate-limited", "请求频率"],
+    ["model-initial-connection-failed", "首个模型请求未发出"],
+    ["model-connection-failed", "未能连接模型服务"],
+    ["model-balance-insufficient", "余额不足"],
     ["model-service-auth-failed", "验证未通过"],
   ])("describes %s with a stable diagnostic reference and no automatic retry", (code, label) => {
     const events = [event(1, "session.started", { run_id: "run-1" }),

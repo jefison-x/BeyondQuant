@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { findActiveNavItem, primaryNavItems } from "./navigation";
 
 describe("conversation-first navigation", () => {
-  it("keeps the five business workspaces in their product order", () => {
+  it("keeps business workspaces in their product order", () => {
     expect(primaryNavItems.map((item) => [item.to, item.label])).toEqual([
       ["/stock-pool", "股票池管理"],
       ["/strategy", "策略管理"],
@@ -18,6 +18,8 @@ describe("conversation-first navigation", () => {
     expect(findActiveNavItem("/model-research")).toBe("/model-research");
     expect(findActiveNavItem("/user/paper-trading")).toBe("");
     expect(findActiveNavItem("/assets")).toBe("");
+    expect(findActiveNavItem("/data-center/macro")).toBe("");
+    expect(findActiveNavItem("/data-center/funds")).toBe("");
     expect(findActiveNavItem("/admin/database")).toBe("");
     expect(findActiveNavItem("/settings/system/overview")).toBe("");
   });

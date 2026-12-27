@@ -27,6 +27,7 @@ import app.db as _db_module
 from app.agent_research import AgentResearchStore
 from app.backtest import BacktestJobStore
 from app.db import run_ddl
+from app.tushare_budget import BudgetStore
 from app.credentials import CredentialStore
 from app.conversation_catalog import ConversationCatalogStore
 from app.factor_job import FactorJobStore
@@ -36,8 +37,10 @@ from app.engineering import EngineeringTaskStore
 from app.index_indicators import IndexIndicatorStore
 from app.industry_market_data import IndustryMarketDataStore
 from app.fund_event_research import FundEventResearchStore
+from app.market_series import MarketSeriesStore
 from app.macro_releases import MacroReleaseStore
 from app.fund_research import FundResearchStore
+from app.fund_catalog import FundCatalogStore
 from app.learning_loop import LearningLoopStore
 from app.market_data import MarketDataStore
 from app.market_automation import MarketAutomationStore
@@ -62,6 +65,7 @@ TEST_DB_NAME = "byq_domain_test"
 
 # Registered store DDL; grows as stores migrate (ADR-0016 stages).
 REGISTERED_SCHEMA_DDL: list[str] = [
+    *BudgetStore.SCHEMA_DDL,
     *ConversationCatalogStore.SCHEMA_DDL,
     *UserAuthStore.SCHEMA_DDL,
     *ProductFeedbackStore.SCHEMA_DDL,
@@ -84,7 +88,9 @@ REGISTERED_SCHEMA_DDL: list[str] = [
     *IndexIndicatorStore.SCHEMA_DDL,
     *IndustryMarketDataStore.SCHEMA_DDL,
     *FundResearchStore.SCHEMA_DDL,
+    *FundCatalogStore.SCHEMA_DDL,
     *FundEventResearchStore.SCHEMA_DDL,
+    *MarketSeriesStore.SCHEMA_DDL,
     *MacroReleaseStore.SCHEMA_DDL,
     *SignalJobStore.SCHEMA_DDL,
     *MLTrainingRunStore.SCHEMA_DDL,

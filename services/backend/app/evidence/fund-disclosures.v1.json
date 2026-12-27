@@ -1,0 +1,176 @@
+{
+  "schema_version": "fund-disclosures.v1",
+  "qualification": "ADR-0126",
+  "fund_holdings_research": {
+    "symbol": "512480.SH",
+    "report_period": "20241231",
+    "announcement_date": "20250122",
+    "source_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-01-22/512480_20250122_2K2D.pdf",
+    "source_sections": [
+      "5.2",
+      "5.3.1",
+      "5.3.2"
+    ],
+    "holdings": {
+      "index_investment_top_10": [
+        {
+          "symbol": "688981.SH",
+          "name": "中芯国际",
+          "amount": 22341093,
+          "market_value_cny": 2113914219.66,
+          "reported_nav_ratio_percent": 8.86
+        },
+        {
+          "symbol": "688041.SH",
+          "name": "海光信息",
+          "amount": 10447922,
+          "market_value_cny": 1564994236.38,
+          "reported_nav_ratio_percent": 6.56
+        },
+        {
+          "symbol": "688256.SH",
+          "name": "寒武纪",
+          "amount": 2338982,
+          "market_value_cny": 1539050156.0,
+          "reported_nav_ratio_percent": 6.45
+        },
+        {
+          "symbol": "002371.SZ",
+          "name": "北方华创",
+          "amount": 3579071,
+          "market_value_cny": 1399416761.0,
+          "reported_nav_ratio_percent": 5.87
+        },
+        {
+          "symbol": "603501.SH",
+          "name": "韦尔股份",
+          "amount": 9561930,
+          "market_value_cny": 998361111.3,
+          "reported_nav_ratio_percent": 4.18
+        },
+        {
+          "symbol": "688012.SH",
+          "name": "中微公司",
+          "amount": 4892554,
+          "market_value_cny": 925475514.64,
+          "reported_nav_ratio_percent": 3.88
+        },
+        {
+          "symbol": "688008.SH",
+          "name": "澜起科技",
+          "amount": 12838104,
+          "market_value_cny": 871707261.6,
+          "reported_nav_ratio_percent": 3.65
+        },
+        {
+          "symbol": "603986.SH",
+          "name": "兆易创新",
+          "amount": 7456399,
+          "market_value_cny": 796343413.2,
+          "reported_nav_ratio_percent": 3.34
+        },
+        {
+          "symbol": "600584.SH",
+          "name": "长电科技",
+          "amount": 16091196,
+          "market_value_cny": 657486268.56,
+          "reported_nav_ratio_percent": 2.76
+        },
+        {
+          "symbol": "002049.SZ",
+          "name": "紫光国微",
+          "amount": 7627257,
+          "market_value_cny": 490966533.09,
+          "reported_nav_ratio_percent": 2.06
+        }
+      ],
+      "active_investment_top_5": [
+        {
+          "symbol": "301626.SZ",
+          "name": "苏州天脉",
+          "amount": 957,
+          "market_value_cny": 62951.46,
+          "reported_nav_ratio_percent": 0.0
+        },
+        {
+          "symbol": "688615.SH",
+          "name": "合合信息",
+          "amount": 289,
+          "market_value_cny": 47910.42,
+          "reported_nav_ratio_percent": 0.0
+        },
+        {
+          "symbol": "301611.SZ",
+          "name": "珂玛科技",
+          "amount": 804,
+          "market_value_cny": 45104.4,
+          "reported_nav_ratio_percent": 0.0
+        },
+        {
+          "symbol": "688449.SH",
+          "name": "联芸科技",
+          "amount": 1406,
+          "market_value_cny": 41392.64,
+          "reported_nav_ratio_percent": 0.0
+        },
+        {
+          "symbol": "688605.SH",
+          "name": "先锋精科",
+          "amount": 744,
+          "market_value_cny": 39937.92,
+          "reported_nav_ratio_percent": 0.0
+        }
+      ]
+    },
+    "net_assets_cny": 23858374877.89,
+    "sector_summary": {
+      "schema": "issuer_report_2024_q4_section_5_2",
+      "classification_scope": "index_investment_only; issuer-reported categories, not SW2021",
+      "denominator": "ending_fund_net_assets_cny",
+      "index_manufacturing_market_value_cny": 20230602474.81,
+      "index_manufacturing_nav_ratio_percent": 84.79,
+      "index_equity_market_value_cny": 23783449728.4,
+      "index_equity_nav_ratio_percent": 99.69,
+      "source_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-01-22/512480_20250122_2K2D.pdf",
+      "source_section": "§5.2, printed pp.12–13"
+    },
+    "active_investment_summary": {
+      "schema": "issuer_report_2024_q4_section_5_2_2",
+      "classification_scope": "active_investment_only; issuer-reported categories, not SW2021",
+      "denominator": "ending_fund_net_assets_cny",
+      "active_equity_market_value_cny": 621255.01,
+      "active_equity_nav_ratio_percent": 0.0,
+      "source_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-01-22/512480_20250122_2K2D.pdf",
+      "source_section": "§5.2.2, printed p.13"
+    }
+  },
+  "fund_dividend_research": {
+    "ts_code": "510880.SH",
+    "ann_date": "20260116",
+    "record_date": "20260120",
+    "ex_date": "20260121",
+    "pay_date": "20260126",
+    "div_cash_cny_per_share": 0.143,
+    "source_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-01-16/510880_20260116_DSHH.pdf"
+  },
+  "etf_split_research": {
+    "event": {
+      "ts_code": "512480.SH",
+      "announcement_date": "20260629",
+      "registration_date": "20260702",
+      "ex_date": "20260703",
+      "share_ratio": 2.0,
+      "source_url": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-06-29/512480_20260629_CA4B.pdf"
+    },
+    "sessions": [
+      "20260629",
+      "20260630",
+      "20260701",
+      "20260702",
+      "20260703",
+      "20260706",
+      "20260707",
+      "20260708"
+    ]
+  }
+}

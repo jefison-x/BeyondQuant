@@ -12,11 +12,13 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 from typing import Any
 
+from .market_scopes import FUND_SCOPES
+
 
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-_NAV_SYMBOL = "015915.OF"
-_ETF_SYMBOL = "512480.SH"
-_BENCHMARK_SYMBOL = "000300.SH"
+_NAV_SYMBOL = FUND_SCOPES["fund_nav_research"]["symbol"]
+_ETF_SYMBOL = FUND_SCOPES["etf_price_share_research"]["symbol"]
+_BENCHMARK_SYMBOL = FUND_SCOPES["etf_price_share_research"]["benchmark_symbol"]
 _MAX_ROWS = 40
 _MAX_ABS_VALUE = Decimal("1e15")
 _TOLERANCE = Decimal("1e-10")

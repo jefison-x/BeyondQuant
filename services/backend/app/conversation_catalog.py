@@ -265,7 +265,8 @@ class ConversationCatalogStore(PgStoreMixin):
         total = self._fetch_one(f"SELECT COUNT(*) AS total FROM product_conversations WHERE {where}", params)
         return {"conversations": [self._public(row) for row in rows], "total": int((total or {}).get("total", 0)), "limit": limit, "offset": offset}
 
-    def append_user_message(self, owner: object, conversation_id: object, content: object) -> dict[str, object]:
+    def append_user_message(self, owner: object, conversation_id: object, content: object,
+                            *, expected_previous_sequence: int | None = None) -> dict[str, object]:
         owner = _owner(owner)
         conversation_id = _identifier(conversation_id, "conversation_id")
         if not isinstance(content, str):
@@ -287,6 +288,12 @@ class ConversationCatalogStore(PgStoreMixin):
                 raise ConversationConflict("archived conversation cannot receive messages")
             if row.get("execution_state") == "isolated":
                 raise ConversationConflict("session isolated after verified interruption")
+            # Compare under the same row lock as the append: two tabs can
+            # verify one failed prompt, but only one may enqueue its retry.
+            if expected_previous_sequence is not None and (
+                    type(expected_previous_sequence) is not int or expected_previous_sequence < 1
+                    or expected_previous_sequence != int(row["message_count"])):
+                raise ConversationConflict("retry target is no longer the latest message")
             sequence = int(row["message_count"]) + 1
             title = deterministic_title(content) if sequence == 1 else str(row["title"])
             preview_content = _text(content, field="content", maximum=12_000)
@@ -500,6 +507,8 @@ class ConversationCatalogStore(PgStoreMixin):
             ).mappings().first()
             if row is None:
                 raise ConversationNotFound("conversation not found")
+            from .research_progress import cancel_paused_on_delete
+            cancel_paused_on_delete(connection, row)
             connection.execute(
                 text(
                     "DELETE FROM product_conversation_messages "

@@ -35,7 +35,7 @@ Desktop
 初始封闭 preference values：
 
 ```json
-{"schema_version":"ui-preferences.v1","color_mode":"system","accent_theme":"emerald"}
+{"schema_version":"ui-preferences.v1","color_mode":"system","accent_theme":"amber"}
 ```
 
 Allowed accent themes 为 `emerald`、`ocean`、`indigo`、`amber`、`graphite`。Semantic status colors 不变。Backend persistence 是 source of truth；pre-mount cache 非权威，不含 identity/secret。

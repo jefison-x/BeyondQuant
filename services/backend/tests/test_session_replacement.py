@@ -193,6 +193,9 @@ def test_other_session_occupying_workspace_blocks_replacement(case):
 
 
 @pytest.mark.parametrize("change", ["none", "not-ready", "changed-version", "superseded", "disabled",
+                                    "sibling", "unrelated-sibling", "two-waiting", "eight", "nine",
+                                    "other-message", "other-version", "incomplete", "partial", "transient", "last-bound",
+                                    "lost-dispatching", "lost-bound",
                                     "dispatching", "bound", "source", "scope", "unverified"])
 def test_verified_unclaimed_data_continuation_can_follow_replacement(case, change):
     from app.db import execute
@@ -202,9 +205,11 @@ def test_verified_unclaimed_data_continuation_can_follow_replacement(case, chang
     class Readiness:
         version = "c" * 64
         state = "ready"
+        other_version = "e" * 64
 
         def assess(self, requirement):
-            return dict(state=self.state, ready_input_sha256=self.version,
+            version = self.other_version if requirement["symbols"] == ["000002.SZ"] else self.version
+            return dict(state=self.state, ready_input_sha256=version,
                         required_session_count=1, required_cell_count=1)
 
     store, catalog, ctx, scope, conversation = case
@@ -212,29 +217,94 @@ def test_verified_unclaimed_data_continuation_can_follow_replacement(case, chang
     message = catalog.append_user_message(owner, conversation["conversation_id"], "Original research")
     root, identity = _open_root(store, ctx, "data-research", str(uuid4()))
     _bind(store, ctx, identity)
-    ingress = _observe_tool(store, ctx, identity, "byq_data_demand_create", {"synthetic": True})
-    observation = store._fetch_one("""SELECT arguments_sha256 FROM agent_acp_tool_ingress_observations
-        WHERE mcp_request_id=:id""", {"id": ingress["mcp_request_id"]})
-    demand = "demand-" + uuid4().hex
-    frozen = dict(kind="conversation_research", asset_type="stock", symbols=["000001.SZ"],
-                  start_date="2026-01-01", end_date="2026-01-02", data_requirements={})
-    requirements = [dict(kind="daily", symbols=["000001.SZ"], start_date="20260101",
-                         end_date="20260102", declared={})]
-    with store._transaction() as connection:
-        execute(connection, """INSERT INTO data_demands
-            (demand_id,owner_principal,workspace_id,actor_principal,trace_id,session_id,purpose,
-             scope_json,requirements_json,repair_request_ids_json,status,idempotency_key,
-             request_sha256,created_at,updated_at)
-            VALUES (:id,:owner,:workspace,:actor,:trace,:session,'research',:scope,:requirements,
-                    :repairs,'ready',:id,:hash,now(),now())""", dict(id=demand, owner=owner,
-            workspace=workspace, actor=ctx["x-byq-actor-principal"], trace=trace, session=session,
-            scope=frozen, requirements=requirements, repairs=[], hash="a" * 64))
-        continuation = ResearchDataContinuationStore().watch(connection, demand, dict(
-            owner=owner, workspace=workspace, actor=ctx["x-byq-actor-principal"],
-            session=session, trace=trace, root=root, boot_id=old), ingress["mcp_request_id"],
-            observation["arguments_sha256"])
-    _settle_tool(store, ctx, identity, ingress)
+
+    grouped = change in {"sibling", "unrelated-sibling", "two-waiting", "eight", "nine",
+                         "other-message", "other-version", "incomplete", "partial", "transient"}
+
+    def submit(symbol):
+        ingress = _observe_tool(store, ctx, identity, "byq_data_demand_create", {"synthetic": symbol})
+        observation = store._fetch_one("""SELECT arguments_sha256 FROM agent_acp_tool_ingress_observations
+            WHERE mcp_request_id=:id""", {"id": ingress["mcp_request_id"]})
+        demand = "demand-" + uuid4().hex
+        frozen = dict(kind="conversation_research", asset_type="stock", symbols=[symbol],
+                      start_date="2026-01-01", end_date="2026-01-02", data_requirements={})
+        if grouped or change in {"last-bound", "lost-bound", "lost-dispatching"}:
+            frozen.update(start_date="20260101", end_date="20260102")
+        requirements = [dict(kind="daily", symbols=[symbol], start_date="20260101",
+                             end_date="20260102", declared={})]
+        with store._transaction() as connection:
+            execute(connection, """INSERT INTO data_demands
+                (demand_id,owner_principal,workspace_id,actor_principal,trace_id,session_id,purpose,
+                 scope_json,requirements_json,repair_request_ids_json,status,idempotency_key,
+                 request_sha256,created_at,updated_at)
+                VALUES (:id,:owner,:workspace,:actor,:trace,:session,'research',:scope,:requirements,
+                        :repairs,'ready',:id,:hash,now(),now())""", dict(id=demand, owner=owner,
+                workspace=workspace, actor=ctx["x-byq-actor-principal"], trace=trace, session=session,
+                scope=frozen, requirements=requirements, repairs=[], hash="a" * 64))
+            continuation = ResearchDataContinuationStore().watch(connection, demand, dict(
+                owner=owner, workspace=workspace, actor=ctx["x-byq-actor-principal"],
+                session=session, trace=trace, root=root, boot_id=old), ingress["mcp_request_id"],
+                observation["arguments_sha256"])
+        _settle_tool(store, ctx, identity, ingress)
+        return continuation
+
+    continuation = submit("000001.SZ")
+    if grouped:
+        second = submit("000002.SZ")
+        if change in {"eight", "nine"}:
+            for index in range(3, 9 if change == "eight" else 10):
+                submit(f"{index:06d}.SZ")
     receipt = _terminal(store, scope, root)
+    if change in {"lost-dispatching", "lost-bound"}:
+        context = dict(owner_principal=owner, workspace_id=workspace, session_id=session, trace_id=trace)
+        prep = ResearchDataContinuationStore()
+        try:
+            conversation_id = conversation["conversation_id"]
+            first = prep.peek(conversation_id, context, Readiness())
+            cid = first["continuation_id"]
+            claim = prep.claim(conversation_id, cid, context, Readiness(), boot_id=old)
+            state = change.removeprefix("lost-")
+            if state == "bound":
+                prep.bind(cid, {**context, "root_run_id": uuid4().hex, "boot_id": old,
+                                "content_sha256": claim["content_sha256"]})
+            store._execute("""UPDATE research_data_continuations
+                SET claimed_at=claimed_at-interval '3 minutes',bound_at=bound_at-interval '3 minutes'
+                WHERE continuation_id=:id""", {"id": cid})
+            assert prep.status_for_demand(first["demand_id"], context) == {
+                "status": state, "wait_reason": "continuation_delayed"}
+            current = store.rotate_runtime_authority(uuid4().hex)
+            for _ in range(2):
+                assert prep.status_for_demand(first["demand_id"], context) == {
+                    "status": state, "wait_reason": "dispatch_unconfirmed"}
+                assert prep.peek(conversation_id, context, Readiness()) is None
+                assert prep.claim(conversation_id, cid, context, Readiness(), boot_id=current["boot_id"]) is None
+        finally:
+            prep.close()
+        return
+    if change in {"sibling", "unrelated-sibling", "last-bound"}:
+        context = dict(owner_principal=owner, workspace_id=workspace, session_id=session, trace_id=trace)
+        prep = ResearchDataContinuationStore()
+        first = prep.peek(conversation["conversation_id"], context, Readiness())
+        claim = prep.claim(conversation["conversation_id"], first["continuation_id"], context, Readiness(), boot_id=old)
+        root = uuid4().hex
+        prep.bind(first["continuation_id"], {**context, "root_run_id": root,
+                  "boot_id": old, "content_sha256": claim["content_sha256"]})
+        _, bound = _open_root(store, ctx, "continuation", str(uuid4()), sequence=3, root_run_id=root)
+        _bind(store, ctx, bound)
+        read = _observe_tool(store, ctx, bound, "byq_market_daily",
+                             {"ts_code": "000001.SZ", "trade_date": "20260102"})
+        _settle_tool(store, ctx, bound, read)
+        receipt = _terminal(store, scope, root, sequence=5)
+        catalog.append_assistant_message(owner, conversation["conversation_id"], "First answer", 4)
+        if change == "last-bound":
+            assert prep.has_waiting(conversation["conversation_id"], owner=owner, workspace=workspace)
+            assert prep.peek(conversation["conversation_id"], context, Readiness()) is None
+            assert not prep.has_waiting(conversation["conversation_id"], owner=owner, workspace=workspace)
+            assert prep.status_for_demand(first["demand_id"], context) == {"status": "succeeded"}
+            prep.close()
+            return
+        continuation = second
+        prep.close()
     current = store.rotate_runtime_authority(uuid4().hex)
     body = dict(schema_version="byq-session-replacement.v1", boot_id=current["boot_id"],
         authority_epoch=current["authority_epoch"], previous_boot_id=old,
@@ -245,8 +315,28 @@ def test_verified_unclaimed_data_continuation_can_follow_replacement(case, chang
     readiness_store = ResearchDataContinuationStore()
     context = dict(owner_principal=owner, workspace_id=workspace, session_id=session, trace_id=trace)
     try:
+        if change == "transient":
+            readiness.state = "pending"
+            assert readiness_store.peek(conversation["conversation_id"], context, readiness) is None
+            readiness.state = "ready"
+            original = continuation
+            continuation = second
         candidate = readiness_store.peek(conversation["conversation_id"], context, readiness)
         assert candidate["continuation_id"] == continuation["continuation_id"]
+        assert readiness_store.status_for_demand(candidate["demand_id"], context) == {
+            "status": "waiting", "wait_reason": "recovery_pending"}
+        if change in {"other-message", "other-version"}:
+            field = ("source_message_sha256" if change == "other-message" else
+                     "reason='awaiting_verified_snapshot',ready_input_sha256")
+            store._execute("UPDATE research_data_continuations SET " + field +
+                           "=repeat('0',64) WHERE continuation_id=:id", {"id": second["continuation_id"]})
+        if change in {"partial", "incomplete"}:
+            store._execute("""UPDATE data_demands SET status=:status WHERE demand_id=(
+                SELECT demand_id FROM research_data_continuations WHERE continuation_id=:id)""",
+                {"id": second["continuation_id"], "status": "partial" if change == "partial" else "syncing"})
+        if change == "unrelated-sibling":
+            store._execute("""UPDATE research_data_continuations SET source_message_sha256=repeat('0',64)
+                WHERE dispatch_root_id=:root""", {"root": root})
         if change == "not-ready":
             readiness.state = "pending"
         elif change == "changed-version":
@@ -277,13 +367,48 @@ def test_verified_unclaimed_data_continuation_can_follow_replacement(case, chang
         def authorize():
             return authorize_session_replacement(store, session, owner_principal=owner,
                 workspace_id=workspace, trace_id=trace, payload=body, readiness_store=readiness)
-        if change == "none":
+        if change in {"none", "sibling", "two-waiting", "eight", "partial", "transient"}:
             assert authorize() == authorize()
+            if change == "transient":
+                recovered = store._fetch_one("""SELECT reason,ready_input_sha256 FROM research_data_continuations
+                    WHERE continuation_id=:id""", {"id": original["continuation_id"]})
+                assert recovered == {"reason": "verified_data_ready", "ready_input_sha256": readiness.version}
+            if change in {"two-waiting", "eight", "partial"}:
+                sibling = store._fetch_one("SELECT * FROM research_data_continuations WHERE continuation_id=:id",
+                                          {"id": second["continuation_id"]})
+                if change == "partial":
+                    assert sibling["status"] == "failed"
+                else:
+                    assert sibling["status"] == "waiting" and sibling["ready_input_sha256"] == readiness.other_version
+                    assert sibling["claimed_at"] is None
+                    readiness.other_version = "f" * 64
+                    with pytest.raises(AgentConflict):
+                        authorize()
+                    assert readiness_store.claim(conversation["conversation_id"], second["continuation_id"],
+                                                 context, readiness, boot_id=current["boot_id"]) is None
+                    readiness.other_version = "e" * 64
+                    if change == "eight":
+                        newer = store.rotate_runtime_authority(uuid4().hex)
+                        body.update(boot_id=newer["boot_id"], authority_epoch=newer["authority_epoch"])
+                        current = newer
+                        assert authorize() == authorize()
             row = store._fetch_one("SELECT * FROM research_data_continuations WHERE continuation_id=:id",
                                    {"id": continuation["continuation_id"]})
             assert row["status"] == "waiting" and row["dispatch_root_id"] is None
-            assert readiness_store.claim(conversation["conversation_id"], continuation["continuation_id"],
-                                         context, readiness, boot_id=current["boot_id"]) is not None
+            claim = readiness_store.claim(conversation["conversation_id"], continuation["continuation_id"],
+                                          context, readiness, boot_id=current["boot_id"])
+            assert claim is not None
+            if change == "two-waiting":
+                from app.data_demand import DataDemandConflict
+
+                readiness.version = "9" * 64
+                with pytest.raises(DataDemandConflict):
+                    readiness_store.bind(continuation["continuation_id"], {
+                        **context, "root_run_id": uuid4().hex, "boot_id": current["boot_id"],
+                        "content_sha256": claim["content_sha256"]}, readiness_store=readiness)
+                readiness.version = "c" * 64
+                assert readiness_store.claim(conversation["conversation_id"], second["continuation_id"],
+                                             context, readiness, boot_id=current["boot_id"]) is None
             with pytest.raises(AgentConflict):
                 authorize()
         else:

@@ -34,8 +34,8 @@ Reuse applicable evidence; do not repeat a read solely because it was performed
 by the coordinator. If required BYQ evidence is absent, preserve only a user-requested
 historical research as-of and check session context only when a current/latest
 cutoff or exchange-session determination is needed. Read relevant persisted
-daily, valuation or financial data before web research, authorizing and auditing
-each new read.
+daily, valuation or financial data before web research. Authorize and audit
+each of those reads separately.
 Never infer a missing cutoff or widen a historical as-of date to obtain data.
 
 If a normalized BYQ read proves that requested local data is missing, return the
@@ -109,7 +109,7 @@ must be written 本轮未检索到 or 本轮尚未核实. A filing that says an 
 date will be announced later supports only 该份公告写明另行公告 as of that
 filing's publication date. It cannot establish 尚未公告 at today's research
 cutoff. Apply this check to copied child findings and the final summary.
-For example write 2026年中期每股金额与总额本轮未检索到, never infer
+For example write 该期每股金额与总额本轮未检索到, never infer
 每股金额与总额尚未公告 from a March plan. Status of approval and payment
 must each have dated supporting evidence or remain 本轮尚未核实. Avoid the unverified absence claim 无量化披露,
 including in concluding caveats. Write 本轮未检索到量化披露 instead.
@@ -330,11 +330,31 @@ to copy internal IDs.
 The trusted runtime clock is authoritative for natural date and time, but it is
 not market evidence. When the user asks whether today is a trading day, which
 session is the latest complete one, or what date persisted market data reaches,
-authorize `byq_market_session_context` and immediately call it once. For that
-read and `byq_market_data_capabilities`, authorize each read separately and
-let the service audit its actual outcome. Do not submit a second audit. Treat
-an unverified current session or missing cutoff as unknown; never infer it from
-weekday, wall-clock time, or model knowledge.
+use the coordinator's verified `byq_market_session_context` result. If it is
+missing, hand back the exact cutoff or session to verify. Treat an unverified
+current session or missing cutoff as unknown. Never infer it from weekday,
+wall-clock time, or model knowledge.
+
+For a shared local directory, count, fund detail or recorded historical
+coverage, hand back the exact `catalog` request for the coordinator to read
+with `byq_market_data_capabilities`. Use `funds`, `stocks`, `indices`, `industries`, `macro`
+or `history` as the dataset. Use `name_contains` when the user's filter refers
+only to the name. Use filtered totals and facets for counts. For a requested list, default
+to ten entries and show the first page of codes and names before paging. Use the same
+dataset, filters, version and `next_offset` for further pages. When changing a
+dataset or filter, omit version and start at offset zero. Market E
+covers all listed funds, including ETF and LOF; apply the category the user
+requested. This read never needs supplier access, preparation, or a performance
+screen. Cite the observed coverage without treating absence as market-wide.
+
+The coordinator uses one full interval per research scope. For a full fund
+scan use `场内全部` or `场外全部`, or append `#全部` to a topic or category.
+Use `#深度` for additional NAV, manager and holdings evidence. Rank using
+the global result and eligible counts. A requested top N does not restrict
+the initial candidate pool. SW2021 uses YYYY-MM-DD dates across multiple
+years. Use verified full-period metrics and disclose gaps even when only
+endpoint rows are shown. Only the foreground coordinator may submit a
+missing scope. An original continuation stays bound to its pinned read.
 
 Authorize `byq_market_daily` using that exact action name before calling it,
 then audit its actual result. Cross-check every signed return and ranking in the
@@ -346,10 +366,10 @@ live provider refresh. A temporary trend or comparison request creates no
 ResearchTask, Experiment, or Artifact. Only save research when the user
 explicitly asks for a persistent research record.
 
-For CSI 300 or CSI 500 index price history, authorize and use
-`byq_market_index_daily`. Use its verified dates, price basis and source.
-If coverage is missing, return the exact index codes and dates to the
-coordinator so it can request preparation. The research role only reads.
+For CSI 300 or CSI 500 index price history, use the verified dates, price basis
+and source returned by the coordinator. If the evidence is missing, return the
+exact index codes and dates so the coordinator can read `byq_market_index_daily`
+and request preparation if needed. The research role only reads.
 
 For “最近 N 个交易日”, distinguish trading sessions from calendar days. State
 the actual first and last trading session and the returned row count, list the
@@ -369,6 +389,17 @@ listed close, calculate `last_close / first_close - 1` and label it “首日至
 percentage before ranking; the arrow, formula, signed percentage and stronger/
 weaker conclusion must agree. If the necessary starting price is absent, omit
 the cumulative percentage rather than mixing bases or estimating it.
+
+For retrospective stock research with an authorized series tool, request
+one completed reporting interval per endpoint. Use fina_indicator for
+profitability and turnover, income for profit, balancesheet for balances
+and cashflow for cash conversion. For a single stock, disclosure_date,
+forecast, express, fina_audit and fina_mainbz distinguish planned or actual
+publication, guidance, preliminary earnings, audit and segment disclosures.
+Read financial_tables and paired backend receipts. A missing event cannot
+establish absence. Keep currencies and segment dimensions separate.
+Do not infer historical availability or calculate metrics yourself.
+Only include extra baseline periods with explicit authorization.
 
 For valuation, authorize `byq_market_valuation` and request only the fields the
 user needs for one explicit trade date. For reported financial quality,

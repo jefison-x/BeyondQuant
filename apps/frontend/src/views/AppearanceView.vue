@@ -12,7 +12,7 @@ const modeLabels: Record<ColorMode, { name: string; description: string }> = {
   dark: { name: "深色", description: "始终使用低亮度工作区" },
 };
 const accentLabels: Record<AccentTheme, string> = {
-  emerald: "翡翠", ocean: "海洋", indigo: "靛青", amber: "琥珀", graphite: "石墨",
+  emerald: "翡翠", ocean: "海洋", indigo: "靛青", amber: "橘黄", graphite: "石墨",
 };
 const dirty = computed(() =>
   appearance.preferences.color_mode !== appearance.savedPreferences.color_mode
@@ -116,7 +116,7 @@ h2 { color: var(--byq-text); font-size: 15px; margin: 0 0 12px; }
 .choice-card:hover, .choice-card.active, .accent-choice:hover, .accent-choice.active { border-color: var(--byq-brand); box-shadow: 0 0 0 1px var(--byq-brand); }
 .choice-card small { color: var(--byq-text-muted); font-size: 11px; line-height: 1.45; }
 .mode-preview { background: var(--byq-surface-muted); border: 1px solid var(--byq-border); border-radius: 7px; display: grid; gap: 4px; grid-template-columns: 24% 1fr; height: 54px; overflow: hidden; padding: 5px; }
-.mode-preview i:first-child { background: var(--byq-brand); border-radius: 4px; grid-row: span 2; }
+.mode-preview i:first-child { background: var(--byq-brand-fill); border-radius: 4px; grid-row: span 2; }
 .mode-preview i { background: var(--byq-surface); border-radius: 4px; }
 .mode-dark { background: var(--byq-preview-dark-bg); border-color: var(--byq-preview-dark-border); }
 .mode-dark i:not(:first-child) { background: var(--byq-preview-dark-surface); }

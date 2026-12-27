@@ -144,6 +144,81 @@ describe("AgentView", () => {
     wrapper.unmount();
   });
 
+  async function mountConnectionFailure(code = "model-initial-connection-failed") {
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as any;
+    const event = { trace_id: "trace-1", session_id: "session-1", source: "runtime-adapter",
+      timestamp: "2026-08-28T00:00:02Z" };
+    view.handleEvent({ ...event, sequence: 1, kind: "session.started", payload: { run_id: "run-1" } }, 1);
+    view.handleEvent({ ...event, sequence: 2, kind: "session.failed",
+      payload: { run_id: "run-1", code, retryable: false } }, 1);
+    getAgentRetryDraft.mockResolvedValue({ terminal_sequence: 2, content: "已有问题" });
+    await flushPromises();
+    return { wrapper, view, event };
+  }
+
+  it("confirms and revalidates the original question in this session before a single retry", async () => {
+    const { wrapper } = await mountConnectionFailure();
+    const confirm = vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never);
+    try {
+      expect(submitTurn).not.toHaveBeenCalled();
+      const button = wrapper.get('[data-testid="retry-in-session"]');
+      await Promise.all([button.trigger("click"), button.trigger("click")]);
+      await flushPromises();
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0][0]).toContain("已有问题");
+      expect(getAgentRetryDraft).toHaveBeenCalledTimes(2);
+      expect(resumeSession).toHaveBeenCalledTimes(1);
+      expect(submitTurn).toHaveBeenCalledTimes(1);
+      expect(submitTurn).toHaveBeenCalledWith("session-1", "已有问题", "", 2);
+      expect(createAgentSession).not.toHaveBeenCalled();
+      expect(wrapper.find('[data-testid="retry-in-session"]').exists()).toBe(false);
+    } finally { confirm.mockRestore(); wrapper.unmount(); }
+  });
+
+  it.each([true, false])("prevents repeated submits and rolls back only a known rejection (%s)", async rejected => {
+    const { wrapper } = await mountConnectionFailure();
+    const confirm = vi.spyOn(ElMessageBox, "confirm").mockResolvedValue("confirm" as never);
+    submitTurn.mockRejectedValueOnce(rejected
+      ? new AgentRequestError("已过期", 409, "agent_retry_draft_unavailable")
+      : new AgentRequestError("回执未知", 502, "prompt_outcome_unknown"));
+    try {
+      await wrapper.get('[data-testid="retry-in-session"]').trigger("click");
+      await flushPromises();
+      expect(submitTurn).toHaveBeenCalledTimes(1);
+      expect(useAgentStore().messages.filter(item => item.role === "user")).toHaveLength(rejected ? 1 : 2);
+      expect(wrapper.find('[data-testid="retry-in-session"]').exists()).toBe(false);
+    } finally { confirm.mockRestore(); wrapper.unmount(); }
+  });
+
+  it.each(["cancel", "stale", "switch", "changed", "busy"])("blocks an unsafe retry on %s", async (mode) => {
+    const { wrapper, view, event } = await mountConnectionFailure();
+    const confirm = vi.spyOn(ElMessageBox, "confirm").mockImplementation(async () => {
+      if (mode === "cancel") throw "cancel";
+      if (mode === "stale") view.handleEvent({ ...event, sequence: 3, kind: "session.started", payload: { run_id: "later" } }, 1);
+      if (mode === "switch") view.startNewSession();
+      if (mode === "changed") getAgentRetryDraft.mockResolvedValue({ terminal_sequence: 2, content: "不同的问题" });
+      if (mode === "busy") view.prompt = "新草稿";
+      return "confirm" as never;
+    });
+    try {
+      await wrapper.get('[data-testid="retry-in-session"]').trigger("click");
+      await flushPromises();
+      expect(submitTurn).not.toHaveBeenCalled();
+      expect(resumeSession).not.toHaveBeenCalled();
+      if (mode === "busy") expect(view.prompt).toBe("新草稿");
+    } finally { confirm.mockRestore(); wrapper.unmount(); }
+  });
+
+  it.each(["model-connection-failed", "model-balance-insufficient", "model-service-unavailable",
+    "model-service-rate-limited", "runtime-transport-failed"])("never offers same-session retry for %s", async code => {
+    const { wrapper } = await mountConnectionFailure(code);
+    expect(wrapper.find('[data-testid="retry-in-session"]').exists()).toBe(false);
+    expect(submitTurn).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
   it("prepares a fresh draft from a confirmed provider failure without submitting", async () => {
     const now = "2026-11-23T00:00:00Z";
     getAgentSession.mockResolvedValue({
@@ -660,6 +735,19 @@ describe("AgentView", () => {
     expect(resumeSession).not.toHaveBeenCalled();
     expect(submitTurn).toHaveBeenLastCalledWith("session-1", "第二次明确指令", "");
     expect(wrapper.text()).not.toContain("请新建会话继续");
+    wrapper.unmount();
+  });
+
+  it.each([true, false])("restores trimmed table boundaries with trace %s", async (trace) => {
+    const wrapper = shallowMount(AgentView, { global: { plugins: [ElementPlus] } });
+    await flushPromises();
+    const view = wrapper.vm as unknown as { replayMessages: (m: unknown[], e: unknown[]) => { text: string }[] };
+    const rows = ["| Q1 | 10 |", "| Q2 | 20 |"];
+    const messages = rows.map((content, i) => ({ content, message_id: String(i), role: "assistant",
+      sequence: i + 1, workflow_sequence: i + 2, created_at: "2026-08-28T00:00:02Z" }));
+    const events = [{ sequence: 1, kind: "session.started", payload: { run_id: "one" } },
+      ...(trace ? [{ sequence: 3, kind: "agent.output.delta", payload: { delta: "\n" + rows[1] } }] : [])];
+    expect(view.replayMessages(messages, events).map(m => m.text)).toEqual([rows.join("\n")]);
     wrapper.unmount();
   });
 

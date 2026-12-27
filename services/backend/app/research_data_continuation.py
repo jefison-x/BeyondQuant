@@ -18,14 +18,16 @@ from .data_demand import DataDemandConflict, DataDemandNotFound, DataDemandPersi
 from .db import PgStoreMixin, execute, fetch_one
 from .domain_call_admission import (
     _FUND_NAV_TOOL, _INDEX_HISTORY_TOOL, _INDUSTRY_RESEARCH_TOOL,
-    _canonical_acp_arguments, _require_research_continuation_arguments,
+    _canonical_acp_arguments, _require_research_continuation_arguments, _verified_series_requirement,
 )
 
-from .fund_event_research import DIVIDEND_KIND, FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, HOLDINGS_KIND, SPLIT_KIND
-from .fund_research import ETF_PRICE_SHARE_KIND, ETF_SYMBOL, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
+from .fund_event_research import FUND_EVENT_SYMBOLS, DIVIDEND_KIND, FUND_EVENT_DISCLOSURES, FUND_EVENT_KINDS, HOLDINGS_KIND, SPLIT_KIND
+from .fund_research import ETF_PRICE_SHARE_KIND, FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 from .macro_releases import MACRO_KIND, MACRO_TOOL
+from .market_series import SERIES_TOOL
+from .data_center import verify_series_snapshot
 from .user_auth import research_sync_groups
-from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS, SW2021_SYMBOL
+from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KINDS
 
 
 _ROOT = re.compile(r"^[0-9a-f]{32}$")
@@ -154,21 +156,78 @@ class ResearchDataContinuationStore(PgStoreMixin):
         }, separators=(",", ":"))
         start = (
             "继续回答本会话中原用户问题。续研是新一轮执行，第一步调用 byq_agent_run_start，"
-            f"参数为 {registration}。等待注册成功，后续授权使用此次返回的 run_id。"
+            f"参数为 {registration}。等待注册成功。"
             "不要复用前一轮的 run_id，也不要传 parent_run_id。"
         )
+        direct_read = start + "本轮指定读取由 MCP 逐次授权和审计。"
+        if scope.get("asset_type") == "series":
+            requirement = _verified_series_requirement(scope)
+            args = {key: requirement[key] for key in ("endpoint", "symbol", "start_date", "end_date")}
+            args["data_version"] = data_version
+            from .series_history import FINANCE, FLOW_FIELDS
+            from .fund_study import STUDIES
+            if args["endpoint"] in STUDIES:
+                return (direct_read + f"只调用一次 {SERIES_TOOL}，精确参数为 {json.dumps(args)}。"
+                        "仅解读绑定版本后台表格、样本范围及缺口。不可另取基期、换标的、重算或用名称猜指数。"
+                        "基准库和跟踪关系是当前观测。申报不代表发行，状态日与上报日分开。"
+                        "经理区间表现并非个人贡献，管理人仅限已核验样本。")
+            if args["endpoint"] in FLOW_FIELDS:
+                return (direct_read + f"只调用一次 {SERIES_TOOL}，精确参数为 {json.dumps(args)}。"
+                        "仅解读本次绑定版本的 analysis.financial_tables、notes 和完整性，禁止自行计算、"
+                        "换表、重试、传 compare_version 或新增补数。无记录不代表没有事件。"
+                        "可结合原题已核验的其他证据定性分析，区分时点和口径，不得归因或推断未核验结果。")
+
+            if args["endpoint"] in FINANCE and args["symbol"] != "ALL":
+                return (direct_read + f"只调用一次 {SERIES_TOOL}，精确参数为 {json.dumps(args)}。"
+                        "本轮为封存续研，只能读取上述版本。后台自动匹配同一原问题已核验的财务回执。"
+                        "只解读 analysis.financial_tables 和已返回的 analysis.comparison，不得传 compare_version、"
+                        "换表、重试、补数或自行计算。若无配对结果，说明仅核验了当前表，不推断服务故障。"
+                        "区分报告期、公告日、修订和缺口。")
+            if args["endpoint"] == "fund_screen" and (
+                    args["symbol"] in {"场内全部", "场外全部"} or args["symbol"].endswith(("#全部", "#深度"))):
+                return (direct_read + f"调用 {SERIES_TOOL}，精确参数 {json.dumps(args, ensure_ascii=False)}。"
+                        "按 analysis 和 integrity 的全量统计回答，列清单分母、"
+                        "实际可比数、排除数与原因，核对区间、收益、风险、排序依据和单位。仅在有效样本内排名。"
+                        "明细为分页，不能当作全部候选。区分场内未复权价格和复权净值，不杜撰持仓或经理。"
+                        "区分生命周期不合格与行情不足，当前目录非历史存续证明。只读原版本，不新建补数。")
+            if args["endpoint"] == "fund_screen":
+                return (direct_read + f"调用 {SERIES_TOOL}，精确参数 {json.dumps(args, ensure_ascii=False)}。"
+                        "仅依据本次版本的候选和原问题回答，按本次证据写明目录来源（本地或供应商）、市场、初筛及去重数量、"
+                        "实际核验的候选位次、数量和不足。注明顺序依据和缺口，仅合并同一排序版本的批次。"
+                        "若候选数量或历史分段工作量少于请求，说明实际范围。若有后续批次并且原问题仍需更多样本，可告知后续范围。本轮只复读精确回执，不新建补数申请。"
+                        "若本批无候选，按回执区分零匹配与位次超出候选数。场内另列未复权首末收盘价及变动，勿混同净值收益。"
+                        "比较任职时间、已公告复权净值收益、最大回撤、观测波动和持仓披露日与集中度。"
+                        "任职仅为供应商记录，离任可能未更新，不断言现任、共管或个人收益。集中度不是个股稳健证据，分母是股票市值。"
+                        "证据允许时给出有条件的选择及取舍，不宣称全市场最优。不另行补数或检索。")
+            return (
+                direct_read + f"调用 {SERIES_TOOL}，精确参数为 {json.dumps(args)}。"
+                "ALL 须披露报告期末生命周期筛选及样本缺口，不得当作当时可见。仅当标的为 ALL 且用户指定筛选时，读取中另加 screen 对象，按用户指定字段 field、上下界 min/max、升序 ascending、数量 limit 筛选。"
+                "个股财务按报告期统计，区分公告日与报告期、最新修订与时点数据。按年报同期比较，未结束年度不能视为全年。"
+                "优先使用 analysis 的全区间统计，报告缺口。仅用户要求时按本次 integrity.segment_count 报告逻辑分段数。仅在用户需要逐行明细时按 next_offset 翻页。"
+                "只按实际返回的标的、日期、数值、单位和缺口回答原问题。不能把单页当全部数据。未核实完整性时只描述实际观测。"
+                "没有核验发布日期时不声称当时可见，不单凭复权因子认定拆分，不将份额变化视为资金流。"
+                "不得扩大范围、再次补数或猜测标的名称。"
+            )
         if scope.get("asset_type") == "macro":
             day = scope["as_of_date"]
             arguments = json.dumps({"as_of_date": f"{day[:4]}-{day[4:6]}-{day[6:]}", "data_version": data_version})
             return (
-                start + f"授权并调用 {MACRO_TOOL}（resource_type 为 market_data，resource_id 为 CN_MACRO），"
-                f"使用精确参数 {arguments}。按原截止日报告各指标的已发布数值、来源和修订阶段，"
+                direct_read + f"调用 {MACRO_TOOL}，精确参数 {arguments}。"
+                "按原截止日报告各指标的已发布数值、来源和修订阶段，"
                 "明确列出不可见的指标。版本可引用前十二位，不得扩大范围或再次补数。"
             )
         if scope.get("asset_type") == "fund":
-            symbol = scope["symbols"][0]
-            kind = scope.get("capability_id") or (ETF_PRICE_SHARE_KIND if symbol == ETF_SYMBOL else FUND_NAV_KIND)
-            arguments = {"scope_kind": kind, "data_version": data_version}
+            symbols = scope.get("symbols")
+            if "capability_id" in scope:
+                kind = scope["capability_id"]
+                if not isinstance(kind, str) or kind not in FUND_EVENT_SYMBOLS or symbols != [FUND_EVENT_SYMBOLS[kind]]:
+                    raise ValueError("fund event continuation scope mismatch")
+            else:
+                kind = next((key for key, symbol in FUND_RESEARCH_SYMBOLS.items() if symbols == [symbol]), None)
+                if kind is None:
+                    raise ValueError("fund continuation scope mismatch")
+            symbol = symbols[0]
+            arguments = {"scope_kind": kind, "symbol": symbol, "data_version": data_version}
             date_fields = ("start_date", "end_date")
             if kind == FUND_NAV_KIND or kind in FUND_EVENT_DISCLOSURES:
                 date_fields += ("as_of_date",)
@@ -189,9 +248,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 FUND_NAV_KIND: "核对公告截止日、可见观测数、收益和最大回撤。",
             }[kind]
             return (
-                start + "调用 byq_agent_authorize，action 填 byq_market_fund_research，"
-                f"resource_type 填 market_data，resource_id 填 {symbol}。"
-                f"然后使用该只读工具和精确参数 {serialized} 复读已核验数据。"
+                direct_read + f"调用 {_FUND_NAV_TOOL}，以精确参数 {serialized} 复读已核验数据。"
                 + checks + "回答原问题并引用实际数据版本。"
                 "若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
             )
@@ -206,19 +263,31 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     arguments["industry_code"] = scope["industry_code"]
                 checks = (
                     "按基期有效成分核对纳入日含、剔除日不含的边界。成分收益采用复权收盘收益，"
-                    "上涨比例以参与家数为分母。披露历史成分缺口、参与与排除人数和原因。"
+                    "上涨比例以参与家数为分母。披露参与和排除人数及原因。"
+                    "按 cohort_basis 区分原始和有效。新版分别报 raw_base_members、ineligible_at_base、"
+                    "base_members、excluded 和 participants，参与率以有效成员为分母，新增退出只比较两端有效名单。"
+                    "未上市不参与基期，不要重复扣减。旧版原始名单不得声称为有效。"
+                    "历史分区为空只表示未返回历史退出记录，完整性未核实，不能断言漏数或没有变动。"
+                    "有记录也不证明完整。区分 confirmed_missing_inputs、上市退市等资格冲突与请求失败。"
+                    "仅据本次返回的核验结果说明影响，不从汇总猜测个股。"
                 )
             else:
                 arguments["fields"] = scope["fields"]
                 checks = (
-                    "只用已返回的字段和实际交易日，核对申万一级行业及三只宽基的同收盘基期。"
+                    "长区间按全期汇总核对实际交易日、分段数和缺口，首尾明细不能用于推算全期风险。只用已返回的字段和实际交易日，核对申万一级行业及三只宽基的同收盘基期。"
                     "计算收盘涨跌幅时使用期末收盘除以基期收盘减一。行业成交额单位为万元。"
+                    "优先引用 comparison_metrics 的百分数，不重复乘100。window_return 为全区间，"
+                    "latest_first_close_return 以末周首日收盘为基期，previous_last_close_return 以上周末收盘为基期，"
+                    "末列为窗口内末周相对前周日均成交额变化。区分各基期并标出日期。"
+                    "只有对应基期 above_all_three_benchmarks 列出的行业才跑赢全部三只宽基（按展示精度），"
+                    "不得仅凭宽基下跌推断跑赢或从行业广度推断权重股贡献。禁止因指数与中位数差异宣称权重股驱动、收益集中或分布偏斜。"
+                    "不同长度比较用日均值。金额只引用 comparison_metrics.turnover 的亿元值，禁止改标万元；"
+                    "没有该字段时不报换算金额。按全部条件逐行业核对全样本后才能称唯一或给出排名，"
+                    "否则只列已核验的例子。没有成员广度回执时明确说明，不能从指数推断上涨家数。"
                 )
             serialized = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             return (
-                start + f"调用 byq_agent_authorize，action 填 {_INDUSTRY_RESEARCH_TOOL}，"
-                f"resource_type 填 market_data，resource_id 填 {SW2021_SYMBOL}。"
-                f"然后使用该只读工具和精确参数 {serialized} 复读核验数据。"
+                direct_read + f"调用 {_INDUSTRY_RESEARCH_TOOL}，以精确参数 {serialized} 复读核验数据。"
                 + checks + "回答原问题。直接复制工具返回的完整 data_version 一次。"
                 "涨跌幅保留两位小数。若数据版本已变或读取失败，说明影响。不得扩大范围、再次补数或修改业务资产。"
             )
@@ -243,9 +312,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 "描述走势顺序或最大回撤前，先读取能支持结论的按日序列。"
             )
             return (
-                start
-                + "调用 byq_agent_authorize，action 填 byq_market_index_daily，可省略资源类型和资源标识，"
-                f"然后使用该只读工具重新读取已核验数据，参数为 {serialized}。"
+                direct_read + f"调用 {_INDEX_HISTORY_TOOL}，以精确参数 {serialized} 复读已核验数据。"
                 + interpretation
                 + "需要明细时用 offset 和 limit 翻页，"
                 "其他参数保持一致。如版本变化、读取失败或仍缺数据，说明对结论的影响。"
@@ -274,7 +341,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
         content = (
             start + "原问题与此前对话已在上下文中，不要替换或扩展问题。"
             f"数据中心已持久化核验以下范围：{serialized}。本轮可用只读工具为：{read_plan}。"
-            "工具所涉证券只能从上方 symbols 中选择。调用每种工具前，先通过 byq_agent_authorize"
+            "工具所涉证券只能从上方 symbols 中选择。使用本轮返回的 run_id。调用每种工具前，先通过 byq_agent_authorize"
             "使用 action=工具名、resource_type=market_data、resource_id=单个证券代码分别授权，读取后通过 byq_agent_audit"
             "记录对应工具及结果。不得调用上述清单之外的数据工具。"
             "直接回答原问题，不罗列无关指标。单只沪深 A 股的日线收盘价用元表示，在数值后标明单位。股票按股计价，只写一次价格，不得使用基金的每份或元/份。"
@@ -289,12 +356,22 @@ class ResearchDataContinuationStore(PgStoreMixin):
         return content
 
     @staticmethod
-    def _assess_ready(row, readiness_store) -> str | None:
+    def _assess_ready(row, readiness_store, *, connection=None, series_version=None) -> str | None:
         scope = row.get("scope_json")
         requirements = row.get("requirements_json")
         if (not isinstance(scope, dict) or scope.get("kind") != "conversation_research"
                 or not isinstance(requirements, list) or not 1 <= len(requirements) <= 16):
             return None
+        if scope.get("asset_type") == "series":
+            try:
+                requirement = _verified_series_requirement(scope)
+            except (TypeError, ValueError):
+                return None
+            if (requirements != [requirement] or connection is None or not isinstance(series_version, str)
+                    or not _SHA256.fullmatch(series_version)
+                    or row.get("ready_input_sha256") not in (None, series_version)):
+                return None
+            return verify_series_snapshot(connection, requirement, series_version)
         if scope.get("asset_type") == "macro":
             if (len(requirements) != 1 or not isinstance(requirements[0], dict)
                     or requirements[0].get("kind") != MACRO_KIND):
@@ -437,7 +514,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                   AND EXISTS (SELECT 1 FROM agent_runtime_authority_current a
                     WHERE a.authority_key='current' AND a.boot_id=:boot_id)""", params)
             if ingress is None:
-                raise DataDemandConflict("指数行情读取没有匹配的当前会话授权。")
+                raise DataDemandConflict("行情读取没有匹配的当前会话授权。")
             continuation = fetch_one(connection, """SELECT * FROM research_data_continuations
                 WHERE dispatch_root_id=:root FOR SHARE""", params)
             if foreground_tool is not None:
@@ -457,6 +534,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     or not ((foreground_tool is None and asset_type == "index")
                             or (foreground_tool == _FUND_NAV_TOOL and asset_type == "fund")
                             or (foreground_tool == _INDUSTRY_RESEARCH_TOOL and asset_type == "industry")
+                            or (foreground_tool == SERIES_TOOL and asset_type == "series")
                             or (foreground_tool == MACRO_TOOL and asset_type == "macro"))):
                 raise DataDemandConflict("该续研授权未绑定此行情范围。")
             version = continuation["ready_input_sha256"]
@@ -547,6 +625,18 @@ class ResearchDataContinuationStore(PgStoreMixin):
         })
         return {"continuation_id": continuation_id, "status": "waiting"}
 
+    def live_observer_boot(self, conversation_id: str, context: dict[str, str]) -> str | None:
+        """An accepted, unfinished root may have lost its Gateway event consumer."""
+        row = self._fetch_one("""SELECT r.dispatch_boot_id FROM research_data_continuations r
+            JOIN agent_runtime_authority_current a ON a.authority_key='current' AND a.boot_id=r.dispatch_boot_id
+            WHERE r.conversation_id=:conversation AND r.owner_principal=:owner_principal
+              AND r.workspace_id=:workspace_id AND r.session_id=:session_id AND r.trace_id=:trace_id
+              AND r.status='bound' AND r.dispatch_root_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM agent_runtime_turns t
+                  WHERE t.root_run_id=r.dispatch_root_id AND t.authority_status='closed') LIMIT 1""",
+            {**context, "conversation": conversation_id})
+        return row["dispatch_boot_id"] if row else None
+
     def has_waiting(self, conversation_id: str, *, owner: str, workspace: str) -> bool:
         row = self._fetch_one("""SELECT 1 AS present FROM research_data_continuations r
             JOIN product_conversations c ON c.conversation_id=r.conversation_id
@@ -554,7 +644,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
             JOIN workspaces w ON w.workspace_id=r.workspace_id AND w.owner_user_id=u.user_id
             JOIN workspace_memberships m ON m.workspace_id=w.workspace_id AND m.user_id=u.user_id
             WHERE r.conversation_id=:conversation AND r.owner_principal=:owner AND r.workspace_id=:workspace
-              AND r.status='waiting' AND c.status='active' AND u.status='active' AND w.status='active'
+              AND r.status IN ('waiting','bound') AND c.status='active' AND u.status='active' AND w.status='active'
               AND m.status='active' AND m.role='owner'
               AND (u.research_sync_groups IS NULL OR jsonb_exists(u.research_sync_groups,'research')) LIMIT 1""", {
             "conversation": conversation_id, "owner": owner, "workspace": workspace,
@@ -571,8 +661,76 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 i.status AS observation_status,i.settlement_json AS observation_settlement
             FROM research_data_continuations r
             JOIN agent_acp_tool_ingress_observations i ON i.mcp_request_id=r.source_observation_id
+            JOIN data_demands d ON d.demand_id=r.demand_id
             WHERE r.conversation_id=:conversation AND r.owner_principal=:owner AND r.workspace_id=:workspace
-              AND r.session_id=:session AND r.trace_id=:trace""" + suffix + " ORDER BY r.created_at,r.continuation_id LIMIT 1 FOR UPDATE OF r", params)
+              AND r.session_id=:session AND r.trace_id=:trace""" + suffix + """
+            ORDER BY CASE WHEN d.status='ready' THEN 0
+                          WHEN d.status IN ('failed','partial','cancelled') THEN 1 ELSE 2 END,
+                CASE WHEN r.reason='awaiting_verified_snapshot' THEN 1 ELSE 0 END,
+                CASE WHEN r.reason='awaiting_verified_snapshot' THEN r.updated_at ELSE r.created_at END,
+                r.continuation_id LIMIT 1 FOR UPDATE OF r""", params)
+
+    def _group(self, connection, row):
+        """Serialize only sibling receipts for the same accepted question.
+
+        The conversation lock is already held. A posted prompt with no exact
+        terminal proof blocks the next prompt, even after a process restart.
+        The prior root is a Runtime readiness fence, never a new read grant.
+        """
+        siblings = execute(connection, """SELECT r.*, d.status AS demand_status,
+                t.terminal_sequence AS prior_sequence
+            FROM research_data_continuations r
+            JOIN data_demands d ON d.demand_id=r.demand_id
+            LEFT JOIN agent_runtime_turns t ON t.root_run_id=r.dispatch_root_id
+              AND t.owner_principal=r.owner_principal AND t.workspace_id=r.workspace_id
+              AND t.session_id=r.session_id AND t.trace_id=r.trace_id
+              AND t.authority_boot_id=r.dispatch_boot_id AND t.authority_status='closed'
+              AND t.status IN ('completed','failed','cancelled','interrupted')
+              AND t.terminal_event_sha256 IS NOT NULL AND t.terminal_unknown_claim_count=0
+            WHERE r.conversation_id=:conversation_id AND r.workspace_id=:workspace_id
+              AND r.owner_principal=:owner_principal AND r.session_id=:session_id AND r.trace_id=:trace_id
+              AND r.source_root_id=:source_root_id AND r.source_boot_id=:source_boot_id
+              AND r.source_message_id=:source_message_id AND r.source_message_sequence=:source_message_sequence
+              AND r.source_message_sha256=:source_message_sha256 AND r.continuation_id<>:continuation_id
+            ORDER BY t.terminal_sequence NULLS LAST FOR UPDATE OF r""", row)
+        if not siblings:
+            return {}
+        done = pending = 0
+        previous = None
+        for sibling in siblings:
+            if sibling["status"] == "dispatching":
+                return None
+            if sibling["dispatch_root_id"] is not None:
+                if sibling["prior_sequence"] is None:
+                    return None
+                previous = sibling["dispatch_root_id"]
+            if sibling["status"] == "bound":
+                sibling = self._bound_outcome(connection, sibling)
+                if sibling["status"] == "bound":
+                    return None
+            if sibling["status"] == "succeeded":
+                done += 1
+            elif (sibling["status"] == "waiting"
+                  and sibling["demand_status"] not in {"failed", "partial", "cancelled"}):
+                pending += 1
+        count = len(siblings)
+        unavailable = count - done - pending
+        note = (f"同一问题共{count + 1}组，除本组外已核验回答{done}组，待复核{pending}组，不可用{unavailable}组。"
+                "本次只读本组。")
+        if done:
+            note += ("综合本组与原问题后可见的已核验回答，标清前轮来源，不跨范围推断。"
+                     "上下文不足或日期、口径不齐时不得强行比较。")
+        if unavailable or pending:
+            note += "先给可核验的阶段分析，明确缺口及影响，不承诺全部成功。"
+        else:
+            note += "给出原问题的综合分析。"
+        return {"note": note, **({"predecessor_root_id": previous} if previous else {})}
+
+    @staticmethod
+    def _with_group(result, group):
+        if "predecessor_root_id" in group:
+            result["predecessor_root_id"] = group["predecessor_root_id"]
+        return result
 
     def _cancel_row(self, connection, row, reason: str) -> None:
         execute(connection, """UPDATE research_data_continuations SET status='cancelled',reason=:reason,updated_at=now()
@@ -580,11 +738,26 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "reason": reason, "id": row["continuation_id"],
         })
 
+    @staticmethod
+    def _pin_ready(connection, row, version):
+        return fetch_one(connection, """UPDATE research_data_continuations SET ready_input_sha256=:hash,
+            reason='verified_data_ready',updated_at=now() WHERE continuation_id=:id AND status='waiting'
+            AND (ready_input_sha256 IS NULL OR ready_input_sha256=:hash) RETURNING *""",
+            {"hash": version, "id": row["continuation_id"]})
+
     def peek(self, conversation_id: str, context: dict[str, str], readiness_store) -> dict[str, object] | None:
         with self._transaction() as connection:
             self._require_active_conversation(connection, conversation_id, context)
             row = self._candidate(connection, conversation_id, None, context)
             if row is None:
+                # The final answer may already have been persisted before a
+                # restart. Reconcile it without needing another user request.
+                for bound in execute(connection, """SELECT * FROM research_data_continuations
+                        WHERE conversation_id=:conversation AND owner_principal=:owner_principal
+                          AND workspace_id=:workspace_id AND session_id=:session_id AND trace_id=:trace_id
+                          AND status='bound' ORDER BY continuation_id FOR UPDATE""",
+                        {**context, "conversation": conversation_id}):
+                    self._bound_outcome(connection, bound)
                 return None
             if not self._auto_continue_enabled(connection, context["owner_principal"]):
                 self._cancel_row(connection, row, "auto_continue_disabled")
@@ -598,7 +771,8 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 if source is not None and (source["status"] != "active" or source["authority_status"] != "active"):
                     self._cancel_row(connection, row, "source_root_not_settled")
                 return None
-            demand = fetch_one(connection, """SELECT scope_json,requirements_json,status FROM data_demands
+            demand = fetch_one(connection, """SELECT scope_json,requirements_json,status,
+                progress_json->>'series_data_version' AS series_version FROM data_demands
                 WHERE demand_id=:demand AND owner_principal=:owner AND workspace_id=:workspace
                   AND session_id=:session""", {"demand": row["demand_id"], "owner": context["owner_principal"],
                 "workspace": context["workspace_id"], "session": context["session_id"]})
@@ -616,17 +790,21 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 return None
             if demand["status"] != "ready":
                 return None
-            ready_input_sha256 = self._assess_ready(row, readiness_store)
-            if ready_input_sha256 is None:
+            ready_input_sha256 = self._assess_ready(
+                row, readiness_store, connection=connection, series_version=demand.get("series_version"),
+            )
+            if ready_input_sha256 is None or row.get("ready_input_sha256") not in (None, ready_input_sha256):
+                # A missing or changed snapshot must not starve valid siblings.
+                execute(connection, """UPDATE research_data_continuations
+                    SET reason='awaiting_verified_snapshot',updated_at=now()
+                    WHERE continuation_id=:id AND status='waiting'""", {"id": row["continuation_id"]})
                 return None
-            if row.get("ready_input_sha256") != ready_input_sha256:
-                execute(connection, """UPDATE research_data_continuations SET ready_input_sha256=:hash,
-                    reason='verified_data_ready',updated_at=now() WHERE continuation_id=:id AND status='waiting'""", {
-                    "hash": ready_input_sha256, "id": row["continuation_id"],
-                })
-                row["ready_input_sha256"] = ready_input_sha256
-                row["reason"] = "verified_data_ready"
-            return self._public(row)
+            group = self._group(connection, row)
+            if group is None:
+                return None
+            if row.get("ready_input_sha256") != ready_input_sha256 or row["reason"] != "verified_data_ready":
+                row.update(self._pin_ready(connection, row, ready_input_sha256))
+            return self._with_group(self._public(row), group)
 
     def claim(self, conversation_id: str, continuation_id: str, context: dict[str, str], readiness_store,
               *, boot_id: str | None = None) -> dict[str, object] | None:
@@ -650,7 +828,8 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 return None
             if not self._source_root_is_settled(connection, row):
                 return None
-            demand = fetch_one(connection, """SELECT scope_json,requirements_json,status FROM data_demands
+            demand = fetch_one(connection, """SELECT scope_json,requirements_json,status,
+                progress_json->>'series_data_version' AS series_version FROM data_demands
                 WHERE demand_id=:demand AND owner_principal=:owner AND workspace_id=:workspace
                   AND session_id=:session FOR SHARE""", {"demand": row["demand_id"], "owner": context["owner_principal"],
                 "workspace": context["workspace_id"], "session": context["session_id"]})
@@ -667,12 +846,29 @@ class ResearchDataContinuationStore(PgStoreMixin):
                 return None
             if demand["status"] != "ready":
                 return None
-            ready_input_sha256 = self._assess_ready(row, readiness_store)
-            if ready_input_sha256 is None:
+            ready_input_sha256 = self._assess_ready(
+                row, readiness_store, connection=connection, series_version=demand.get("series_version"),
+            )
+            if (ready_input_sha256 is None or row.get("ready_input_sha256") != ready_input_sha256
+                    or row["reason"] != "verified_data_ready"):
+                return None
+            # The workspace shares one product execution slot. Keep the offer
+            # waiting while another conversation holds it. Never replay a claim.
+            if fetch_one(connection, """SELECT 1 FROM agent_runtime_turns
+                    WHERE workspace_id=:workspace AND authority_boot_id=:boot
+                      AND status='active' AND authority_status='active' LIMIT 1""",
+                    {"workspace": context["workspace_id"], "boot": boot_id}):
+                return None
+            group = self._group(connection, row)
+            if group is None:
                 return None
             instruction = self._instruction(
                 dict(row["scope_json"]), ready_input_sha256, continuation_id=continuation_id,
             )
+            if group:
+                note = group["note"]
+                if len((instruction + note).encode()) <= 4096:
+                    instruction += note
             content_sha256 = _message_sha256(instruction)
             updated = fetch_one(connection, """UPDATE research_data_continuations SET status='dispatching',
                 reason='dispatch_claimed',ready_input_sha256=:ready,dispatch_boot_id=:boot,
@@ -683,9 +879,10 @@ class ResearchDataContinuationStore(PgStoreMixin):
             })
             if updated is None:
                 return None
-            return {**self._public(updated, instruction=instruction), "dispatch_boot_id": boot_id}
+            result = self._with_group(self._public(updated, instruction=instruction), group)
+            return {**result, "dispatch_boot_id": boot_id}
 
-    def bind(self, continuation_id: str, payload: dict[str, str]) -> dict[str, str]:
+    def bind(self, continuation_id: str, payload: dict[str, str], *, readiness_store=None) -> dict[str, str]:
         if not isinstance(continuation_id, str) or _CONTINUATION.fullmatch(continuation_id) is None:
             raise ValueError("continuation_id is invalid")
         if not isinstance(payload, dict) or set(payload) != {
@@ -729,6 +926,16 @@ class ResearchDataContinuationStore(PgStoreMixin):
             if (authority is None or authority["boot_id"] != payload["boot_id"] or root is not None
                     or not self._source_root_is_settled(connection, row)):
                 raise DataDemandConflict("dispatch requires a fresh root under current runtime authority")
+            demand = fetch_one(connection, """SELECT progress_json->>'series_data_version' AS series_version
+                FROM data_demands WHERE demand_id=:demand_id AND owner_principal=:owner_principal
+                  AND workspace_id=:workspace_id AND session_id=:session_id AND trace_id=:trace_id
+                  AND status='ready' AND scope_json=:scope_json AND requirements_json=:requirements_json
+                FOR SHARE""", row)
+            if (not demand or not row["ready_input_sha256"]
+                    or readiness_store is not None and self._assess_ready(
+                        row, readiness_store, connection=connection, series_version=demand["series_version"],
+                    ) != row["ready_input_sha256"]):
+                raise DataDemandConflict("verified research data changed before binding")
             updated = fetch_one(connection, """UPDATE research_data_continuations SET status='bound',reason='bound',
                 dispatch_root_id=:root,bound_at=now(),updated_at=now()
                 WHERE continuation_id=:id AND status='dispatching' AND dispatch_root_id IS NULL RETURNING *""", {
@@ -774,26 +981,33 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "status": status, "reason": reason, "id": row["continuation_id"], "previous": row["status"],
         }) or row
 
-    def _bound_outcome(self, connection, row):
+    @classmethod
+    def _bound_outcome(cls, connection, row):
         terminal = fetch_one(connection, """SELECT status,terminal_sequence FROM agent_runtime_turns
             WHERE root_run_id=:root AND owner_principal=:owner AND workspace_id=:workspace
-              AND session_id=:session AND trace_id=:trace AND authority_status='closed'
+              AND session_id=:session AND trace_id=:trace AND authority_boot_id=:boot AND authority_status='closed'
               AND terminal_sequence IS NOT NULL AND terminal_event_sha256 IS NOT NULL
               AND terminal_unknown_claim_count=0""", {
             "root": row["dispatch_root_id"], "owner": row["owner_principal"], "workspace": row["workspace_id"],
-            "session": row["session_id"], "trace": row["trace_id"],
+            "session": row["session_id"], "trace": row["trace_id"], "boot": row["dispatch_boot_id"],
         })
         if terminal is None:
             return row
         outcome = terminal["status"]
         if outcome in {"failed", "interrupted", "cancelled"}:
-            return self._finish(connection, row, "cancelled" if outcome == "cancelled" else "failed",
+            return cls._finish(connection, row, "cancelled" if outcome == "cancelled" else "failed",
                                 "runtime_" + outcome)
         if outcome != "completed":
             return row
         asset_type = row["scope_json"].get("asset_type")
         read = fetch_one(connection, """SELECT 1 AS present FROM agent_acp_tool_ingress_observations
-            WHERE root_run_id=:root AND origin='root' AND status='settled'
+            WHERE root_run_id=:root AND origin='root' AND depth=0 AND status='settled'
+              AND runtime_boot_id=:dispatch_boot_id AND owner_principal=:owner_principal
+              AND workspace_id=:workspace_id AND session_id=:session_id AND trace_id=:trace_id
+              AND settlement_json->>'mcp_request_id'=mcp_request_id
+              AND settlement_json->>'root_run_id'=root_run_id
+              AND settlement_json->>'runtime_boot_id'=runtime_boot_id
+              AND settlement_json->>'tool_name'=tool_name
               AND settlement_json->>'outcome'='settled'
               AND ((:asset_type='index' AND tool_name=:index_tool
                     AND settlement_json->>'index_data_version'=:version)
@@ -803,13 +1017,15 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     AND settlement_json->>'industry_data_version'=:version)
                    OR (:asset_type='macro' AND tool_name=:macro_tool
                     AND settlement_json->>'macro_data_version'=:version)
-                   OR (:asset_type NOT IN ('index','fund','industry','macro') AND tool_name IN
+                   OR (:asset_type='series' AND tool_name=:series_tool
+                    AND settlement_json->>'series_data_version'=:version)
+                   OR (:asset_type NOT IN ('index','fund','industry','macro','series') AND tool_name IN
                        ('byq_market_daily','byq_market_valuation','byq_market_fundamentals'))) LIMIT 1""",
-            {"root": row["dispatch_root_id"], "asset_type": asset_type or "stock",
-             "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL,
+            {**row, "root": row["dispatch_root_id"], "asset_type": asset_type or "stock",
+             "index_tool": _INDEX_HISTORY_TOOL, "fund_tool": _FUND_NAV_TOOL, "series_tool": SERIES_TOOL,
              "industry_tool": _INDUSTRY_RESEARCH_TOOL, "macro_tool": MACRO_TOOL, "version": row.get("ready_input_sha256")})
         if read is None:
-            return self._finish(connection, row, "failed", "no_verified_market_read")
+            return cls._finish(connection, row, "failed", "no_verified_market_read")
         answer = fetch_one(connection, """SELECT 1 AS present FROM product_conversation_messages m
             WHERE m.conversation_id=:conversation AND m.owner_principal=:owner AND m.workspace_id=:workspace
               AND m.role='assistant' AND m.workflow_sequence<:terminal
@@ -821,7 +1037,7 @@ class ResearchDataContinuationStore(PgStoreMixin):
             "session": row["session_id"], "trace": row["trace_id"], "root": row["dispatch_root_id"],
             "terminal": terminal["terminal_sequence"],
         })
-        return self._finish(connection, row, "succeeded", "verified_answer_persisted") if answer else row
+        return cls._finish(connection, row, "succeeded", "verified_answer_persisted") if answer else row
 
     def status_for_demand(self, demand_id: str, context: dict[str, str]) -> dict[str, object] | None:
         owner, workspace, session, trace = self._context_values(context)
@@ -833,7 +1049,15 @@ class ResearchDataContinuationStore(PgStoreMixin):
             if identity is None:
                 return None
             self._require_active_conversation(connection, identity["conversation_id"], context)
-            row = fetch_one(connection, """SELECT r.*,d.status AS demand_status FROM research_data_continuations r
+            row = fetch_one(connection, """SELECT r.*,d.status AS demand_status,
+                EXISTS (SELECT 1 FROM agent_runtime_authority_current a
+                    JOIN agent_runtime_authority_boot_receipts b ON b.epoch<a.epoch AND b.boot_id<>a.boot_id
+                    WHERE a.authority_key='current' AND b.boot_id=CASE WHEN r.status='waiting'
+                        THEN r.source_boot_id ELSE r.dispatch_boot_id END) AS retired_boot,
+                CASE WHEN r.status='waiting' AND d.status='ready' THEN d.completed_at
+                     WHEN r.status='dispatching' THEN r.claimed_at
+                     WHEN r.status='bound' THEN r.bound_at END < now()-interval '120 seconds' AS delayed
+                FROM research_data_continuations r
                 JOIN data_demands d ON d.demand_id=r.demand_id
                 WHERE r.demand_id=:demand AND r.owner_principal=:owner AND r.workspace_id=:workspace
                   AND r.session_id=:session AND r.trace_id=:trace
@@ -857,4 +1081,11 @@ class ResearchDataContinuationStore(PgStoreMixin):
                     LIMIT 1""", {"root": row["source_root_id"], "boot": row["source_boot_id"]})
                 if unresolved:
                     return {"status": "waiting", "wait_reason": "tool_outcome_unknown"}
+                if row["retired_boot"]:
+                    return {"status": "waiting", "wait_reason": "recovery_pending"}
+            if row.get("delayed") and row["status"] in {"waiting", "dispatching", "bound"}:
+                # A lost acknowledgement is a pending liability, never a new offer.
+                reason = ("dispatch_unconfirmed" if row["retired_boot"] and row["status"] != "waiting"
+                          else "continuation_delayed")
+                return {"status": row["status"], "wait_reason": reason}
             return {"status": row["status"]}

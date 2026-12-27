@@ -297,7 +297,8 @@ def create_acp_product_budget_overlay(*, proxy_base_url: str, provider_session_i
 
 def create_acp_product_execution_overlay(*, proxy_base_url: str, provider_session_id: str,
                                          provider: str, model: str,
-                                         execution_profile: dict, interactive: bool = False) -> bytes:
+                                         execution_profile: dict, interactive: bool = False,
+                                         reasoning_enabled: bool | None = None) -> bytes:
     """Pin one ordinary root to its trusted ADR-0111 option revision.
 
     Numeric `None` values remain absent from the DSH model config. An explicit
@@ -326,11 +327,17 @@ def create_acp_product_execution_overlay(*, proxy_base_url: str, provider_sessio
     model_config: dict[str, object] = {'id': model}
     if output_cap is not None:
         model_config['maxTokens'] = output_cap
+    if reasoning_enabled is not None and (not official or type(reasoning_enabled) is not bool):
+        raise ValueError("invalid official reasoning preference")
     if official:
+        thinking = {} if reasoning_enabled is None else {
+            "thinking": "enabled" if reasoning_enabled else "disabled",
+        }
         overlay = [
             {'id': 'llm-deepseek', 'config': {
                 'apiKeyEnv': 'DEEPSEEK_API_KEY', 'baseURL': proxy_base_url,
                 'retryPolicy': official_product_retry_policy(interactive=interactive),
+                **thinking,
                 'models': [model_config],
             }},
             {'id': 'llm-pi-ai', 'disabled': True},

@@ -1857,7 +1857,8 @@ def test_known_preaccept_conflict_is_terminal_and_unknown_identity_conflict_stay
 @pytest.mark.parametrize("runtime_ready, source_bound, lost_response", [
     (False, True, False), (True, False, False), (True, True, False), (True, True, True),
 ])
-def test_research_data_continuation_claims_exact_result_once(monkeypatch, runtime_ready, source_bound, lost_response):
+@pytest.mark.parametrize("predecessor", [None, "7" * 32])
+def test_research_data_continuation_claims_exact_result_once(monkeypatch, runtime_ready, source_bound, lost_response, predecessor):
     context = {
         "owner": "alice", "workspace_id": "workspace-alice",
         "conversation_id": "conversation_" + "a" * 32, "session_id": "session-one", "trace_id": "trace-one",
@@ -1871,6 +1872,8 @@ def test_research_data_continuation_claims_exact_result_once(monkeypatch, runtim
         "source_message_sha256": "f" * 64, "instruction": instruction,
         "content_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
     }
+    if predecessor:
+        candidate["predecessor_root_id"] = predecessor
     boot = "d" * 32
     session = main.ProductSession(
         conversation_id=context["conversation_id"], session_id=context["session_id"], trace_id=context["trace_id"],
@@ -1905,7 +1908,7 @@ def test_research_data_continuation_claims_exact_result_once(monkeypatch, runtim
     monkeypatch.setattr(main, "_runtime_authority_snapshot", lambda: {"boot_id": boot})
     monkeypatch.setattr(main, "_require_session_runtime_authority", lambda _session: None)
     monkeypatch.setattr(main, "_continuation_adapter_get", lambda path, params:
-                        {"ready": runtime_ready and params == {"source_root_id": candidate["source_root_id"]}})
+                        {"ready": runtime_ready and params == {"source_root_id": predecessor or candidate["source_root_id"]}})
     monkeypatch.setattr(main, "_has_research_continuation_source", lambda *_args: source_bound)
     monkeypatch.setattr(main, "_runtime_conversation_payload", lambda _session, research_source: {"conversation_context": [
         {"role": "user", "content": "original research"},
@@ -1917,3 +1920,39 @@ def test_research_data_continuation_claims_exact_result_once(monkeypatch, runtim
     main._consume_research_data_continuation(context)
     main._consume_research_data_continuation(context)
     assert events == (["claim", "prompt"] if runtime_ready and source_bound else [])
+
+
+@pytest.mark.parametrize("failure", [None, "missing", "other_boot", "wrong_trace", "cursor_regression"])
+def test_research_observer_catches_up_only_on_bound_live_boot(monkeypatch, failure):
+    boot = "a" * 32
+    context = dict(owner="alice", workspace_id="workspace-a", conversation_id="conversation_" + "a"*32,
+                   session_id="live-research", trace_id="trace-research")
+    def peek(_context, action):
+        assert action == "peek"
+        return {"continuation": None, "observe_boot": boot}
+    def attach(path, *, payload):
+        assert path == "/internal/runtime/sessions" and payload["attach_live_only"] is True
+        if failure == "missing":
+            raise HTTPException(409, main._LOST_RUNTIME_SESSION_MARKER)
+        return {"sequence": 1 if failure == "cursor_regression" else 4,
+                "boot_id": "b"*32 if failure == "other_boot" else boot}
+    monkeypatch.setattr(main, "_research_data_continuation_request", peek)
+    monkeypatch.setattr(main, "_runtime_authority_snapshot", lambda: {"ready": True, "boot_id": boot})
+    monkeypatch.setattr(main, "_catalog_request", lambda *_: {"conversation": {
+        **context, "status": "active", "runtime_session_id": context["session_id"],
+        "trace_id": "wrong" if failure == "wrong_trace" else context["trace_id"]}})
+    monkeypatch.setattr(main, "_adapter_post", attach)
+    monkeypatch.setattr(main, "_adapter_get", lambda *_a, **_k: pytest.fail("no recovery binding"))
+    monkeypatch.setattr(main.trace_store, "read", lambda _: [{"sequence": 2}])
+    monkeypatch.setattr(main.trace_store, "reopen", lambda _: None)
+    monkeypatch.setattr(main, "product_sessions", type(main.product_sessions)())
+    observed = []
+    monkeypatch.setattr(main, "_start_trace_collector", observed.append)
+    if failure:
+        with pytest.raises((HTTPException, ValueError)):
+            main._consume_research_data_continuation(context)
+        assert not observed
+    else:
+        main._consume_research_data_continuation(context)
+        main._consume_research_data_continuation(context)
+        assert len(observed) == 1 and observed[0].boot_id == boot

@@ -28,6 +28,7 @@ from packages.contracts.domain_call_admission import ACTIONS, parse_observed_arg
 from packages.contracts.product_turn_request import (
     OFFICIAL_PRODUCT_EXECUTION_PROFILE_ID,
     valid_official_product_retry_policy,
+    valid_official_ordinary_config_fields,
     OFFICIAL_PRODUCT_TURN_PROVIDER,
     OFFICIAL_PRODUCT_TURN_MODEL,
     product_turn_execution_limits,
@@ -179,7 +180,7 @@ def _write_continuation_guard(home: Path, guard_b64: str, *, root_run_id: str) -
         if (not isinstance(route, dict) or set(route) != {"id", "config"}
                 or route.get("id") != "llm-deepseek"
                 or not isinstance(config, dict)
-                or set(config) != {"apiKeyEnv", "baseURL", "retryPolicy", "models"}
+                or not valid_official_ordinary_config_fields(config)
                 or config.get("apiKeyEnv") != "DEEPSEEK_API_KEY"
                 or not valid_official_product_retry_policy(config.get("retryPolicy"))
                 or not isinstance(disabled, dict)
@@ -1849,6 +1850,7 @@ class DshAcpCompatibility:
                 root_session=is_root, runtime_activity=valid, event_sequence=sequence,
                 call_id=call_id if isinstance(call_id, str) else None,
                 tool_name=name if isinstance(name, str) else None,
+                breadth_scope=_breadth_scope(name, arguments),
                 fund_scope=scope if isinstance(scope, str) and len(scope) <= 64 else None,
                 registration_key=_registration_key(name, arguments) if valid else None,
                 domain_arguments=_domain_arguments(name, arguments) if valid else None,
@@ -1865,6 +1867,7 @@ class DshAcpCompatibility:
             return RuntimeObservation(
                 kind="tool.result", session_id=session_id, root_session=is_root,
                 runtime_activity=True, event_sequence=sequence, call_id=call_id,
+                rejected_input_tool=_input_rejection(update.get("content")) if failed else None,
                 tool_failed=failed, tool_result=result, completed_call_ids=(call_id,),
                 tool_results=(tool_result,),
             )
@@ -2193,6 +2196,31 @@ def _canonical_json_object(value: object, *, max_bytes: int) -> str | None:
     except (TypeError, ValueError, UnicodeError, RecursionError):
         return None
     return encoded
+
+
+def _breadth_scope(name: object, arguments: object) -> tuple[str, bool] | None:
+    """Match only removal of misplaced paging from the same aggregate query."""
+    if (name != "mcp__byq__byq_market_industry_comparison" or not isinstance(arguments, dict)
+            or arguments.get("mode") != "breadth" or "industry_code" in arguments
+            or not {"start_date", "end_date"} <= arguments.keys()):
+        return None
+    scope = {k: v for k, v in arguments.items() if k not in ("offset", "limit")}
+    encoded = _canonical_json_object(scope, max_bytes=1024)
+    if encoded is None:
+        return None
+    return hashlib.sha256(encoded.encode()).hexdigest(), len(scope) != len(arguments)
+
+
+def _input_rejection(content: object) -> str | None:
+    if not isinstance(content, list) or len(content) != 1:
+        return None
+    part = content[0]
+    block = part.get("content") if isinstance(part, dict) and part.get("type") == "content" else None
+    text = block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
+    if not isinstance(text, str):
+        return None
+    match = re.match(r"(?:Error: )?Input validation error: Invalid arguments for tool (byq_[a-z0-9_]{1,96}):", text)
+    return match.group(1) if match else None
 
 
 def _tool_result_value(content: object, *, failed: bool) -> dict[str, Any] | None:

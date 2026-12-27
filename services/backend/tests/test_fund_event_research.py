@@ -78,7 +78,7 @@ def test_requirement_accepts_only_the_three_fixed_event_windows() -> None:
         fund_event_preparation_requirement({
             "scope_kind": SPLIT_KIND, "start_date": "20260630", "end_date": SPLIT_END_DATE,
         })
-    with pytest.raises(ValueError, match="only scope_kind"):
+    with pytest.raises(ValueError, match="fund symbol"):
         fund_event_preparation_requirement({
             "scope_kind": HOLDINGS_KIND, "start_date": HOLDINGS_REPORT_DATE,
             "end_date": HOLDINGS_REPORT_DATE, "symbol": "any-fund",
@@ -338,19 +338,49 @@ def test_event_continuation_binds_the_signed_projection(kind, symbols, dates, cu
     from app.fund_event_research import fund_event_conversation_scope
 
     tool = "byq_market_fund_research"
-    read = {"scope_kind": kind, "start_date": dates[0], "end_date": dates[1], "data_version": "a" * 64}
+    read = {"scope_kind": kind, "symbol": symbols[0], "start_date": dates[0], "end_date": dates[1], "data_version": "a" * 64}
     scope_input = {"symbols": symbols, "start_date": dates[0], "end_date": dates[1]}
     if cutoff is not None:
         read["as_of_date"] = scope_input["as_of_date"] = cutoff
     scope, requirement = fund_event_conversation_scope(kind, scope_input)
+    from app.research_data_continuation import ResearchDataContinuationStore
+
+    assert fund_event_preparation_requirement({
+        "scope_kind": kind, "symbol": symbols[0], "start_date": dates[0], "end_date": dates[1],
+    }) == requirement
+    instruction = ResearchDataContinuationStore._instruction
+    continuation_id = "rdcontinuation_" + "1" * 32
+    prompt = instruction(scope, read["data_version"], continuation_id=continuation_id)
+    assert f'"symbol":"{symbols[0]}"' in prompt
+    for bad in ([], ["000001.OF"], symbols * 2):
+        with pytest.raises(ValueError, match="scope mismatch"):
+            instruction({**scope, "symbols": bad}, read["data_version"], continuation_id=continuation_id)
     check = _require_research_continuation_arguments
     check(scope, tool, read, data_version=read["data_version"])
     previous_read = {"scope_kind": "etf_price_share_research", "start_date": dates[0],
                      "end_date": dates[1], "data_version": read["data_version"]}
-    for wrong in (previous_read, {**read, "as_of_date": "2026-12-11"}, {**read, "nav_basis": "unit_nav"},
+    for wrong in (previous_read, {**read, "symbol": "000001.OF"}, {**read, "as_of_date": "2026-12-11"}, {**read, "nav_basis": "unit_nav"},
                   {**read, "data_version": "b" * 64}, {**read, "end_date": "2026-12-11"}):
         with pytest.raises(AgentUnauthorized):
             check(scope, tool, wrong, data_version=read["data_version"])
     with pytest.raises(ValueError, match="exact approved"):
         fund_event_conversation_scope(kind, {**scope_input, "end_date": "2026-12-11"})
     assert requirement["kind"] == kind and scope["capability_id"] == kind
+
+def test_cached_disclosures_must_still_match_qualified_controls():
+    store = FundEventResearchStore
+    holdings, _, complete = store._prepare_holdings(_EventProvider(), {})
+    holdings["coverage_complete"] = complete
+    args = (_requirement(HOLDINGS_KIND), HOLDINGS_ANNOUNCEMENT_DATE, "a" * 64, "b" * 64)
+    assert store._read_holdings(holdings, *args)["state"] == "ready"
+    holdings["positions"][0]["symbol"] = "000001.SZ"
+    with pytest.raises(ValueError, match="qualified filing"):
+        store._read_holdings(holdings, *args)
+
+    dividend, _, complete = store._prepare_dividend(_EventProvider(), {})
+    dividend["coverage_complete"] = complete
+    args = (_requirement(DIVIDEND_KIND), DIVIDEND_ANNOUNCEMENT_DATE, "a" * 64, "b" * 64)
+    assert store._read_dividend(dividend, *args)["state"] == "ready"
+    dividend["event"]["ts_code"] = HOLDINGS_SYMBOL
+    with pytest.raises(ValueError, match="qualified filing"):
+        store._read_dividend(dividend, *args)

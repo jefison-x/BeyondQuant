@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { dailyConnectionLabel, evidenceLabel, evidenceTime } from "@/marketAccess";
+import LifecycleQuality from "@/components/LifecycleQuality.vue";
+import MacroDatabase from '@/components/MacroDatabase.vue';
+import FundCatalogue from "@/components/FundCatalogue.vue";
+import MarketCapabilityTable from "@/components/MarketCapabilityTable.vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { getStockPool, listStockPools } from "@/api/paper";
 import {
@@ -27,28 +33,67 @@ import type {
 } from "@/api/types";
 import { useAuthStore } from "@/stores/auth";
 import { boundedReadinessSymbols, stockPoolSymbols } from "@/readinessInputs";
-import { mergeDataCenterProgress } from "@/dataCenterProgress";
+import { mergeDataCenterProgress, syncFailureLabel } from "@/dataCenterProgress";
 import ListFilterPagination from "@/components/ui/ListFilterPagination.vue";
 import ResearchPreparationApproval from "@/views/ResearchPreparationApproval.vue";
 import ResearchSyncRequests from "@/components/ResearchSyncRequests.vue";
 import { useFilteredPagination } from "@/composables/useFilteredPagination";
 
 const auth = useAuthStore();
+const route = useRoute();
 
 const loading = ref(true);
 const refreshing = ref(false);
 const busy = ref(false);
 const error = ref("");
-const activeTab = ref("coverage");
+const router = useRouter();
+function requestedTab() {
+  const tab = route.query.tab;
+  return typeof tab === "string" && ["macro", "funds", "quality", "sync", "source", "securities", "capabilities"].includes(tab) ? tab : "coverage";
+}
+const activeTab = ref(requestedTab());
+watch(() => route.query.tab, () => {
+  if (route.name === "system-settings-data") activeTab.value = requestedTab();
+});
+function updateTabLink(tab: string | number) {
+  const next = tab === "coverage" ? undefined : String(tab);
+  if (next !== route.query.tab) {
+    void router.replace({ query: { ...route.query, tab: next } });
+  }
+}
 const status = ref<DataCenterStatus | null>(null);
+const budgetSummary = computed(() => {
+  const b = status.value?.provider_budget;
+  if (!b) return "";
+  const daily = b.official_calls_per_day
+    ? `每日合计 ${b.official_calls_per_day.toLocaleString()} 次`
+    : b.official_calls_per_api_per_day
+      ? `每个接口每日 ${b.official_calls_per_api_per_day.toLocaleString()} 次`
+      : "常规数据无每日总量上限";
+  const points = b.configured_points ? `（配置 ${b.configured_points} 积分）` : "";
+  return `Tushare 共享预算${points} · 每分钟 ${b.official_calls_per_minute} 次 · ${daily}`;
+});
+const callsToday = computed(() => {
+  const usage = status.value?.provider_budget.calls_today;
+  return usage ? Object.values(usage).reduce((total, n) => total + n, 0) : undefined;
+});
+const interfaceUsage = computed(() => {
+  const b = status.value?.provider_budget;
+  const usage = b?.calls_today ?? {};
+  const checks = new Map(b?.interfaces?.map(item => [item.endpoint, item]));
+  return Array.from(new Set([...Object.keys(usage), ...checks.keys()])).sort().map(endpoint => ({
+    endpoint, count: usage[endpoint] ?? 0, proof: checks.get(endpoint),
+  }));
+});
 const capabilities = ref<MarketDataCapabilities | null>(null);
 const capabilitiesLoading = ref(false);
 const capabilitiesError = ref("");
 const credentialDialog = ref(false);
 const editingCredential = ref<DataSourceCredential | null>(null);
 const credentialForm = reactive({ label: "Tushare 系统数据源", secret: "" });
-const testForm = reactive({ symbol: "000001.SZ", trade_date: "20240102" });
+const testForm = reactive({ symbol: "", trade_date: "" });
 const testResult = ref<Record<string, unknown> | null>(null);
+watch(testForm, () => { testResult.value = null; });
 const automationForm = reactive({
   enabled: false,
   schedule_time: "18:30",
@@ -71,13 +116,24 @@ const readinessPoolId = ref("");
 const readinessPoolMembers = ref<string[]>([]);
 const readinessSelectedMembers = ref<string[]>([]);
 const readinessPoolBusy = ref(false);
+function shanghaiDate(daysAgo: number) {
+  const day = new Date(Date.now() - daysAgo * 86_400_000);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(day).replaceAll("-", "");
+}
+
 const readinessForm = reactive({
-  symbols: "000001.SZ,600036.SH", start_date: "20260101",
-  end_date: new Date().toISOString().slice(0, 10).replaceAll("-", ""),
+  symbols: "", start_date: shanghaiDate(30), end_date: shanghaiDate(0),
   use_case: "research" as "research" | "backtest",
 });
 
 const credentials = computed(() => status.value?.source.credentials ?? []);
+const credentialRevision = computed(() => [
+  status.value?.source.effective_source,
+  ...credentials.value.map(row => [row.credential_id, row.status, row.version].join(":")),
+].join("|"));
+watch(credentialRevision, () => { testResult.value = null; });
 const coverageRows = computed(() => status.value?.coverage.symbols ?? []);
 const coveragePages = useFilteredPagination(
   coverageRows,
@@ -134,7 +190,7 @@ function applyProgressStatus(next: DataCenterStatus) {
     status.value = next;
     return;
   }
-  status.value = mergeDataCenterProgress(status.value, next);
+  status.value = { ...mergeDataCenterProgress(status.value, next), provider_budget: next.provider_budget };
 }
 
 async function load(options: { progressOnly?: boolean } = {}): Promise<boolean> {
@@ -215,7 +271,7 @@ onBeforeUnmount(() => {
   if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
 });
 watch(activeTab, (tab) => {
-  if (tab === "capabilities" && !capabilities.value) {
+  if (tab === "capabilities") {
     void loadCapabilities();
   } else if (["sync", "securities"].includes(tab) && !activityLoaded.value) {
     void load();
@@ -227,6 +283,7 @@ watch(activeTab, (tab) => {
 async function loadCapabilities() {
   if (capabilitiesLoading.value) return;
   capabilitiesLoading.value = true;
+  capabilities.value = null;
   capabilitiesError.value = "";
   try {
     capabilities.value = await getMarketDataCapabilities();
@@ -235,23 +292,6 @@ async function loadCapabilities() {
   } finally {
     capabilitiesLoading.value = false;
   }
-}
-
-const capabilityModes = {
-  breadth: "历史成分与广度",
-  trade_date: "按交易日查",
-  series: "按日期区间查",
-  as_of: "按历史时点查",
-};
-const capabilityBacktestUses = {
-  bars: "行情输入",
-  declared_fields: "策略声明的字段",
-  benchmark: "回测基准",
-  not_eligible: "仅研究",
-};
-
-function capabilityDate(value: string) {
-  return value.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
 }
 
 async function loadReadinessPools() {
@@ -363,11 +403,15 @@ async function revoke(item: DataSourceCredential) {
 }
 
 async function runConnectionTest() {
+  const input = { ...testForm };
+  const revision = credentialRevision.value;
   busy.value = true;
   testResult.value = null;
   try {
-    testResult.value = (await testDataSource({ ...testForm })).test;
-    ElMessage.success("连接测试通过");
+    const result = (await testDataSource(input)).test;
+    if (credentialRevision.value !== revision || testForm.symbol !== input.symbol || testForm.trade_date !== input.trade_date) return;
+    testResult.value = result;
+    ElMessage.info(dailyConnectionLabel(result));
   } catch (exc) {
     ElMessage.error(exc instanceof Error ? exc.message : "连接测试失败");
   } finally {
@@ -489,8 +533,8 @@ function securityStatusLabel(value: string) {
 <template>
   <section class="data-center-page">
     <div class="page-heading">
-      <div><p class="eyebrow">市场数据</p><h1>数据中心</h1><p>检查研究和回测所需数据是否齐全，并在缺失时继续同步。</p></div>
-      <el-button :loading="refreshing || capabilitiesLoading"
+      <div><p>检查研究和回测所需数据是否齐全，并在缺失时继续同步。</p></div>
+      <el-button v-if="!['funds', 'macro'].includes(activeTab)" :loading="refreshing || capabilitiesLoading"
         @click="activeTab === 'capabilities' ? loadCapabilities() : load()">刷新状态</el-button>
     </div>
 
@@ -502,43 +546,21 @@ function securityStatusLabel(value: string) {
     <template v-else-if="status">
       <el-alert v-if="error" :title="error" type="warning" show-icon :closable="false" />
       <div class="stats-strip">
-        <div class="stat-item"><span>数据源</span><strong>Tushare</strong><small>当前唯一支持的数据源</small></div>
+        <div class="stat-item"><span>数据源</span><strong>Tushare</strong><small>{{ status.source.configured ? "已配置 · 验证记录见数据能力" : "无可用凭据" }}</small></div>
         <div class="stat-item"><span>证券目录</span><strong>{{ status.security_master.total.toLocaleString() }}</strong><small>{{ status.security_master.status_counts.L }} 只上市</small></div>
         <div class="stat-item"><span>日线数据</span><strong>{{ status.coverage.row_count.toLocaleString() }}</strong><small>{{ status.coverage.symbol_count }} 个标的</small></div>
-        <div class="stat-item"><span>质量</span><strong>{{ qualityLabel(status.quality) }}</strong><small>{{ status.coverage.checked_at.slice(0, 19).replace("T", " ") }}</small></div>
+        <div class="stat-item"><span>日线质量</span><strong>{{ qualityLabel(status.quality) }}</strong><small>{{ evidenceTime(status.coverage.checked_at) || "检查时间未知" }}</small></div>
       </div>
 
-      <el-alert title="BaoStock、AKShare 与任意自定义 Provider 已移除；Token 只在 Backend 解密，股票目录和日线数据均为平台级数据。" type="info" show-icon :closable="false" />
+      <el-alert title="股票目录与日线为平台共享数据。凭据只在服务端使用，内置宏观历史资料可独立导入。" type="info" show-icon :closable="false" />
 
-      <el-tabs v-model="activeTab" class="workspace-tabs">
+      <el-tabs v-model="activeTab" class="workspace-tabs" @tab-change="updateTabLink">
         <el-tab-pane label="数据能力" name="capabilities" lazy>
           <el-alert v-if="capabilitiesError" :title="capabilitiesError" type="warning" :closable="false" show-icon />
-          <template v-if="capabilities">
-            <p>日期是已存数据的首末记录。请通过覆盖审计核对所需标的和区间。此处未检查数据源账号权限。</p>
-            <el-table :data="capabilities.datasets" row-key="id">
-              <el-table-column prop="label" label="数据类型" min-width="135" />
-              <el-table-column prop="market" label="标的范围" min-width="150" />
-              <el-table-column label="查询方式" min-width="130">
-                <template #default="{ row }">{{ row.modes.map((mode: keyof typeof capabilityModes) => capabilityModes[mode]).join("、") }}</template>
-              </el-table-column>
-              <el-table-column label="已存日期范围" min-width="245">
-                <template #default="{ row }">
-                  <template v-if="row.observed_coverage.windows.length">
-                    <div v-for="window in row.observed_coverage.windows" :key="window.symbol ?? row.id">
-                      {{ window.symbol ?? (row.observed_coverage.date_field === 'announcement_date' ? '公告日' : '交易日') }}
-                      {{ capabilityDate(window.start_date) }} 至 {{ capabilityDate(window.end_date) }}
-                    </div>
-                  </template>
-                  <span v-else>暂无记录</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="回测用途" min-width="130">
-                <template #default="{ row }">{{ capabilityBacktestUses[row.backtest_use as keyof typeof capabilityBacktestUses] }}</template>
-              </el-table-column>
-            </el-table>
-          </template>
+          <MarketCapabilityTable v-if="capabilities" :capabilities="capabilities" />
           <p v-else-if="capabilitiesLoading" role="status">正在读取数据能力目录…</p>
         </el-tab-pane>
+        <el-tab-pane label="数据质量" name="quality" lazy><LifecycleQuality /></el-tab-pane>
         <el-tab-pane label="数据源配置" name="source" lazy>
           <el-card shadow="never">
             <template #header><div class="card-header"><div><strong>Tushare 系统数据源</strong><p>固定官方协议端点 · AES-256-GCM 信封加密 · 管理员专用</p></div><el-button v-if="status.source.can_manage" type="primary" :disabled="!status.source.encryption.configured || !canAddCredential" @click="openCredential()">添加 Token</el-button></div></template>
@@ -552,9 +574,9 @@ function securityStatusLabel(value: string) {
             </el-table>
           </el-card>
           <el-card v-if="status.source.can_manage" shadow="never">
-            <template #header><div><strong>连接测试</strong><p>使用一个标的、一个交易日执行有界 daily 请求；响应只显示结果元数据。</p></div></template>
-            <el-form inline class="inline-form"><el-form-item label="股票代码"><el-input v-model="testForm.symbol" maxlength="9" /></el-form-item><el-form-item label="交易日"><el-input v-model="testForm.trade_date" maxlength="8" /></el-form-item><el-form-item><el-button type="primary" :loading="busy" :disabled="!status.source.configured" @click="runConnectionTest">测试连接</el-button></el-form-item></el-form>
-            <el-descriptions v-if="testResult" :column="3" border><el-descriptions-item label="结果">{{ testResult.status }}</el-descriptions-item><el-descriptions-item label="凭据来源">{{ sourceLabel(String(testResult.credential_source)) }}</el-descriptions-item><el-descriptions-item label="返回行数">{{ testResult.row_count }}</el-descriptions-item><el-descriptions-item label="延迟">{{ testResult.latency_ms }} ms</el-descriptions-item><el-descriptions-item label="端点">{{ testResult.endpoint }}</el-descriptions-item><el-descriptions-item label="检查时间">{{ testResult.checked_at }}</el-descriptions-item></el-descriptions>
+            <template #header><div><strong>连接测试</strong><p>将对指定标的和交易日发起一次真实日线请求，可能占用额度。测试只核验本次请求，不会同步行情。验证记录见“数据能力”。</p></div></template>
+            <el-form inline class="inline-form"><el-form-item label="股票代码"><el-input v-model.trim="testForm.symbol" maxlength="9" placeholder="代码及交易所后缀" /></el-form-item><el-form-item label="交易日"><el-input v-model.trim="testForm.trade_date" maxlength="8" placeholder="YYYYMMDD" /></el-form-item><el-form-item><el-button type="primary" :loading="busy" :disabled="!status.source.configured || !testForm.symbol || !testForm.trade_date" @click="runConnectionTest">测试连接</el-button></el-form-item></el-form>
+            <el-descriptions v-if="testResult" :column="3" border><el-descriptions-item label="结果">{{ dailyConnectionLabel(testResult) }}</el-descriptions-item><el-descriptions-item label="凭据来源">{{ sourceLabel(String(testResult.credential_source)) }}</el-descriptions-item><el-descriptions-item label="返回行数">{{ testResult.row_count ?? "未知" }}</el-descriptions-item><el-descriptions-item label="延迟">{{ testResult.latency_ms }} ms</el-descriptions-item><el-descriptions-item label="端点">{{ testResult.endpoint }}</el-descriptions-item><el-descriptions-item label="北京时间">{{ evidenceTime(String(testResult.checked_at)) || "未知" }}</el-descriptions-item></el-descriptions>
           </el-card>
         </el-tab-pane>
 
@@ -568,6 +590,7 @@ function securityStatusLabel(value: string) {
               <el-descriptions-item label="退市">{{ status.security_master.status_counts.D }}</el-descriptions-item>
               <el-descriptions-item label="快照" :span="4">{{ status.security_master.latest_snapshot?.snapshot_id ?? "尚未同步" }}</el-descriptions-item>
             </el-descriptions>
+            <p v-if="syncFailureLabel(selectedSecurityJob?.error_code)" role="alert">{{ syncFailureLabel(selectedSecurityJob?.error_code) }}</p>
             <el-progress v-if="selectedSecurityJob" class="job-progress" :percentage="selectedSecurityJob.progress" :status="selectedSecurityJob.status === 'failed' ? 'exception' : selectedSecurityJob.status === 'completed' ? 'success' : undefined" />
             <el-alert
               v-if="selectedSecurityJob?.status === 'completed' && selectedSecurityJob.records_quarantined > 0"
@@ -599,6 +622,13 @@ function securityStatusLabel(value: string) {
           </el-card>
         </el-tab-pane>
 
+        <el-tab-pane label="宏观经济" name="macro" lazy>
+          <MacroDatabase v-if="activeTab === 'macro'" />
+        </el-tab-pane>
+        <el-tab-pane label="基金目录" name="funds" lazy>
+          <FundCatalogue :can-manage="auth.isAdmin" :active="activeTab === 'funds'" />
+        </el-tab-pane>
+
         <el-tab-pane label="行情同步" name="sync" lazy>
           <ResearchSyncRequests view="operations" />
           <el-card v-if="status.source.can_manage" shadow="never">
@@ -614,9 +644,25 @@ function securityStatusLabel(value: string) {
               type="info"
               show-icon
               :closable="false"
-              :title="`Tushare 2000 积分预算：官方 ${status.provider_budget.official_calls_per_minute} 次/分钟、单接口 ${status.provider_budget.official_calls_per_api_per_day.toLocaleString()} 次/日；日线单次最多 ${status.provider_budget.daily_rows_per_call.toLocaleString()} 行`"
-              :description="`系统按每次至少 ${status.provider_budget.configured_request_interval_seconds} 秒保守调度；这是配置档案，不代表已自动识别账号实际等级。`"
+              :title="budgetSummary"
+              :description="`请求间隔至少 ${status.provider_budget.configured_request_interval_seconds} 秒。日线每次最多 ${status.provider_budget.daily_rows_per_call.toLocaleString()} 行。积分按配置调度，实际权限以各接口回执为准。`"
             />
+            <details class="provider-usage">
+              <summary>
+                {{ callsToday == null ? "暂时无法读取调用量" : `今日已调度 ${callsToday.toLocaleString()} 次` }} · 查看接口回执
+              </summary>
+              <p>按北京时间统计本系统所有任务，含重试。回执仅展示当前密钥版本最近一次核验结果，未核验不代表无权限。</p>
+              <el-table :data="interfaceUsage" empty-text="尚无可用的调用记录">
+                <el-table-column prop="endpoint" label="接口" min-width="150" />
+                <el-table-column prop="count" label="今日次数" width="92" />
+                <el-table-column label="最近回执" min-width="200">
+                  <template #default="{ row }">{{ evidenceLabel(row.proof) }}{{ row.proof?.row_count != null ? `（${row.proof.row_count} 行）` : "" }}</template>
+                </el-table-column>
+                <el-table-column label="核验时间" min-width="172">
+                  <template #default="{ row }">{{ evidenceTime(row.proof?.checked_at) || "—" }}</template>
+                </el-table-column>
+              </el-table>
+            </details>
             <el-form label-position="top" class="automation-form">
               <div class="automation-grid">
                 <el-form-item label="自动同步"><el-switch v-model="automationForm.enabled" active-text="启用" inactive-text="关闭" /></el-form-item>
@@ -659,7 +705,10 @@ function securityStatusLabel(value: string) {
               <el-table-column prop="member_count" label="成分数" width="90" />
             </el-table>
             <el-table :data="status.automation.jobs" empty-text="暂无自动同步任务" size="small">
-              <el-table-column prop="trade_date" label="交易日" width="110" /><el-table-column prop="status" label="状态" width="100" /><el-table-column prop="attempts" label="尝试" width="80" /><el-table-column prop="rows_received" label="获取" width="100" /><el-table-column prop="rows_inserted" label="新增" width="100" /><el-table-column prop="rows_kept" label="保留" width="100" /><el-table-column prop="error_message" label="说明" min-width="180" />
+              <el-table-column prop="trade_date" label="交易日" width="110" /><el-table-column prop="status" label="状态" width="100" /><el-table-column prop="attempts" label="尝试" width="80" /><el-table-column prop="rows_received" label="获取" width="100" /><el-table-column prop="rows_inserted" label="新增" width="100" /><el-table-column prop="rows_kept" label="保留" width="100" />
+              <el-table-column label="说明" min-width="220">
+                <template #default="{ row }">{{ syncFailureLabel(row.error_code) ?? row.error_message ?? "—" }}</template>
+              </el-table-column>
             </el-table>
           </el-card>
           <el-card shadow="never" class="task-board">
@@ -678,7 +727,11 @@ function securityStatusLabel(value: string) {
           </el-card>
           <el-card shadow="never">
             <template #header><div><strong>同步历史</strong><p>任务与逐标的结果持久化；增量模式从每只股票最后一个已存日期之后继续。</p></div></template>
-            <el-table :data="status.jobs" empty-text="暂无同步任务" @row-click="selectedJob = $event"><el-table-column prop="job_id" label="任务" min-width="220" show-overflow-tooltip /><el-table-column prop="mode" label="模式" width="110" /><el-table-column prop="symbol_count" label="标的" width="90" /><el-table-column prop="status" label="状态" width="110" /><el-table-column prop="rows_inserted" label="新增行" width="100" /><el-table-column prop="rows_kept" label="保留行" width="100" /><el-table-column prop="created_at" label="创建时间" min-width="180" /></el-table>
+            <el-table :data="status.jobs" empty-text="暂无同步任务" @row-click="selectedJob = $event"><el-table-column prop="job_id" label="任务" min-width="220" show-overflow-tooltip /><el-table-column prop="mode" label="模式" width="110" /><el-table-column prop="symbol_count" label="标的" width="90" /><el-table-column prop="status" label="状态" width="110" /><el-table-column prop="rows_inserted" label="新增行" width="100" /><el-table-column prop="rows_kept" label="保留行" width="100" /><el-table-column prop="created_at" label="创建时间" min-width="180" />
+              <el-table-column label="说明" min-width="220">
+                <template #default="{ row }">{{ syncFailureLabel(row.error_code) ?? (row.status === "failed" || row.status === "partial" ? "请查看逐标的结果" : "—") }}</template>
+              </el-table-column>
+            </el-table>
           </el-card>
           <el-card shadow="never">
             <template #header><div><strong>小巴按需准备</strong><p>小巴提交冻结股票池、日期和用途；可信数据 Worker 同步后，以完整性校验结果通知小巴继续研究。</p></div></template>
@@ -692,12 +745,17 @@ function securityStatusLabel(value: string) {
               <el-table-column prop="updated_at" label="更新时间" min-width="180" />
             </el-table>
           </el-card>
-          <el-card v-if="selectedJob" shadow="never"><template #header><strong>任务明细 · {{ selectedJob.job_id }}</strong></template><el-progress :percentage="selectedJob.progress" :status="selectedJob.status === 'failed' ? 'exception' : selectedJob.status === 'completed' ? 'success' : undefined" /><p v-if="selectedJob.results_truncated" class="bounded-note">逐标的结果已按公开合同截断：显示 {{ selectedJob.symbol_results.length }} / {{ selectedJob.result_count }}</p><el-table :data="selectedJob.symbol_results" size="small"><el-table-column prop="symbol" label="标的" width="120" /><el-table-column prop="status" label="状态" width="100" /><el-table-column prop="rows_received" label="获取" width="90" /><el-table-column prop="rows_inserted" label="新增" width="90" /><el-table-column prop="date_min" label="起始" width="110" /><el-table-column prop="date_max" label="结束" width="110" /><el-table-column prop="message" label="说明" min-width="180" /></el-table></el-card>
+          <el-card v-if="selectedJob" shadow="never"><template #header><strong>任务明细 · {{ selectedJob.job_id }}</strong></template><el-progress :percentage="selectedJob.progress" :status="selectedJob.status === 'failed' ? 'exception' : selectedJob.status === 'completed' ? 'success' : undefined" /><p v-if="selectedJob.results_truncated" class="bounded-note">逐标的结果已按公开合同截断：显示 {{ selectedJob.symbol_results.length }} / {{ selectedJob.result_count }}</p><el-table :data="selectedJob.symbol_results" size="small"><el-table-column prop="symbol" label="标的" width="120" /><el-table-column prop="status" label="状态" width="100" /><el-table-column prop="rows_received" label="获取" width="90" /><el-table-column prop="rows_inserted" label="新增" width="90" /><el-table-column prop="date_min" label="起始" width="110" /><el-table-column prop="date_max" label="结束" width="110" />
+              <el-table-column label="说明" min-width="220">
+                <template #default="{ row }">{{ syncFailureLabel(row.error_code) ?? row.message ?? "—" }}</template>
+              </el-table-column>
+            </el-table>
+          </el-card>
         </el-tab-pane>
 
         <el-tab-pane label="覆盖审计" name="coverage" lazy>
           <el-card shadow="never" class="readiness-card">
-            <template #header><div><strong>这批数据现在能用吗？</strong><p>按股票、日期和用途检查已同步数据；小巴研究和回测都使用这里的持久数据，不会临时向数据源取数。</p></div></template>
+            <template #header><div><strong>这批数据现在能用吗？</strong><p>按股票、日期和用途检查本地数据。日期默认从 30 天前至今天，检查本身不向数据源取数。</p></div></template>
             <el-form label-position="top">
               <div class="readiness-pool-row">
                 <el-form-item label="从已有股票池选择（可选）">
@@ -765,7 +823,7 @@ function securityStatusLabel(value: string) {
 </template>
 
 <style scoped>
-.data-center-page { display: grid; gap: 1rem; min-width: 0; }
+.data-center-page { grid-template-columns: minmax(0, 1fr); display: grid; gap: 1rem; min-width: 0; }
 .page-heading, .card-header { align-items: center; display: flex; gap: 1rem; justify-content: space-between; }
 .page-heading h1 { font-size: clamp(24px, 3vw, 34px); margin: 0; }
 .page-heading p, .card-header p { color: var(--byq-text-muted); margin: .35rem 0 0; }
@@ -773,10 +831,13 @@ function securityStatusLabel(value: string) {
 .stat-item small, .bounded-note, .catalogue-footer { color: var(--byq-text-muted); }
 .stat-item small { display: block; font-size: 11px; margin-top: .25rem; }
 .workspace-tabs :deep(.el-tabs__content) { overflow: visible; }
-.workspace-tabs :deep(.el-tab-pane) { display: grid; gap: 1rem; }
+.workspace-tabs { min-width: 0; }
+.workspace-tabs :deep(.el-tab-pane) { grid-template-columns: minmax(0, 1fr); display: grid; gap: 1rem; }
 .inline-form { align-items: end; }
 .automation-form { margin-top: 1rem; }
-.provider-budget-alert { margin-top: .75rem; }
+.provider-budget-alert, .provider-usage { margin-top: .75rem; }
+.provider-usage summary { cursor: pointer; color: var(--el-color-primary); font-weight: 600; }
+.provider-usage p { font-size: .875rem; color: var(--el-text-color-secondary); }
 .automation-grid { display: grid; gap: 1rem; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .automation-actions { align-items: center; display: flex; gap: 1rem; justify-content: space-between; }
 .automation-actions > div { align-items: center; color: var(--byq-text-muted); display: flex; flex-wrap: wrap; gap: .5rem; }

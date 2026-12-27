@@ -14,6 +14,7 @@ from .fund_event_research import FUND_EVENT_DISCLOSURES, FUND_EVENT_SYMBOLS
 from .fund_research import FUND_NAV_KIND, FUND_RESEARCH_SYMBOLS
 from .industry_preparation import BREADTH_REPAIR_KIND, INDUSTRY_REPAIR_KIND
 from .macro_releases import MACRO_KIND, MACRO_TOOL
+from .market_series import SERIES_TOOL, series_scope
 
 
 _ACP_SESSION_ID = re.compile(
@@ -48,6 +49,16 @@ def _research_continuation_date(value: object) -> str | None:
     return value
 
 
+def _verified_series_requirement(scope: dict) -> dict:
+    """Recompute the archived demand using the same contract as initial submission."""
+    canonical, requirement = series_scope({
+        key: scope.get(key) for key in ("symbols", "fields", "start_date", "end_date")
+    })
+    if scope != {"kind": "conversation_research", **canonical}:
+        raise ValueError("series continuation projection differs from the submitted scope")
+    return requirement
+
+
 def _require_research_continuation_arguments(
     scope: object, tool_name: str, arguments: object, *, data_version: str | None = None,
 ) -> None:
@@ -72,7 +83,14 @@ def _require_research_continuation_arguments(
                 denied()
     industry_scope = isinstance(scope, dict) and scope.get("asset_type") == "industry"
     macro = isinstance(scope, dict) and scope.get("asset_type") == "macro"
-    if macro:
+    series = isinstance(scope, dict) and scope.get("asset_type") == "series"
+    if series:
+        try:
+            series_request = _verified_series_requirement(scope)
+        except (TypeError, ValueError):
+            denied()
+        read_tools = {SERIES_TOOL}
+    elif macro:
         read_tools = {MACRO_TOOL}
     elif industry_scope:
         read_tools = {_INDUSTRY_RESEARCH_TOOL}
@@ -84,6 +102,8 @@ def _require_research_continuation_arguments(
         read_tools = _RESEARCH_CONTINUATION_READ_TOOLS
 
     def resource_type_matches(action: str, resource_type: object) -> bool:
+        if series:
+            return resource_type == "market_data"
         if not isinstance(resource_type, (str, type(None))):
             return False
         return resource_type in {None, "market_data", action.removeprefix("byq_")} or (
@@ -92,12 +112,37 @@ def _require_research_continuation_arguments(
             industry_scope and action == _INDUSTRY_RESEARCH_TOOL and resource_type == scope.get("capability_id")
         )
 
-    def resource_id_matches(value: object) -> bool:
+    def resource_id_matches(action: str, value: object) -> bool:
+        if series:
+            return value == series_request["symbol"]
         if value is None:
             return True
         if not isinstance(scope, dict) or not isinstance(scope.get("symbols"), list):
             return False
-        return value in scope["symbols"] or (industry_scope and value == scope.get("industry_code"))
+        symbols = scope["symbols"]
+        if (index_history and action == _INDEX_HISTORY_TOOL and len(symbols) > 1
+                and all(isinstance(symbol, str) for symbol in symbols) and value == ",".join(symbols)):
+            return True
+        return value in symbols or (industry_scope and value == scope.get("industry_code"))
+
+    # Discovery is supplemental. It cannot satisfy a version-pinned research read.
+    if (tool_name == "byq_agent_authorize" and isinstance(arguments, dict)
+            and arguments.get("action") == "byq_market_data_capabilities"):
+        if (set(arguments) != {"run_id", "action", "resource_type", "resource_id"}
+                or not isinstance(arguments["run_id"], str)
+                or not _RESEARCH_CONTINUATION_AGENT_RUN.fullmatch(arguments["run_id"])
+                or arguments["resource_type"] != "market_data" or arguments["resource_id"] != "catalog"):
+            denied()
+        return
+    if tool_name == "byq_market_data_capabilities":
+        from .local_catalog import validate_catalog
+        if not isinstance(arguments, dict) or set(arguments) != {"catalog"}:
+            denied()
+        try:
+            validate_catalog(arguments["catalog"])
+        except ValueError:
+            denied()
+        return
 
     if tool_name in _RESEARCH_CONTINUATION_BOOTSTRAP_TOOLS:
         if arguments != {}:
@@ -112,7 +157,7 @@ def _require_research_continuation_arguments(
                 or arguments.get("action") not in read_tools
                 or not resource_type_matches(arguments["action"], arguments.get("resource_type"))):
             denied()
-        if not resource_id_matches(arguments.get("resource_id")):
+        if not resource_id_matches(arguments["action"], arguments.get("resource_id")):
             denied()
         return
 
@@ -125,16 +170,35 @@ def _require_research_continuation_arguments(
                 or not isinstance(arguments.get("outcome"), str)
                 or not resource_type_matches(arguments["action"], arguments.get("resource_type"))):
             denied()
-        if not resource_id_matches(arguments.get("resource_id")):
+        if not resource_id_matches(arguments["action"], arguments.get("resource_id")):
             denied()
         return
 
     if tool_name not in read_tools or not isinstance(scope, dict):
         denied()
 
+    if series:
+        expected = {key: series_request[key] for key in ("endpoint", "symbol", "start_date", "end_date")}
+        # Screening changes only the projection of the already sealed ALL snapshot.
+        if isinstance(arguments, dict) and "screen" in arguments and series_request["symbol"] == "ALL":
+            from .stock_analysis import validate_screen
+            try:
+                validate_screen(series_request["endpoint"], "ALL", arguments["screen"])
+            except ValueError:
+                denied()
+            expected["screen"] = arguments["screen"]
+        if isinstance(arguments, dict) and "offset" in arguments:
+            if type(arguments["offset"]) is not int or arguments["offset"] < 0:
+                denied()
+            expected["offset"] = arguments["offset"]
+        if (not isinstance(data_version, str) or _ACP_SHA256.fullmatch(data_version) is None
+                or arguments != {**expected, "data_version": data_version}):
+            denied()
+        return
+
     if fund_scope:
         date_fields = ("start_date", "end_date")
-        fields = {"scope_kind", "data_version", *date_fields}
+        fields = {"scope_kind", "symbol", "data_version", *date_fields}
         if fund_kind == FUND_NAV_KIND or fund_kind in FUND_EVENT_DISCLOSURES:
             date_fields += ("as_of_date",)
             fields.add("as_of_date")
@@ -142,6 +206,7 @@ def _require_research_continuation_arguments(
             fields.add("nav_basis")
         if (not isinstance(arguments, dict)
                 or set(arguments) != fields or arguments["scope_kind"] != fund_kind
+                or [arguments["symbol"]] != scope["symbols"]
                 or not data_version or arguments["data_version"] != data_version):
             denied()
         if fund_kind == FUND_NAV_KIND and (
@@ -515,6 +580,7 @@ DOMAIN_CALL_DDL = [
     "ALTER TABLE agent_acp_tool_ingress_observations ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'",
     "ALTER TABLE agent_acp_tool_ingress_observations ADD COLUMN IF NOT EXISTS settlement_json JSONB",
     "ALTER TABLE agent_acp_tool_ingress_observations ADD COLUMN IF NOT EXISTS settled_at TIMESTAMPTZ",
+    "ALTER TABLE agent_acp_tool_ingress_observations ADD COLUMN IF NOT EXISTS research_demand_key_sha256 TEXT",
     """CREATE INDEX IF NOT EXISTS agent_acp_tool_ingress_root_cursor
         ON agent_acp_tool_ingress_observations(root_run_id,sequence)""",
     """CREATE TABLE IF NOT EXISTS agent_domain_correction_buckets (
@@ -599,6 +665,7 @@ class DomainCallEvidenceMixin:
         if any(row.get("status") == "pending" for row in unsettled_rows):
             raise AgentConflict("pending ACP tool ingress prevents root close")
         if any(row.get("status") == "unknown" for row in unsettled_rows):
+            from .rejected_preparation_receipt import verified_closed_rejection
             audit_row = _historical_reconciliation_row(connection, root_run_id)
             receipt = (audit_row.get("detail_json", {}).get("acp_control")
                        if audit_row is not None else None)
@@ -607,6 +674,8 @@ class DomainCallEvidenceMixin:
                 _historical_audit_unknown_coverage(connection, root_run_id, receipt)
             elif readonly_row is not None:
                 readonly_unknown_coverage(connection, root_run_id, readonly_row["receipt"])
+            elif verified_closed_rejection(connection, root_run_id):
+                pass  # Readback only. Active turns cannot satisfy this check.
             else:
                 local_row = fetch_one(connection, """SELECT a.*,r.root_run_id AS audit_root_run_id
                     FROM agent_audit a LEFT JOIN agent_runs r ON r.run_id=a.run_id WHERE a.audit_id=:id""",
@@ -1452,6 +1521,28 @@ class DomainCallEvidenceMixin:
                 from .acp_task_access import require_task
                 require_task(connection, agent_run_id, authority["boot_id"], tool_name, payload["arguments"])
 
+            demand_key_sha256 = None
+            arguments = payload["arguments"]
+            if (tool_name == "byq_data_demand_create" and identity["origin"] == "root"
+                    and arguments.get("purpose") == "research" and arguments.get("scope_kind") == "capability"):
+                demand_scope = {"root": identity["root_run_id"]}
+                unresolved = fetch_one(connection, """SELECT 1 FROM agent_acp_tool_ingress_observations
+                    WHERE root_run_id=:root AND tool_name='byq_data_demand_create'
+                      AND status IN ('pending', 'unknown') LIMIT 1""", demand_scope)
+                if unresolved is not None:
+                    raise AgentConflict("unresolved ACP data demand prevents a new research capability demand")
+                demand_key = arguments.get("idempotency_key")
+                if isinstance(demand_key, str) and demand_key:
+                    demand_key_sha256 = acp_binding_sha256({"idempotency_key": demand_key})
+                    settled = fetch_one(connection, """SELECT 1 FROM agent_acp_tool_ingress_observations
+                        WHERE root_run_id=:root AND tool_name='byq_data_demand_create'
+                          AND status='settled' AND settlement_json->>'outcome'='settled'
+                          AND (research_demand_key_sha256=:key OR
+                               (research_demand_key_sha256 IS NULL AND arguments_sha256=:arguments)) LIMIT 1""",
+                        {**demand_scope, "key": demand_key_sha256, "arguments": arguments_sha256})
+                    if settled is not None:
+                        raise AgentConflict("settled ACP research capability demand already consumed this key")
+
             sequence_row = fetch_one(connection, """SELECT GREATEST(
                 COALESCE((SELECT MAX(sequence) FROM agent_acp_tool_ingress_observations WHERE root_run_id=:root),0),
                 COALESCE((SELECT MAX(sequence) FROM agent_acp_domain_call_observations WHERE root_run_id=:root),0)
@@ -1477,10 +1568,10 @@ class DomainCallEvidenceMixin:
                 (mcp_request_id,owner_principal,workspace_id,actor_principal,session_id,trace_id,dsh_run_id,
                  runtime_boot_id,root_run_id,native_root_session_id,native_agent_session_id,
                  native_parent_session_id,origin,depth,agent_run_id,tool_name,arguments_sha256,
-                 sequence,event_sha256,receipt_json)
+                 research_demand_key_sha256,sequence,event_sha256,receipt_json)
                 VALUES (:mcp_request_id,:owner,:workspace,:actor,:session,:trace,:generation,
                  :boot,:root,:native_root,:native_agent,:native_parent,:origin,:depth,:agent_run,
-                 :tool,:arguments_sha256,:sequence,:event_sha256,CAST(:receipt AS jsonb))""",
+                 :tool,:arguments_sha256,:demand_key_sha256,:sequence,:event_sha256,CAST(:receipt AS jsonb))""",
                 {"mcp_request_id": request_id, "owner": scope["owner"], "workspace": scope["workspace"],
                  "actor": scope["actor"], "session": scope["session"], "trace": scope["trace"],
                  "generation": scope["generation"], "boot": identity["runtime_boot_id"],
@@ -1488,7 +1579,7 @@ class DomainCallEvidenceMixin:
                  "native_agent": identity["native_agent_session_id"],
                  "native_parent": identity["native_parent_session_id"], "origin": identity["origin"],
                  "depth": identity["depth"], "agent_run": agent_run_id, "tool": tool_name,
-                 "arguments_sha256": arguments_sha256, "sequence": sequence,
+                 "arguments_sha256": arguments_sha256, "demand_key_sha256": demand_key_sha256, "sequence": sequence,
                  "event_sha256": event_sha256, "receipt": json.dumps(receipt, allow_nan=False)})
             return receipt
 
@@ -1817,6 +1908,7 @@ class DomainCallEvidenceMixin:
         version_tools = {
             "index_data_version": _INDEX_HISTORY_TOOL, "fund_data_version": _FUND_NAV_TOOL,
             "industry_data_version": _INDUSTRY_RESEARCH_TOOL, "macro_data_version": MACRO_TOOL,
+            "series_data_version": SERIES_TOOL,
         }
         for key, version_tool in version_tools.items():
             if key in payload:

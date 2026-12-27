@@ -109,13 +109,49 @@ try {
   await assert.rejects(client.readResource({ uri: "byq://nonexistent" }));
   assert.equal(requests.length, 0, "resource discovery must not reach the Backend");
   const listed = await client.listTools();
+  const industryTool = listed.tools.find(tool => tool.name === "byq_market_industry_comparison");
+  const interval = { start_date: "2021-12-24", end_date: "2026-12-24" };
+  assert.equal(new Set(listed.tools.map(t => t.name)).size, 94);
+  for (const [name, args, hint] of [
+    ["byq_market_daily", { trade_date: "20211231", "secret-canary": true }, "unrecognized"],
+    ["byq_market_industry_comparison", { ...interval, end_date: "2026-02-29", fields: ["close"] }, "YYYY-MM-DD"],
+    ["byq_data_demand_create", { purpose: "research", scope_kind: "capability", capability_id: "market_series", symbols: ["ALL"], fields: ["fina_indicator"], start_date: "2021-02-29", end_date: "20211231", idempotency_key: "a" }, "YYYYMMDD"],
+    ["byq_market_industry_comparison", { ...interval, mode: "breadth", limit: 200 }, "omit industry_code, limit and offset"],
+    ["byq_market_industry_comparison", { ...interval, mode: "breadth", offset: 0 }, "omit industry_code, limit and offset"],
+    ["byq_market_industry_comparison", { ...interval, mode: "breadth", fields: ["close"] }, "omit fields"],
+    ["byq_market_industry_comparison", { ...interval, mode: "breadth", industry_code: "801780.SI", offset: 1 }, "data_version"],
+    ["byq_market_industry_comparison", { ...interval, fields: ["close", "close"] }, "unique fields"],
+    ["byq_market_index_daily", { ...interval, symbols: ["000300.SH"], offset: 1 }, "data_version"],
+    ["byq_market_series", { endpoint: "daily", symbol: "000001.SZ", start_date: "20200101", end_date: "20211224", offset: 1 }, "data_version"],
+    ["byq_market_data_capabilities", { catalog: { dataset: "funds", offset: 1 } }, "catalog.version"],
+    ["byq_market_fund_research", { ...interval, scope_kind: "fund_nav_research", symbol: "000001.OF" }, "as_of_date"],
+    ["byq_data_demand_create", { capability_id: "sw2021_breadth", fields: ["close"] }, "aggregate"],
+    ["byq_data_demand_get", { job_id: "secret-canary", demand_id: "secret-canary" }, "exactly one"],
+    ["byq_market_industry_comparison", { ...interval, "secret-canary": true }, "unrecognized"],
+    ["byq_pool_get", { pool_id: "one", creation_kind: "custom", idempotency_key: "original" }, "exactly one"],
+    ["byq_paper_account_get", { operation: "order", idempotency_key: "original" }, "account_id"],
+    ["byq_feedback_get", { operation: "update", idempotency_key: "original" }, "feedback_id"],
+    ["byq_learning_run_get", { task_id: "one" }, "exactly one"],
+    ["byq_evaluation_signal_get", { signal_id: "one", task_id: "two" }, "exactly one"],
+    ["byq_lesson_get", { lesson_id: "one", task_id: "two" }, "exactly one"],
+    ["byq_workflow_card_propose", { kind: "stock_candidates", title: "test", items: [{ symbol: "000001.SZ" }, { symbol: "000001.SZ" }] }, "unique"],
+    ["byq_agent_authorize", { run_id: "secret-canary", action: 1 }, "action"],
+  ] as const) {
+    const error = await client.callTool({ name, arguments: args }).catch(e => ({isError: true, content: String(e)}));
+    assert.equal(error.isError, true, name);
+    const rendered = JSON.stringify(error.content);
+    assert.ok(rendered.includes(hint), rendered);
+    assert.ok(!rendered.includes("secret-canary"), rendered);
+  }
+  assert.match(industryTool?.description ?? "", /omit industry_code, limit and offset/);
+  assert.equal(requests.length, 0);
   const marketDailyDescription = listed.tools.find((tool) => tool.name === "byq_market_daily")?.description ?? "";
   assert.match(marketDailyDescription, /closes and price differences in yuan/i);
   assert.match(marketDailyDescription, /return only the requested fields/i);
   assert.match(marketDailyDescription, /never label the close as the low/i);
   for (const name of ["byq_market_session_context", "byq_market_data_capabilities"]) {
     const description = listed.tools.find((tool) => tool.name === name)?.description ?? "";
-    assert.ok(description.includes("byq_agent_authorize for " + name));
+    assert.ok(description.includes("MCP performs byq_agent_authorize for " + name));
     assert.match(description, /must immediately follow its exact successful authorization/);
     assert.match(description, /Backend records the read outcome audit/);
     assert.match(description, /do not submit a second byq_agent_audit/);
@@ -127,7 +163,7 @@ try {
   const agentAuthorize = listed.tools.find((tool) => tool.name === "byq_agent_authorize");
   assert.ok(agentAuthorize);
   assert.match(agentAuthorize.description ?? "", /One authorization covers exactly one/);
-  assert.match(agentAuthorize.description ?? "", /After each authorized domain call, call byq_agent_audit once/i);
+  assert.match(agentAuthorize.description ?? "", /After each explicitly authorized domain call, call byq_agent_audit once/i);
   assert.match(agentAuthorize.description ?? "", /Backend writes the verified read outcome audit/);
   assert.match(agentAuthorize.description ?? "", /For a verified successful call, use outcome='success' \(not 'ok' or 'allowed'\)/i);
   assert.match(agentAuthorize.description ?? "", /Authorization alone is not a successful domain result/i);
@@ -264,6 +300,22 @@ try {
   assert.equal(trustedSearch.plugin_id, "web-search");
   assert.equal(trustedSearch.plugin_version, loadWebEvidencePolicy().active_producer.plugin_version);
   assert.equal(trustedEvidenceRequest.body.idempotency_key, evidenceArgs.idempotency_key);
+  // Probe every registered schema through the SDK, including tools whose
+  // entire input is optional. No valid write payload or live Backend is used.
+  for (const tool of listed.tools) {
+    const before: number = requests.length;
+    const response = await client.callTool({ name: tool.name, arguments: { "secret-canary": "secret-value" } })
+      .catch(error => ({ isError: true, content: String(error) }));
+    assert.equal(response.isError, true, tool.name);
+    const rendered = JSON.stringify(response.content);
+    assert.match(rendered, /Invalid arguments for tool/i, tool.name);
+    assert.doesNotMatch(rendered, /secret-canary|secret-value/, tool.name);
+    // These four tools must audit schema rejection, without business dispatch.
+    const observes = ["byq_strategy_validate", "byq_strategy_version_create", "byq_factor_compute",
+      "byq_ml_strategy_create"].includes(tool.name);
+    assert.deepEqual(requests.slice(before).map(r => r.path),
+      observes ? ["/internal/domain-validation/schema-rejection"] : [], tool.name);
+  }
   console.log("domain-server-wire: boot identity forwarding, actor binding, and fail-closed mutations PASS");
 } finally {
   await client.close();

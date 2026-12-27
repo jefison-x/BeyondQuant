@@ -844,32 +844,29 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             if path_match:
                 current_path = path_match.group(1)
                 continue
-            method_match = re.fullmatch(r"    (get|post|put|delete):.*", line)
+            method_match = re.fullmatch(r"    (get|post|put|delete|patch):.*", line)
             if current_path and method_match:
                 documented.add((method_match.group(1), current_path))
 
+        # Inspect literal routes independent of decorator layout and quote style.
         implemented: set[tuple[str, str]] = set()
-        for relative, prefix in (
-            ("services/gateway/app/product_api.py", "/api/product"),
-            ("services/gateway/app/auth_api.py", "/api/auth"),
+        for relative, owner, prefix in (
+            ("services/gateway/app/product_api.py", "router", "/api/product"),
+            ("services/gateway/app/auth_api.py", "router", "/api/auth"),
+            ("services/gateway/app/main.py", "app", ""),
         ):
-            source = (ROOT / relative).read_text()
-            implemented.update(
-                (method, prefix + path)
-                for method, path in re.findall(
-                    r'(?m)^@router\.(get|post|put|delete)\("([^"]+)"',
-                    source,
-                )
-            )
-        main_source = (ROOT / "services/gateway/app/main.py").read_text()
-        implemented.update(
-            (method, path)
-            for method, path in re.findall(
-                r'(?m)^@app\.(get|post|put|delete)\("([^"]+)"',
-                main_source,
-            )
-            if path.startswith(("/v1/agent", "/v1/workflows", "/v1/workspaces/current/"))
-        )
+            for node in ast.parse((ROOT / relative).read_text()).body:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for route in node.decorator_list:
+                    if not (isinstance(route, ast.Call) and isinstance(route.func, ast.Attribute)
+                            and isinstance(route.func.value, ast.Name) and route.func.value.id == owner
+                            and route.func.attr in {"get", "post", "put", "delete", "patch"}):
+                        continue
+                    self.assertTrue(route.args, node.name)
+                    path = ast.literal_eval(route.args[0])
+                    if prefix or path.startswith(("/v1/agent", "/v1/workflows", "/v1/workspaces/current/")):
+                        implemented.add((route.func.attr, prefix + path))
         self.assertEqual(documented, implemented)
 
     def test_adr0108_execution_plan_surface_is_foreground_create_plus_read(self) -> None:
@@ -1433,8 +1430,12 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         adr = (ROOT / "docs/architecture/adr/ADR-0031-agent-domain-action-contract.md").read_text()
 
         self.assertIn("exact MCP tool name", role_skill)
-        self.assertIn("Audit every distinct authorized", role_skill)
-        self.assertIn("domain action separately", role_skill)
+        # ADR-0147 delegates only the listed research operations to MCP.
+        policy = " ".join(role_skill.split())
+        self.assertIn("MCP authorizes and audits each of these calls.", policy)
+        self.assertIn("For all other BYQ domain actions continue to call", policy)
+        self.assertIn("audit every separately authorized action with its actual success or failure", policy)
+        self.assertIn("single-use and immediately adjacent to one matching domain call", policy)
         self.assertIn("Never narrate role", role_skill)
         self.assertIn("IDs, skill loading", role_skill)
         self.assertIn("Authorize `byq_market_daily`", market_skill)

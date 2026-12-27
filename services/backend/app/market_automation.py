@@ -42,6 +42,7 @@ DEFAULT_CATCHUP_DAYS = 7
 MAX_CATCHUP_DAYS = 30
 MAX_ATTEMPTS = 4
 LEASE_SECONDS = 900
+REPAIR_LEASE_SECONDS = 30
 CORE_BENCHMARK = "000300.SH"
 _TIME = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
 _IDEMPOTENCY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -49,6 +50,7 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 RESEARCH_SYNC_CAPABILITIES = {
+    "market_series": "个股、基金、指数与宏观序列",
     "conversation_research": "个股日线、估值与财务",
     "index_daily": "宽基指数日线", "index_valuation": "中证 500 估值",
     "sw2021_comparison": "申万一级与宽基对照", "sw2021_breadth": "申万历史成分与广度",
@@ -67,6 +69,10 @@ def _research_repair_capability(requirement: dict) -> str:
 
 class MarketAutomationError(RuntimeError):
     pass
+
+
+class RepairLeaseLost(MarketAutomationError):
+    """This execution can no longer publish a repair checkpoint."""
 
 
 class MarketAutomationConflict(MarketAutomationError):
@@ -306,7 +312,13 @@ class MarketAutomationStore(PgStoreMixin):
         ALTER TABLE market_data_repair_requests ADD COLUMN IF NOT EXISTS self_service_retry_evidence JSONB
         """,
         """ALTER TABLE market_data_repair_requests ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 1,
-            ADD COLUMN IF NOT EXISTS stop_requested BOOLEAN NOT NULL DEFAULT FALSE""",
+            ADD COLUMN IF NOT EXISTS stop_requested BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS repair_generation BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS research_progress JSONB,
+            ADD COLUMN IF NOT EXISTS research_hold BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS research_retries INTEGER NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS retry_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS repair_lease_until TIMESTAMPTZ""",
         """CREATE TABLE IF NOT EXISTS market_research_sync_stops (
             request_id TEXT NOT NULL, attempt INTEGER NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL,
             previous_status TEXT NOT NULL, requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -332,6 +344,7 @@ class MarketAutomationStore(PgStoreMixin):
             WHEN 'fund_holdings_research' THEN 'fund_holdings_research'
             WHEN 'fund_dividend_research' THEN 'fund_dividend_research'
             WHEN 'etf_split_research' THEN 'etf_split_research'
+            WHEN 'market_series' THEN 'market_series'
             WHEN 'cn_macro_release_research' THEN 'cn_macro_release_research'
             ELSE 'conversation_research' END
             WHERE research_capability IS NULL AND requested_by='conversation-research'""",
@@ -507,6 +520,8 @@ class MarketAutomationStore(PgStoreMixin):
             now = _now()
             with self._transaction() as connection:
                 self._persist_calendar_result(connection, result, now=now, only_if_unverified=False)
+                from .research_progress import guard_current
+                guard_current(connection)
             return {
                 "start_date": request.start_date,
                 "end_date": request.end_date,
@@ -566,6 +581,8 @@ class MarketAutomationStore(PgStoreMixin):
                 )
                 imported_count += persisted
                 imported_open_count += opened
+            from .research_progress import guard_current
+            guard_current(connection)
         return {
             "start_date": request.start_date,
             "end_date": request.end_date,
@@ -1076,6 +1093,9 @@ class MarketAutomationStore(PgStoreMixin):
             if policy is not None:
                 self._require_research_sync_admission(connection, capability, policy, new_repair=existing is None or requeue)
             if existing is not None:
+                if capability and existing["research_hold"]:
+                    execute(connection, "UPDATE market_data_repair_requests SET research_hold=false WHERE request_id=:id",
+                            {"id": existing["request_id"]})
                 if capability and not existing.get("research_capability"):
                     execute(connection, """UPDATE market_data_repair_requests SET research_capability=:capability
                         WHERE request_id=:id AND research_capability IS NULL""",
@@ -1083,6 +1103,7 @@ class MarketAutomationStore(PgStoreMixin):
                 if requeue:
                     execute(connection, """UPDATE market_data_repair_requests
                         SET status='queued',attempt=attempt+1,stop_requested=FALSE,claimed_at=NULL,completed_at=NULL,error_message=NULL,
+                            research_hold=false,research_progress=NULL,research_retries=0,retry_at=NULL,
                             requested_by=:by WHERE request_id=:id""",
                         {"id": existing["request_id"], "by": requested_by})
                     existing = fetch_one(connection,
@@ -1119,12 +1140,39 @@ class MarketAutomationStore(PgStoreMixin):
     def claim_data_repair(self) -> dict[str, object] | None:
         with self._transaction() as connection:
             row = fetch_one(connection, """SELECT * FROM market_data_repair_requests
-                WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1""")
+                WHERE status='queued' AND NOT research_hold AND (retry_at IS NULL OR retry_at<=clock_timestamp())
+                ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1""")
             if row is None:
                 return None
-            execute(connection, """UPDATE market_data_repair_requests SET status='running',claimed_at=:now
-                WHERE request_id=:id""", {"id": row["request_id"], "now": _now()})
-        return dict(row)
+            return fetch_one(connection, """UPDATE market_data_repair_requests SET status='running',
+                claimed_at=clock_timestamp(), repair_generation=repair_generation+1,
+                repair_lease_until=clock_timestamp()+:seconds * interval '1 second'
+                WHERE request_id=:id RETURNING *""", {"id": row["request_id"], "seconds": REPAIR_LEASE_SECONDS})
+
+    def retry_transient_research(self, claim):
+        return bool(self._execute("""UPDATE market_data_repair_requests SET status='queued',
+            repair_lease_until=NULL, claimed_at=NULL, research_retries=research_retries+1,
+            retry_at=clock_timestamp() + (research_retries+1)*interval '30 seconds'
+            WHERE request_id=:id AND status='running' AND repair_generation=:generation
+            AND repair_lease_until>clock_timestamp() AND NOT stop_requested AND research_retries<2
+            RETURNING request_id""", {"id": claim["request_id"], "generation": claim["repair_generation"]}))
+
+    def renew_repair_lease(self, claim: dict) -> bool:
+        return bool(self._execute("""UPDATE market_data_repair_requests
+            SET repair_lease_until=clock_timestamp()+:seconds * interval '1 second'
+            WHERE request_id=:id AND status='running' AND repair_generation=:generation
+              AND repair_lease_until>clock_timestamp() AND NOT stop_requested RETURNING request_id""",
+            {"id": claim["request_id"], "generation": claim["repair_generation"], "seconds": REPAIR_LEASE_SECONDS}))
+
+    @staticmethod
+    def guard_repair(connection, claim: dict) -> None:
+        # Hold the repair row through the segment/snapshot commit. A separate
+        # pre-flight read would allow expiry and takeover between check and write.
+        if not fetch_one(connection, """SELECT request_id FROM market_data_repair_requests
+            WHERE request_id=:id AND status='running' AND repair_generation=:generation
+              AND repair_lease_until>clock_timestamp() AND NOT stop_requested FOR UPDATE""",
+            {"id": claim["request_id"], "generation": claim["repair_generation"]}):
+            raise RepairLeaseLost("repair lease lost")
 
     def stop_research_sync(self, request_id: str, payload: dict, *, actor: str) -> dict:
         reason = payload.get("reason")
@@ -1172,15 +1220,16 @@ class MarketAutomationStore(PgStoreMixin):
     @staticmethod
     def _finish_stop(connection, params):
         execute(connection, """UPDATE market_data_repair_requests SET status='failed',
-            completed_at=now(),error_message='research_sync_stopped' WHERE request_id=:id AND attempt=:attempt""", params)
+            repair_lease_until=NULL,completed_at=now(),error_message='research_sync_stopped' WHERE request_id=:id AND attempt=:attempt""", params)
         execute(connection, """UPDATE market_research_sync_stops SET stopped_at=now()
             WHERE request_id=:id AND attempt=:attempt AND stopped_at IS NULL""", params)
 
-    def stop_at_checkpoint(self, request_id: str, attempt: int) -> bool:
+    def stop_at_checkpoint(self, request_id: str, attempt: int, generation: int) -> bool:
         with self._transaction() as connection:
-            params = {"id": request_id, "attempt": attempt}
+            params = {"id": request_id, "attempt": attempt, "generation": generation}
             row = fetch_one(connection, """SELECT stop_requested FROM market_data_repair_requests
-                WHERE request_id=:id AND attempt=:attempt AND status='running' FOR UPDATE""", params)
+                WHERE request_id=:id AND attempt=:attempt AND status='running'
+                  AND repair_generation=:generation AND repair_lease_until>clock_timestamp() FOR UPDATE""", params)
             if row is None:
                 return True
             if row["stop_requested"]:
@@ -1188,10 +1237,18 @@ class MarketAutomationStore(PgStoreMixin):
                 return True
             return False
 
-    def _advance_repair(self, request_id: str, status: str, error: str | None, *, expected_attempt=None):
+    def _advance_repair(self, request_id: str, status: str, error: str | None, *,
+                        expected_attempt=None, expected_generation=None):
         with self._transaction() as connection:
+            # Reconciliation owns only deferred attempts. A worker must own
+            # this exact live generation, including on error and deferral.
             row = fetch_one(connection, """SELECT * FROM market_data_repair_requests
-                WHERE request_id=:id FOR UPDATE""", {"id": request_id})
+                WHERE request_id=:id AND (
+                    (status='running' AND repair_generation=:generation AND repair_lease_until>clock_timestamp())
+                    OR (status='waiting_for_sessions' AND attempt=:attempt AND :reconcile)
+                ) FOR UPDATE""",
+                {"id": request_id, "generation": expected_generation, "attempt": expected_attempt,
+                 "reconcile": expected_generation is None})
             if not row or (expected_attempt is not None and row["attempt"] != expected_attempt):
                 return None
             params = {"id": request_id, "attempt": row["attempt"]}
@@ -1202,15 +1259,18 @@ class MarketAutomationStore(PgStoreMixin):
             if status == "waiting_for_sessions" and row["status"] != "running":
                 raise MarketAutomationConflict("data repair is not running")
             return fetch_one(connection, """UPDATE market_data_repair_requests
-                SET status=:status,completed_at=:completed,error_message=:error WHERE request_id=:id RETURNING *""",
+                SET status=:status,repair_lease_until=NULL,completed_at=:completed,error_message=:error WHERE request_id=:id RETURNING *""",
                 {**params, "status": status, "completed": None if status == "waiting_for_sessions" else _now(),
                  "error": error})
 
-    def complete_data_repair(self, request_id: str, *, error: str | None = None, expected_attempt=None) -> None:
-        self._advance_repair(request_id, "failed" if error else "completed", error, expected_attempt=expected_attempt)
+    def complete_data_repair(self, request_id: str, *, error: str | None = None,
+                             expected_attempt=None, expected_generation=None) -> None:
+        self._advance_repair(request_id, "failed" if error else "completed", error,
+                             expected_attempt=expected_attempt, expected_generation=expected_generation)
 
-    def defer_data_repair(self, request_id: object) -> dict[str, object]:
-        row = self._advance_repair(str(request_id), "waiting_for_sessions", None)
+    def defer_data_repair(self, request_id: object, *, expected_generation: int) -> dict[str, object]:
+        row = self._advance_repair(str(request_id), "waiting_for_sessions", None,
+                                   expected_generation=expected_generation)
         if not row:
             raise MarketAutomationConflict("data repair is not running")
         return dict(row)
@@ -1517,10 +1577,22 @@ class MarketAutomationStore(PgStoreMixin):
                WHERE status = 'running' AND lease_until < now()
             RETURNING job_id""",
         )
-        repairs = self._execute("""UPDATE market_data_repair_requests
-            SET status='queued',claimed_at=NULL,error_message=NULL
-            WHERE status='running' RETURNING request_id""")
-        return len(rows) + len(repairs)
+        return len(rows) + self.recover_expired_repairs()
+
+    def recover_expired_repairs(self) -> int:
+        # NULL means an interrupted pre-lease execution on first upgrade.
+        with self._transaction() as connection:
+            repairs = execute(connection, """SELECT request_id,attempt,stop_requested FROM market_data_repair_requests
+                WHERE status='running' AND (repair_lease_until IS NULL OR repair_lease_until<=clock_timestamp())
+                ORDER BY claimed_at LIMIT 64 FOR UPDATE SKIP LOCKED""")
+            for repair in repairs:
+                if repair["stop_requested"]:
+                    self._finish_stop(connection, {"id": repair["request_id"], "attempt": repair["attempt"]})
+                else:
+                    execute(connection, """UPDATE market_data_repair_requests
+                        SET status='queued',claimed_at=NULL,repair_lease_until=NULL,error_message=NULL
+                        WHERE request_id=:id""", {"id": repair["request_id"]})
+        return len(repairs)
 
     def heartbeat(
         self,
@@ -1798,6 +1870,8 @@ def _sync_missing_index_daily(
                 index_symbol, list(result.bars), result.provenance.as_dict(),
                 _connection=connection, preserve_existing=True,
             )
+        from .research_progress import guard_current
+        guard_current(connection)
     return imported
 
 

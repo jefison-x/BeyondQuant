@@ -113,8 +113,11 @@ export function workflowWaiting(events: WorkflowTraceEvent[], sessionId: string)
 }
 
 const FAILURE_MESSAGES: Record<string, string> = {
+  "model-initial-connection-failed": "本轮首个模型请求未发出。系统不会自动重发原问题。核验通过后可在原会话重试。",
+  "model-connection-failed": "未能连接模型服务，这次模型请求未发出。此前步骤可能已执行，请先核对任务状态。系统不会自动重发原问题。",
+  "model-balance-insufficient": "模型服务账户余额不足，请检查余额或更换模型。系统不会自动重发原问题。",
   "model-service-unavailable": "模型服务暂时不可用，本轮未能完成回答。对话已保留，系统不会自动重发；请稍后重新发送。已提交的业务任务请先核对状态。",
-  "model-service-rate-limited": "模型服务当前请求过多或额度不足，本轮未能完成回答。系统不会自动重发；请稍后再试，持续出现时请检查模型服务额度。已提交的业务任务请先核对状态。",
+  "model-service-rate-limited": "模型服务限制了请求频率，本轮未能完成回答。系统不会自动重发，请先核对已提交的任务，稍后再试。",
   "model-service-auth-failed": "模型服务验证未通过，本轮未能完成回答。请在模型设置中检查凭据和访问权限；系统不会自动重发。",
   "model-request-rejected": "模型服务拒绝了本轮请求，系统不会自动重试。请联系管理员检查模型接入配置；对话内容已保留。",
   "domain-correction-stopped": "本轮策略校验已停止，系统不会继续重复调用。请核对当前方案和已有结果后，再发起新的请求。",
@@ -129,8 +132,11 @@ const FAILURE_MESSAGES: Record<string, string> = {
 };
 
 const FAILURE_SUMMARIES: Record<string, string> = {
+  "model-initial-connection-failed": "模型连接失败，首个请求未发出。",
+  "model-connection-failed": "模型连接失败，请先核对已执行的步骤。",
+  "model-balance-insufficient": "模型服务账户余额不足，请检查余额。",
   "model-service-unavailable": "模型服务暂时不可用，未能回答。请先核对已提交的任务。",
-  "model-service-rate-limited": "模型服务繁忙或额度不足。请先核对已提交的任务。",
+  "model-service-rate-limited": "模型服务已限流。请先核对已提交的任务。",
   "model-service-auth-failed": "模型验证未通过，请检查凭据和访问权限。",
   "model-request-rejected": "本次请求被拒绝，请联系管理员检查模型设置。",
   "domain-correction-stopped": "策略校验已停止，请核对方案和已有结果。",
@@ -172,6 +178,7 @@ export function workflowOutcomes(events: WorkflowTraceEvent[], sessionId: string
         : "本轮未完成，请先核对已提交的任务。",
       message,
       laterTurnStarted: latestStart > event.sequence,
+      retryInSession: event.kind === "session.failed" && code === "model-initial-connection-failed",
       retryDraftCandidate: event.kind === "session.failed"
         && ["model-service-unavailable", "model-service-rate-limited"].includes(code),
     }];

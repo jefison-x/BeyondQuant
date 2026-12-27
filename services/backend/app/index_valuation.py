@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from datetime import date
 
+from packages.contracts.market_scopes import INDEX_VALUATION
+
 from .index_history import _date, _requirement_hash
 
 
 INDEX_VALUATION_REQUIREMENT_SCHEMA = "index-valuation-requirement.v1"
-INDEX_VALUATION_SYMBOL = "000905.SH"
+INDEX_VALUATION_SYMBOL, = INDEX_VALUATION
 INDEX_VALUATION_FIELDS = frozenset({"pe", "pe_ttm", "pb"})
 
 
@@ -19,7 +21,7 @@ def build_index_valuation_requirement(
     if (not isinstance(symbols, list) or len(symbols) != 1
             or not isinstance(symbols[0], str)
             or symbols[0].strip().upper() != INDEX_VALUATION_SYMBOL):
-        raise ValueError("symbols must contain only 000905.SH")
+        raise ValueError(f"symbols must contain only {INDEX_VALUATION_SYMBOL}")
     if (not isinstance(fields, list) or not 1 <= len(fields) <= len(INDEX_VALUATION_FIELDS)
             or any(not isinstance(field, str) for field in fields)):
         raise ValueError("fields must contain one or more supported valuation fields")

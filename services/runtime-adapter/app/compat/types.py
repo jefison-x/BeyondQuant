@@ -33,6 +33,9 @@ class RuntimeObservation:
     tool_name: str | None = None
     registration_key: str | None = field(default=None, repr=False)
     domain_arguments: dict[str, Any] | None = field(default=None, repr=False)
+    # Private correlation hints only. Never expose arguments or diagnostic text.
+    breadth_scope: tuple[str, bool] | None = field(default=None, repr=False)
+    rejected_input_tool: str | None = field(default=None, repr=False)
     tool_failed: bool = False
     tool_result: dict[str, Any] | None = None
     tool_results: tuple[RuntimeToolResult, ...] = ()

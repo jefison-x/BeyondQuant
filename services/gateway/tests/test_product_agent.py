@@ -19,7 +19,7 @@ TEST_BOOT_ID = "a" * 32
 
 
 @pytest.mark.parametrize("case", [
-    "safe", "durable_after_release", "wrong_durable_message", "tool_ingress", "unknown_claim", "active",
+    "safe", "preconnect", "durable_after_release", "wrong_durable_message", "tool_ingress", "unknown_claim", "active",
     "wrong_event", "newer_turn", "missing_prompt_receipt", "wrong_prompt_root", "short_followup",
     "message_history_changed",
 ])
@@ -56,7 +56,7 @@ def test_product_retry_draft_requires_exact_settled_no_tool_prompt(monkeypatch, 
         })
     terminal_sequence = 3 if durable else 2
     failure = append(terminal_sequence, "session.failed", {
-        "run_id": root_id, "retryable": False, "code": "model-service-unavailable",
+        "run_id": root_id, "retryable": False, "code": "model-initial-connection-failed" if case == "preconnect" else "model-service-unavailable",
     })
     if case == "newer_turn":
         append(terminal_sequence + 1, "session.started", {"run_id": "c" * 32})
@@ -87,7 +87,7 @@ def test_product_retry_draft_requires_exact_settled_no_tool_prompt(monkeypatch, 
     response = client.get("/v1/agent/sessions/conversation_1/retry-draft",
                           params={"terminal_sequence": terminal_sequence},
                           headers={"Authorization": f"Bearer {TOKEN}"})
-    if case in {"safe", "durable_after_release"}:
+    if case in {"safe", "preconnect", "durable_after_release"}:
         assert response.status_code == 200 and response.json() == {
             "terminal_sequence": terminal_sequence, "content": content}
         assert response.headers["Cache-Control"] == "private, no-store"
@@ -856,6 +856,28 @@ def test_product_turn_passes_only_prompt_semantics_to_runtime(monkeypatch, tmp_p
     assert calls[0][1]["owner_principal"] == main.PRODUCT_PRINCIPAL
     assert messages == ["summarize the health contract"]
     assert TOKEN not in str(calls)
+
+    # No stale confirmation or mutated text can create another provider call.
+    def verified(session_id, _request, sequence, *, same_session):
+        assert sequence == 15 and same_session.conversation_id == session_id
+        return messages[0], 1
+
+    monkeypatch.setattr(main, "_verified_retry_input", verified)
+    turns = f"/v1/agent/sessions/{session_id}/turns"
+    changed = client.post(turns, headers=headers, json={"content": "different", "retry_terminal_sequence": 15})
+    assert changed.status_code == 409
+
+    def raced(method, path, *args, **kwargs):
+        if path.endswith("/messages"):
+            assert kwargs["payload"] == {"content": messages[0], "expected_previous_sequence": 1}
+            raise main.HTTPException(status_code=409, detail="stale")
+        return fake_catalog(method, path, *args, **kwargs)
+
+    monkeypatch.setattr(main, "_catalog_request", raced)
+    stale = client.post(turns, headers=headers, json={"content": messages[0], "retry_terminal_sequence": 15})
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "agent_retry_draft_unavailable"
+    assert len(messages) == 1 and len(calls) == 2
 
 
 def test_failed_catalog_create_releases_ephemeral_runtime(monkeypatch) -> None:

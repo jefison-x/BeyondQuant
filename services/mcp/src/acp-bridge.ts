@@ -88,6 +88,7 @@ export type AcpToolIngressSettlementReceipt = {
   fund_data_version?: string;
   industry_data_version?: string;
   macro_data_version?: string;
+  series_data_version?: string;
 };
 
 export type AcpAuthorizationDenialReceipt = {
@@ -485,6 +486,7 @@ export async function observeAcpToolIngress(
     const response = await fetcher(`${backendUrl}${ingressPath(claims, "observe")}`, {
       method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     });
+    if (response.status !== 200) return undefined;
     const payload = await jsonObject(response);
     return payload && validToolIngressReceipt(payload, claims, mcpRequestId, toolName, bootstrapTool)
       ? payload as AcpToolIngressReceipt : undefined;
@@ -501,9 +503,11 @@ export async function recordAcpMarketReadAudit(
   ingress: AcpToolIngressReceipt,
   outcome: "success" | "failed" | "unknown",
   fetcher: Fetcher = fetch,
+  managed?: { arguments: Record<string, unknown>; authorization_request_id: string },
 ): Promise<"recorded" | "denied" | "unknown"> {
   if (claims.aud !== "byq-product-mcp"
-    || !["byq_market_session_context", "byq_market_data_capabilities"].includes(ingress.tool_name)
+    || (managed ? claims.origin !== "root" || claims.depth !== 0
+      : !["byq_market_session_context", "byq_market_data_capabilities"].includes(ingress.tool_name))
     || ingress.root_run_id !== claims.root_run_id
     || ingress.runtime_boot_id !== claims.runtime_boot_id
     || ingress.native_root_session_id !== claims.native_root_session_id
@@ -513,7 +517,7 @@ export async function recordAcpMarketReadAudit(
   const headers = scopeHeaders(claims, proofToken);
   nativeHeaders(claims, headers);
   headers.set("x-byq-acp-observation-id", ingress.mcp_request_id);
-  const body = { schema_version: "byq-acp-market-read-audit.v1",
+  const body = { ...managed, schema_version: managed ? "byq-acp-managed-research-audit.v1" : "byq-acp-market-read-audit.v1",
     mcp_request_id: ingress.mcp_request_id, outcome };
   try {
     const response = await fetcher(`${backendUrl}/internal/acp/market-read-audit`, {
@@ -655,6 +659,7 @@ export async function settleAcpToolIngress(
   const versionField = ingress.tool_name === "byq_market_index_daily" ? "index_data_version"
     : ingress.tool_name === "byq_market_fund_research" ? "fund_data_version"
     : ingress.tool_name === "byq_market_industry_comparison" ? "industry_data_version"
+    : ingress.tool_name === "byq_market_series" ? "series_data_version"
     : ingress.tool_name === "byq_market_macro_releases" ? "macro_data_version" : undefined;
   if (dataVersion !== undefined && (outcome !== "settled" || !versionField
       || !SHA256.test(dataVersion))) return undefined;
@@ -793,6 +798,7 @@ export async function getAcpAgentBindingStatus(
     const response = await fetcher(`${backendUrl}/internal/acp/agent-binding?${query.toString()}`, {
       method: "GET", headers, signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     });
+    if (response.status !== 200) return undefined;
     const payload = await jsonObject(response);
     return payload && validBindingStatus(payload, claims) ? payload as AcpAgentBindingStatus : undefined;
   } catch {

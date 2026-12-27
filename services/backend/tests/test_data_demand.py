@@ -152,15 +152,16 @@ def test_research_sync_views_keep_personal_requests_separate_from_shared_operati
         assert client.post(stop, headers=headers(alice), json=payload).status_code == 403
         assert client.post(stop, headers=headers(operator), json={**payload, "attempt": 2}).status_code == 409
         if phase != "queued":
-            assert automation.claim_data_repair()["request_id"] == sync_id
+            claim = automation.claim_data_repair()
+            assert claim["request_id"] == sync_id
         if phase == "waiting_for_sessions":
-            automation.defer_data_repair(sync_id)
+            automation.defer_data_repair(sync_id, expected_generation=claim["repair_generation"])
         for _ in range(2):
             result = client.post(stop, headers=headers(operator), json=payload)
             assert result.status_code == 200, result.json()
             assert result.json()["status"] == ("stopping" if phase == "running" else "stopped")
         if phase == "running":
-            assert automation.stop_at_checkpoint(sync_id, payload["attempt"])
+            assert automation.stop_at_checkpoint(sync_id, payload["attempt"], claim["repair_generation"])
         automation.complete_data_repair(sync_id)
         assert automation.get_data_repair(sync_id)["error_message"] == "research_sync_stopped"
         assert automation.claim_data_repair() is None
@@ -729,7 +730,7 @@ def test_conversation_preparation_shares_repair_and_recovers_in_original_session
 
     automation = main.market_automation_store
     job = automation.claim_data_repair()
-    automation.complete_data_repair(job["request_id"], error="ProviderUnavailable")
+    automation.complete_data_repair(job["request_id"], error="ProviderUnavailable", expected_generation=job["repair_generation"])
     failed = client.get(f"{path}/{demand_id}", headers=headers).json()
     assert failed["status"] == "failed"
     assert "retry_token" not in failed
@@ -744,7 +745,8 @@ def test_conversation_preparation_shares_repair_and_recovers_in_original_session
     record = automation.get_data_repair(job["request_id"])
     assert record["self_service_retry_evidence"]["error"] == "ProviderUnavailable"
     readiness.state = "ready"
-    automation.complete_data_repair(job["request_id"])
+    job = automation.claim_data_repair()
+    automation.complete_data_repair(job["request_id"], expected_generation=job["repair_generation"])
     main.data_demand_store.settle_conversation_preparations(
         readiness_store=readiness, automation_store=automation,
     )
@@ -826,7 +828,7 @@ def test_generic_capability_demand_uses_existing_index_preparation(monkeypatch, 
         "session_id": "session-demand", "dsh_run_id": "generation-demand",
     }
     monkeypatch.setattr(main, "_required_agent_context", lambda _request, include_workspace: context)
-    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {"root_run_id": "a" * 32})
+    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {"root": "a" * 32})
     monkeypatch.setattr(main, "_canonical_acp_arguments", lambda _payload: ("e" * 64, {}))
     monkeypatch.setattr(main.data_demand_store, "conversation_context", lambda actual: actual)
     watched = []
@@ -851,9 +853,9 @@ def test_generic_capability_demand_uses_existing_index_preparation(monkeypatch, 
     }, json=payload)
     assert response.status_code == 202, response.json()
     expected_scope = {key: payload[key] for key in ("symbols", "start_date", "end_date", *extra)}
-    assert submitted == [(expected_scope, context, "demand1", valuation)]
+    assert submitted == [(expected_scope, {**context, "preparation_root": "a" * 32}, "demand1", valuation)]
     assert response.json()["auto_continuation"] == {"status": "waiting"}
-    assert watched[0][2:] == ({"root_run_id": "a" * 32}, "b" * 32, "e" * 64)
+    assert watched[0][2:] == ({"root": "a" * 32}, "b" * 32, "e" * 64)
 
 
 def test_generic_capability_demand_rejects_unregistered_or_extra_scope(monkeypatch):
@@ -914,7 +916,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
         "session_id": "session-demand", "dsh_run_id": "generation-demand",
     }
     monkeypatch.setattr(main, "_required_agent_context", lambda _request, include_workspace: context)
-    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {"root_run_id": "a" * 32})
+    monkeypatch.setattr(main, "_acp_private_scope", lambda _request: {"root": "a" * 32})
     monkeypatch.setattr(main.data_demand_store, "conversation_context", lambda actual: actual)
     monkeypatch.setattr(main, "_submit_conversation_index_preparation",
                         lambda *args, **kwargs: pytest.fail("request without root proof reached preparation"))
@@ -929,7 +931,7 @@ def test_generic_capability_demand_requires_root_ingress_proof(monkeypatch):
 
 @pytest.mark.parametrize("action", [
     "stop", "disable_auto_continue", "resume", "resume_index", "resume_index_stale", "resume_index_delivery_lost",
-    "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop", "unknown_tool",
+    "resume_index_valuation", "resume_index_after_pause", "resume_index_operator_stop", "unknown_tool", "multi_scope", "multi_scope_manual", "grouped_resume", "grouped_failure",
     "late_before_peek", "late_before_claim", "late_before_bind", "late_after_bound", "late_after_new_answer", "late_restart_only",
 ])
 def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, action):
@@ -1027,13 +1029,40 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         automation.set_research_sync_control(
             "index_daily", {**policy, "paused": False, "revision": 1}, actor="fixture-operator",
         )
+    manual = action == "multi_scope_manual"
+    if manual:
+        monkeypatch.setattr(main.research_data_continuation_store, "_auto_continue_enabled", lambda *_: False)
     prepared = client.post("/v1/agent/data-demands", headers=headers, json=arguments)
     assert prepared.status_code == 202, prepared.json()
     data = prepared.json()
-    assert data["auto_continuation"]["status"] == "waiting"
+    assert ("auto_continuation" not in data) if manual else data["auto_continuation"]["status"] == "waiting"
     demand = data["demand"]["demand_id"]
     path = f"/v1/data-center/conversations/{conversation['conversation_id']}/research-preparations/{demand}"
-    assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
+    if not manual:
+        assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "waiting"
+    if action == "multi_scope" or manual:
+        _settle_tool(main.agent_store, context, identity, ingress)
+        for i in range(2, 10):
+            other = dict(arguments, start_date=f"2024-11-{19-i:02}", idempotency_key=f"scope-{i}")
+            obs = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create", other)
+            scoped_headers = {**headers, "x-byq-acp-observation-id": obs["mcp_request_id"]}
+            response = client.post("/v1/agent/data-demands", headers=scoped_headers, json=other)
+            if i <= 8:
+                assert response.status_code == 202, response.json()
+                assert response.json()["demand"]["demand_id"] != demand
+                assert ("auto_continuation" in response.json()) is not manual
+            else:
+                assert response.status_code == 409
+                assert response.json()["detail"]["code"] == "research_group_full"
+            _settle_tool(main.agent_store, context, identity, obs)
+        for key in [arguments["idempotency_key"], "another-key-same-scope"]:
+            retry = dict(arguments, idempotency_key=key)
+            obs = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create", retry)
+            replay = client.post("/v1/agent/data-demands", json=retry,
+                headers={**headers, "x-byq-acp-observation-id": obs["mcp_request_id"]})
+            assert replay.status_code == 202 and replay.json()["demand"]["demand_id"] == demand
+            _settle_tool(main.agent_store, context, identity, obs)
+        return
     if action == "resume_index_after_pause":
         peer_session = "session-peer-preparation"
         peer = trusted_product_agent_context(
@@ -1064,7 +1093,7 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         repair = auto.claim_data_repair()
         assert auto.stop_research_sync(repair["request_id"], {"attempt": repair["attempt"], "reason": "容量限制"},
                                        actor="operator") == {"status": "stopping"}
-        auto.complete_data_repair(repair["request_id"])
+        auto.complete_data_repair(repair["request_id"], expected_generation=repair["repair_generation"])
         readiness.state = "ready"
         stopped = client.get(path, headers=context).json()
         assert stopped["auto_continuation"]["status"] == "cancelled"
@@ -1088,6 +1117,15 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     base = f"/internal/research-data-continuation/{conversation['conversation_id']}"
     assert client.post(f"{base}/peek", headers=private, json=trusted).json() == {"continuation": None}
     _settle_tool(main.agent_store, context, identity, ingress)
+    if action.startswith("grouped_"):
+        sibling_args = dict(arguments, start_date="2024-11-17", idempotency_key="sibling-range")
+        sibling = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create", sibling_args)
+        response = client.post("/v1/agent/data-demands", json=sibling_args, headers={
+            **headers, "x-byq-acp-observation-id": sibling["mcp_request_id"],
+        })
+        assert response.status_code == 202, response.json()
+        second_id = response.json()["demand"]["demand_id"]
+        _settle_tool(main.agent_store, context, identity, sibling)
     if action == "unknown_tool":
         other = _observe_tool(main.agent_store, context, identity, "byq_data_demand_create",
                               {**arguments, "idempotency_key": "unresolved-request"})
@@ -1096,7 +1134,7 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
         auto = main.market_automation_store
         repair = auto.claim_data_repair()
         readiness.state = "ready"
-        auto.complete_data_repair(repair["request_id"])
+        auto.complete_data_repair(repair["request_id"], expected_generation=repair["repair_generation"])
         main.data_demand_store.settle_conversation_preparations(readiness_store=readiness, automation_store=auto)
         assert client.get(path, headers=context).json()["auto_continuation"] == {
             "status": "waiting", "wait_reason": "tool_outcome_unknown",
@@ -1117,8 +1155,17 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     repair = auto.claim_data_repair()
     assert repair is not None
     readiness.state = "ready"
-    auto.complete_data_repair(repair["request_id"])
+    auto.complete_data_repair(repair["request_id"], expected_generation=repair["repair_generation"])
     main.data_demand_store.settle_conversation_preparations(readiness_store=readiness, automation_store=auto)
+    if action.startswith("grouped_"):
+        # The second demand finishes first. Do not block it on the earlier one.
+        main.agent_store._execute("""UPDATE data_demands SET status=:status WHERE demand_id=:id""",
+                                  {"status": "syncing" if action == "grouped_resume" else "failed", "id": demand})
+        main.agent_store._execute("""UPDATE data_demands SET status='ready',completed_at=now()-interval '3 minutes'
+            WHERE demand_id=:id""", {"id": second_id})
+        store = main.research_data_continuation_store
+        assert store.status_for_demand(second_id, trusted) == {
+            "status": "waiting", "wait_reason": "continuation_delayed"}
     if action == "disable_auto_continue":
         from packages.contracts.agent_execution_options import default_agent_execution_options
 
@@ -1179,8 +1226,25 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     assert offer["ready_input_sha256"] == "d" * 64
     continuation = offer["continuation_id"]
     payload = {**trusted, "continuation_id": continuation, "boot_id": boot}
+    if action == "resume":
+        # A second foreground conversation must not burn a one-shot claim.
+        other = uuid4().hex
+        main.agent_store._execute("""INSERT INTO agent_runtime_turns
+            (root_run_id,owner_principal,workspace_id,session_id,trace_id,status,authority_status,authority_boot_id,created_at,updated_at)
+            SELECT :other,owner_principal,workspace_id,'other-session','other-trace','active','active',:boot,now(),now()
+            FROM agent_runtime_turns WHERE root_run_id=:root""", {"other": other, "boot": boot, "root": root})
+        assert client.post(f"{base}/claim", headers=private, json=payload).json() == {"continuation": None}
+        main.agent_store._execute("DELETE FROM agent_runtime_turns WHERE root_run_id=:other", {"other": other})
     claimed = client.post(f"{base}/claim", headers=private, json=payload).json()["continuation"]
     assert claimed["continuation_id"] == continuation
+    if action.startswith("grouped_"):
+        assert claimed["demand_id"] == second_id
+        assert "同一问题共2组" in claimed["instruction"]
+        assert ("待复核1组" if action == "grouped_resume" else "不可用1组") in claimed["instruction"]
+        assert "predecessor_root_id" not in claimed
+        if action == "grouped_resume":
+            main.agent_store._execute("UPDATE data_demands SET status='ready' WHERE demand_id=:id", {"id": demand})
+        assert store.peek(conversation["conversation_id"], trusted, readiness) is None
     argument_blocks = re.findall(r"\{[^{}]+\}", claimed["instruction"])
     assert json.loads(argument_blocks[0]) == {
         "role_id": "quant_orchestrator", "idempotency_key": continuation,
@@ -1204,6 +1268,11 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     bound = client.post(bind_path, headers=private, json=binding)
     assert bound.status_code == 200, bound.json()
     assert bound.json() == {"continuation_id": continuation, "root_run_id": new_root}
+    if action.startswith("late_"):
+        # Missing root registration after Gateway loss permits observing only
+        # the live boot. Once closed, answer delivery owns late persistence.
+        assert client.post(f"{base}/peek", headers=private, json=trusted).json() == {
+            "continuation": None, "observe_boot": boot}
     assert main.agent_store._fetch_one("SELECT root_run_id FROM agent_runtime_turns WHERE root_run_id=:root",
                                       {"root": new_root}) is None
 
@@ -1261,6 +1330,28 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
             assert newer["sequence"] == 2
         assert client.post(f"{base}/claim", headers=private, json=payload).json() == {"continuation": None}
         assert client.post(f"{base}/peek", headers=private, json=trusted).json() == {"continuation": None}
+    if action.startswith("grouped_"):
+        assert store.peek(conversation["conversation_id"], trusted, readiness) is None
+        catalog.append_assistant_message("research-user", conversation["conversation_id"], "已复查首组。", 12)
+        next_offer = store.peek(conversation["conversation_id"], trusted, readiness)
+        if action == "grouped_failure":
+            assert next_offer is None
+            return
+        assert next_offer["source_root_id"] == root and next_offer["predecessor_root_id"] == new_root
+        assert next_offer["demand_id"] == demand
+        with monkeypatch.context() as changed:
+            changed.setattr(store, "_assess_ready", lambda *args, **kwargs: "c" * 64)
+            assert store.claim(conversation["conversation_id"], next_offer["continuation_id"], trusted,
+                               readiness, boot_id=boot) is None
+            assert store.peek(conversation["conversation_id"], trusted, readiness) is None
+        assert store.peek(conversation["conversation_id"], trusted, readiness) == next_offer
+        second = store.claim(conversation["conversation_id"], next_offer["continuation_id"], trusted,
+                             readiness, boot_id=boot)
+        assert second["predecessor_root_id"] == new_root
+        assert "已核验回答1组" in second["instruction"] and "综合" in second["instruction"]
+        assert store.claim(conversation["conversation_id"], next_offer["continuation_id"], trusted,
+                           readiness, boot_id=boot) is None
+        return
     assert client.get(path, headers=context).json()["auto_continuation"]["status"] == "bound"
     if action == "late_after_new_answer":
         newer_root, newer_identity = _open_root(main.agent_store, context, "new-user-question", str(uuid4()),
@@ -1300,7 +1391,7 @@ def test_conversation_preparation_watches_only_exact_acp_ingress(monkeypatch, ac
     ("fund_nav_research", "015915.OF"), ("etf_price_share_research", "512480.SH"),
 ])
 @pytest.mark.parametrize("refusal_outcome", ["settled", "unknown"])
-def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(
+def test_oversized_fund_window_has_no_job_and_requires_settlement_before_correction(
     monkeypatch, kind, symbol, refusal_outcome,
 ):
     from uuid import uuid4
@@ -1376,13 +1467,19 @@ def test_oversized_fund_window_has_no_job_and_allows_same_root_correction(
         from app.data_demand import DataDemandConflict
         with pytest.raises(DataDemandConflict, match="already rejected"):
             require_no_fund_refusal(connection, row["mcp_request_id"])
+    if refusal_outcome == "unknown":
+        # The refusal proves no job was created, but cannot settle the ingress.
+        with pytest.raises(AgentConflict, match="unresolved ACP data demand"):
+            submit("2026-10-20")
+        assert main.market_automation_store.claim_data_repair() is None
+        with main.agent_store._transaction() as connection:
+            assert verify_fund_demand_refusals(connection, root) == proof
+        return
     accepted = submit("2026-10-20")  # Exactly 40 sessions.
     assert accepted["auto_continuation"]["status"] == "waiting"
     assert main.market_automation_store.claim_data_repair() is not None
-    from app.agent_research import AgentConflict
     with main.agent_store._transaction() as connection:
         with pytest.raises(AgentConflict, match="refusal marker"):
             verify_fund_demand_refusals(connection, root)
-    if refusal_outcome == "settled":
-        main.agent_store.close_runtime_root(root, boot_id=context["x-byq-runtime-boot-id"],
-                                            sequence=8, outcome="completed", event_sha256="1" * 64)
+    main.agent_store.close_runtime_root(root, boot_id=context["x-byq-runtime-boot-id"],
+                                        sequence=8, outcome="completed", event_sha256="1" * 64)

@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { dismissModelSetup } from "./modelSetupDismissal";
 
+test.beforeEach(async ({ page }) => { await dismissModelSetup(page); });
 interface PasswordTestAccount {
   label: string;
   username?: string;

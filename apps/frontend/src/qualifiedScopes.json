@@ -1,0 +1,38 @@
+{
+  "schema_version": "market-scopes.v1",
+  "funds": {
+    "fund_nav_research": {
+      "symbol": "015915.OF",
+      "label": "永赢医药创新智选混合 A 净值"
+    },
+    "etf_price_share_research": {
+      "symbol": "512480.SH",
+      "label": "国联安半导体 ETF 价格、份额与沪深 300",
+      "benchmark_symbol": "000300.SH"
+    },
+    "fund_holdings_research": {
+      "symbol": "512480.SH",
+      "label": "国联安半导体 ETF 四季报持仓",
+      "start_date": "20241231",
+      "end_date": "20241231"
+    },
+    "fund_dividend_research": {
+      "symbol": "510880.SH",
+      "label": "上证红利 ETF 现金分红",
+      "start_date": "20260116",
+      "end_date": "20260116"
+    },
+    "etf_split_research": {
+      "symbol": "512480.SH",
+      "label": "国联安半导体 ETF 份额拆分",
+      "start_date": "20260629",
+      "end_date": "20260708"
+    }
+  },
+  "macro": {
+    "start_date": "20241231",
+    "end_date": "20260331"
+  },
+  "index_history": ["000300.SH", "000905.SH"],
+  "index_valuation": ["000905.SH"]
+}

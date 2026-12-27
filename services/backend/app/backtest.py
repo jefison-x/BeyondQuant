@@ -1453,6 +1453,17 @@ def build_backtest_analysis(
             for key in ("initial_capital", "commission_rate", "stamp_tax_rate", "slippage_rate", "lot_size")
         },
     })
+    # Keep the immutable engine result in ratio units. Normalize only this read projection.
+    from .quant_metrics import decimal, display
+    normalized = {"annualization_sessions": 252, "risk_free_rate_pct": 0}
+    for key in ("total_return", "benchmark_return", "excess_return", "max_drawdown",
+                "annualized_return", "annualized_volatility"):
+        raw = decimal(summary.get(key))
+        if key == "max_drawdown" and raw is not None:
+            raw = -abs(raw)
+        suffix = "_pp" if key == "excess_return" else "_pct"
+        normalized[key + suffix] = display(raw * 100) if raw is not None else None
+    summary["research_metrics"] = normalized
     if feature_diagnostics:
         summary["feature_diagnostics"] = feature_diagnostics
 

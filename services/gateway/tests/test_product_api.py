@@ -874,7 +874,7 @@ def test_product_appearance_is_owner_scoped_and_versioned(monkeypatch) -> None:
             "preferences": {
                 "schema_version": "ui-preferences.v1",
                 "color_mode": payload.get("color_mode", "system"),
-                "accent_theme": payload.get("accent_theme", "emerald"),
+                "accent_theme": payload.get("accent_theme", "amber"),
                 "version": 1 if method == "PUT" else 0,
                 "updated_at": None,
             }
@@ -886,7 +886,7 @@ def test_product_appearance_is_owner_scoped_and_versioned(monkeypatch) -> None:
 
     response = client.get("/api/product/settings/appearance")
     assert response.status_code == 200
-    assert response.json()["preferences"]["accent_theme"] == "emerald"
+    assert response.json()["preferences"]["accent_theme"] == "amber"
     response = client.put(
         "/api/product/settings/appearance",
         json={
@@ -901,7 +901,29 @@ def test_product_appearance_is_owner_scoped_and_versioned(monkeypatch) -> None:
     assert all(call[1].endswith("/v1/users/user_abc123/ui-preferences") for call in calls)
     assert all(call[2]["headers"]["x-byq-owner-user-id"] == "user_abc123" for call in calls)
 
+@pytest.mark.parametrize("credential,model,expected", [
+    ("configured", "deepseek-v4.1-flash", {"status": "configured", "model": "deepseek-v4.1-flash"}),
+    ("resolver", "deepseek-v4.1-flash", {"status": "missing"}),
+    ("missing", "deepseek-v4.1-flash", {"status": "missing"}),
+    ("configured", "unexpected", {"status": "unavailable"}),
+])
+def test_system_model_projection(monkeypatch, credential, model, expected):
+    def ready(url, **kwargs):
+        assert url.endswith("/readyz")
+        return httpx.Response(200, request=httpx.Request("GET", url), json={
+            "runtime_adapter": "ready", "model_provider": "opencode-go-chat", "model": model,
+            "model_credentials": credential, "extra": "private",
+        })
+
+    monkeypatch.setattr(product_api.httpx, "get", ready)
+    assert product_api._system_model() == expected
+
+
 def test_product_model_settings_are_secret_free(monkeypatch) -> None:
+    def offline(*args, **kwargs):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(product_api.httpx, "get", offline)
     monkeypatch.setattr(product_api, "PRODUCT_TOKEN", "product-test-token")
     monkeypatch.setattr(product_api, "PRODUCT_PRINCIPAL", "product-user")
     class FakeResponse:
@@ -950,8 +972,11 @@ def test_product_model_settings_are_secret_free(monkeypatch) -> None:
             return FakeResponse({"profiles": []})
         if url.endswith("/v1/users/model-bindings"):
             return FakeResponse({"bindings": []})
-        if "/v1/users/model-credential-audit" in url:
-            return FakeResponse({"events": []})
+        if url.endswith("/v1/users/model-credential-audit?limit=50"):
+            return FakeResponse({"events": [{
+                "action": "created", "purpose": "model_api_key", "created_at": "2026-01-10",
+                "credential_id": "cred_example", "actor_principal": "private", "secret": "sensitive",
+            }]})
         raise AssertionError(url)
 
     monkeypatch.setattr(product_api.httpx, "request", fake_request)
@@ -961,6 +986,16 @@ def test_product_model_settings_are_secret_free(monkeypatch) -> None:
         headers={"Authorization": "Bearer product-test-token"},
     )
     assert response.status_code == 200
+    assert response.json()["system_model"] == {"status": "unavailable"}
+    assert "audit" not in response.json()
+    path = "/api/product/settings/security/key-history"
+    assert client.get(path).status_code == 401
+    history = client.get(path, headers={"Authorization": "Bearer product-test-token"})
+    assert history.status_code == 200
+    assert history.json() == {"events": [{
+        "action": "created", "purpose": "model_api_key", "created_at": "2026-01-10",
+        "credential_id": "cred_example",
+    }]}
     assert response.json()["credentials"]["masked"] is True
     assert response.json()["providers"][1]["provider"] == "opencode-go"
     assert response.json()["agents"][0]["name"] == "小巴 Product Agent"
@@ -981,6 +1016,7 @@ def test_product_model_settings_are_secret_free(monkeypatch) -> None:
 
 
 def test_product_search_credential_does_not_configure_models(monkeypatch) -> None:
+    monkeypatch.setattr(product_api, "_system_model", lambda: {"status": "missing"})
     monkeypatch.setattr(product_api, "PRODUCT_TOKEN", "product-test-token")
     monkeypatch.setattr(product_api, "PRODUCT_PRINCIPAL", "product-user")
 
@@ -2525,3 +2561,60 @@ def test_research_sync_group_and_policy_routes_project_exact_browser_request(mon
     identity["research_sync_groups"] = ["research"]
     assert client.put(route, json=change).status_code == 403
     assert client.post(stop, json=payload).status_code == 403
+
+
+def test_fund_catalog_shared_reads_and_trusted_admin_writes(monkeypatch):
+    monkeypatch.setattr(product_api, "GATEWAY_SERVICE_TOKEN", "s" * 48)
+    user = {"username": "reader", "user_id": "reader_id", "role": "user",
+            "_workspace": {"workspace_id": "workspace_reader"}}
+    monkeypatch.setattr(product_api, "resolve_user", lambda _: user)
+    seen = []
+
+    def backend(method, path, payload=None, **kw):
+        assert kw["headers"]["authorization"] == "Bearer " + "s" * 48
+        seen.append((method, path, kw["headers"]["x-byq-actor-role"], kw.get("params")))
+        return {}
+
+    monkeypatch.setattr(product_api, "_backend_request", backend)
+    client = TestClient(main.app)
+    client.cookies.set(product_api.SESSION_COOKIE, "reader_session")
+    base = "/api/product/data-center/fund-catalog"
+    assert client.get(base + "?market=E&category=ETF").status_code == 200
+    assert seen[-1] == ("GET", "/v1/data/fund-catalog", "user", {"market": "E", "category": "ETF"})
+    for suffix in ("/123456.OF", "/123456.OF/managers"):
+        assert client.get(base + suffix).status_code == 200
+    assert client.get(base + "/bad%3Fcode").status_code == 422
+    assert client.get(base + "/sync").status_code == 403
+    for suffix in ("/sync", "/123456.OF/managers"):
+        assert client.post(base + suffix, json={}, headers={"x-byq-actor-role": "admin"}).status_code == 403
+    assert len(seen) == 3
+    user["role"] = "admin"
+    assert client.post(base + "/sync", json={"mode": "full"}).status_code == 202
+    assert client.post(base + "/123456.OF/managers").status_code == 200
+    assert seen[-1][:3] == ("POST", "/v1/data/fund-catalog/123456.OF/managers", "admin")
+    assert client.get(base + "/1234567.OF").status_code == 200
+    assert client.post(base + "/1234567.OF/managers").status_code == 422
+    assert client.post(base + "/sync", json={}, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    client.cookies.clear()
+    assert client.get(base).status_code == 401
+
+
+def test_lifecycle_quality_requires_user_session_and_forwards_only_read(monkeypatch):
+    monkeypatch.setattr(product_api, "GATEWAY_SERVICE_TOKEN", "g" * 48)
+    user = {"username": "reader", "user_id": "reader_id", "role": "user",
+            "_workspace": {"workspace_id": "workspace_reader"}}
+    monkeypatch.setattr(product_api, "resolve_user", lambda _: user)
+    seen = []
+
+    def backend(method, path, payload=None, **kw):
+        seen.append((method, path, kw["headers"]["x-byq-actor-role"], kw["params"]))
+        return {}
+
+    monkeypatch.setattr(product_api, "_backend_request", backend)
+    client = TestClient(main.app)
+    path = "/api/product/data-center/lifecycle-quality?dataset=stocks"
+    assert client.get(path).status_code == 401
+    client.cookies.set(product_api.SESSION_COOKIE, "reader_session")
+    assert client.get(path, headers={"x-byq-actor-role": "admin"}).status_code == 200
+    assert client.post(path).status_code == 405
+    assert seen == [("GET", "/v1/data/lifecycle-quality", "user", {"dataset": "stocks"})]

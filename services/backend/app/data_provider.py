@@ -12,8 +12,13 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from hashlib import sha256
+from functools import wraps
 from typing import Any, Callable, Protocol
 from zoneinfo import ZoneInfo
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from .tushare_budget import Budget, DailyLimit, shared_store
 
 
 DAILY_FIELDS = (
@@ -687,6 +692,7 @@ class SwIndustryDailyBar:
 class SwIndustryDailyResult:
     bars: tuple[SwIndustryDailyBar, ...]
     provenance: Provenance
+    range_proofs: tuple[Provenance, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -954,7 +960,7 @@ class SecurityMasterResult:
 @dataclass(frozen=True)
 class TushareConfig:
     token: str
-    api_url: str = "http://api.tushare.pro"
+    api_url: str = "https://api.tushare.pro"
     timeout_seconds: float = 8.0
     max_retries: int = 2
     backoff_seconds: float = 0.25
@@ -962,18 +968,21 @@ class TushareConfig:
     cache_max_entries: int = 128
     # Explicit adapters may opt out for deterministic tests; from_env is conservative.
     request_interval_seconds: float = 0.0
+    shared_budget: Budget | None = None
 
     @classmethod
     def from_env(cls) -> "TushareConfig":
+        rules = Budget.from_env()
         return cls(
             token=os.getenv("TUSHARE_TOKEN", "").strip(),
-            api_url=os.getenv("TUSHARE_API_URL", "http://api.tushare.pro").strip(),
+            api_url=os.getenv("TUSHARE_API_URL", "https://api.tushare.pro").strip(),
             timeout_seconds=float(os.getenv("TUSHARE_TIMEOUT_SECONDS", "8")),
             max_retries=int(os.getenv("TUSHARE_MAX_RETRIES", "2")),
             backoff_seconds=float(os.getenv("TUSHARE_BACKOFF_SECONDS", "0.25")),
             cache_ttl_seconds=float(os.getenv("TUSHARE_CACHE_TTL_SECONDS", "300")),
             cache_max_entries=int(os.getenv("TUSHARE_CACHE_MAX_ENTRIES", "128")),
-            request_interval_seconds=float(os.getenv("TUSHARE_REQUEST_INTERVAL_SECONDS", "0.34")),
+            request_interval_seconds=rules.interval,
+            shared_budget=rules,
         )
 
 
@@ -1306,9 +1315,9 @@ class FundPortfolioRow:
         ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
         symbol = _bounded_provider_text(values["symbol"], "symbol", required=True)
         assert ts_code is not None and symbol is not None
-        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
-            raise ProviderProtocolError("provider returned a non-listed fund portfolio symbol")
-        if not _SYMBOL_PATTERN.fullmatch(symbol):
+        if not _FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ProviderProtocolError("provider returned an invalid fund portfolio symbol")
+        if not (_SYMBOL_PATTERN.fullmatch(symbol) or re.fullmatch(r"[0-9]{5}\.HK", symbol)):
             raise ProviderProtocolError("provider returned an invalid portfolio security symbol")
         ann_date = _provider_date(values["ann_date"], "ann_date")
         end_date = _provider_date(values["end_date"], "end_date")
@@ -1358,8 +1367,8 @@ class FundDivRow:
         values = _fund_values(fields, row, FUND_DIV_FIELDS, "fund-div")
         ts_code = _bounded_provider_text(values["ts_code"], "ts_code", required=True)
         assert ts_code is not None
-        if not _LISTED_FUND_SYMBOL_PATTERN.fullmatch(ts_code):
-            raise ProviderProtocolError("provider returned a non-listed fund dividend symbol")
+        if not _FUND_SYMBOL_PATTERN.fullmatch(ts_code):
+            raise ProviderProtocolError("provider returned an invalid fund dividend symbol")
         ann_date = _provider_date(values["ann_date"], "ann_date")
         try:
             imp_anndate = _optional_provider_date(values.get("imp_anndate"), "imp_anndate")
@@ -1567,6 +1576,32 @@ class IndexDailyBasicResult:
     provenance: Provenance
 
 
+def _observe_access(endpoint: str):
+    """Only validated responses are evidence. The observer never sees request arguments or returned rows."""
+    def decorate(fetch):
+        @wraps(fetch)
+        def observed(self, *args, **kwargs):
+            if self._access_observer is None:
+                return fetch(self, *args, **kwargs)
+            try:
+                result = fetch(self, *args, **kwargs)
+            except ProviderCredentialsMissing:
+                raise
+            except ProviderError as error:
+                outcome = ("denied" if isinstance(error, ProviderAuthorizationError)
+                           else "rate_limited" if isinstance(error, ProviderRateLimited) else "unavailable")
+                self._access_observer(endpoint, outcome, None)
+                raise
+            evidence = result[1] if isinstance(result, tuple) else result.provenance
+            proofs = evidence if isinstance(evidence, list) else [evidence]
+            if proofs and all(not proof.cache_hit and proof.endpoint == endpoint for proof in proofs):
+                count = sum(proof.row_count for proof in proofs)
+                self._access_observer(endpoint, "observed" if count else "empty", count)
+            return result
+        return observed
+    return decorate
+
+
 class TushareProvider:
     """Tushare adapter behind the BYQ-owned provider contract."""
 
@@ -1575,10 +1610,12 @@ class TushareProvider:
         config: TushareConfig,
         *,
         transport: ProviderTransport | None = None,
+        access_observer: Callable[[str, str, int | None], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._config = config
+        self._access_observer = access_observer
         self._transport = transport or UrlLibTransport()
         self._clock = clock
         self._sleep = sleep
@@ -1591,6 +1628,7 @@ class TushareProvider:
     def from_env(cls) -> "TushareProvider":
         return cls(TushareConfig.from_env())
 
+    @_observe_access("daily")
     def fetch_daily(self, request: DailyRequest) -> DailyResult:
         normalized = request.normalized()
         fingerprint = self._fingerprint(normalized)
@@ -1630,6 +1668,7 @@ class TushareProvider:
         self._set_cached(fingerprint, bars, provenance)
         return DailyResult(bars, provenance)
 
+    @_observe_access("trade_cal")
     def fetch_trading_calendar(self, request: TradingCalendarRequest) -> TradingCalendarResult:
         normalized = request.normalized()
         if not self._config.token:
@@ -1677,6 +1716,7 @@ class TushareProvider:
             ),
         )
 
+    @_observe_access("stk_limit")
     def fetch_price_limits(self, trade_date: str, *, symbols: set[str]) -> PriceLimitResult:
         normalized = _validate_date(trade_date, "trade_date")
         assert normalized is not None
@@ -1707,6 +1747,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate price-limit rows")
         return PriceLimitResult(limits, provenance)
 
+    @_observe_access("suspend_d")
     def fetch_suspensions(self, trade_date: str) -> SuspensionResult:
         normalized = _validate_date(trade_date, "trade_date")
         assert normalized is not None
@@ -1725,6 +1766,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate suspension rows")
         return SuspensionResult(suspensions, provenance)
 
+    @_observe_access("adj_factor")
     def fetch_adjustment_factors(self, trade_date: str) -> AdjustmentFactorResult:
         normalized = _validate_date(trade_date, "trade_date")
         assert normalized is not None
@@ -1738,6 +1780,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate adjustment-factor rows")
         return AdjustmentFactorResult(factors, provenance)
 
+    @_observe_access("dividend")
     def fetch_corporate_actions(self, ex_date: str) -> CorporateActionResult:
         normalized = _validate_date(ex_date, "ex_date")
         assert normalized is not None
@@ -1792,6 +1835,7 @@ class TushareProvider:
                 canonical[key] = action
         return CorporateActionResult(tuple(canonical[key] for key in sorted(canonical)), provenance)
 
+    @_observe_access("index_daily")
     def fetch_index_daily(self, index_symbol: str, start_date: str, end_date: str) -> IndexDailyResult:
         symbol = str(index_symbol).strip().upper()
         start = _validate_date(start_date, "start_date")
@@ -1812,6 +1856,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate index-daily rows")
         return IndexDailyResult(tuple(sorted(bars, key=lambda item: item.trade_date)), provenance)
 
+    @_observe_access("index_classify")
     def fetch_sw2021_level1(self) -> SwIndustryCatalogue:
         fields, rows, provenance = self._fetch_bounded_dataset(
             "index_classify", {"level": "L1", "src": "SW2021"},
@@ -1830,6 +1875,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned an incomplete SW2021 level-one catalogue")
         return SwIndustryCatalogue(tuple(industries[key] for key in sorted(industries)), provenance)
 
+    @_observe_access("index_member_all")
     def fetch_sw2021_level1_members(self, index_code: str):
         """Fetch exact current and historical partitions with a verified page end."""
         if not _SW_INDEX_CODE.fullmatch(index_code):
@@ -1872,6 +1918,7 @@ class TushareProvider:
             members.extend(partition.values())
         return members, evidence
 
+    @_observe_access("daily")
     def fetch_sw2021_breadth_closes(self, trade_date: str):
         date = _validate_date(trade_date, "trade_date")
         assert date is not None
@@ -1890,6 +1937,36 @@ class TushareProvider:
             closes[symbol] = close
         return closes, proof
 
+    @_observe_access("sw_daily")
+    def fetch_sw2021_level1_range(self, code: str, start: str, end: str) -> SwIndustryDailyResult:
+        """Internal bulk read. Bind each row to the requested series before transposing by day."""
+        start, end = _validate_date(start, "start_date"), _validate_date(end, "end_date")
+        if not start or not end or start > end or not isinstance(code, str) or not _SW_INDEX_CODE.fullmatch(code):
+            raise ValueError("invalid SW2021 range")
+        fields, rows, proof = self._fetch_bounded_dataset(
+            "sw_daily", {"ts_code": code, "start_date": start, "end_date": end},
+            SW_DAILY_RESEARCH_FIELDS, MAX_SW_DAILY_ROWS,
+        )
+        if len(rows) >= MAX_SW_DAILY_ROWS:
+            raise ProviderProtocolError("possibly truncated SW2021 range")
+        bars = {}
+        for row in rows:
+            values = _sw_row(fields, row, SW_DAILY_RESEARCH_FIELDS)
+            day = _provider_date(values["trade_date"], "trade_date")
+            if values["ts_code"] != code or not start <= day <= end or day in bars:
+                raise ProviderProtocolError("invalid or duplicate SW2021 range identity")
+            bars[day] = self._sw2021_bar(values, code, day)
+        return SwIndustryDailyResult(tuple(bars[key] for key in sorted(bars)), proof)
+
+    @staticmethod
+    def _sw2021_bar(values, code, date):
+        numbers = _finite_values(values, SW_DAILY_RESEARCH_FIELDS[2:])
+        close, amount = numbers["close"], numbers["amount"]
+        if close is None or close <= 0 or (amount is not None and amount < 0):
+            raise ProviderProtocolError("provider returned invalid SW2021 close or amount")
+        return SwIndustryDailyBar(code, date, close, amount, numbers["pe"], numbers["pb"])
+
+    @_observe_access("sw_daily")
     def fetch_sw2021_level1_daily(
         self, trade_date: str, catalogue: SwIndustryCatalogue,
     ) -> SwIndustryDailyResult:
@@ -1912,13 +1989,10 @@ class TushareProvider:
                 continue
             if code in bars:
                 raise ProviderProtocolError("provider returned duplicate SW2021 level-one daily rows")
-            numbers = _finite_values(values, SW_DAILY_RESEARCH_FIELDS[2:])
-            close, amount = numbers["close"], numbers["amount"]
-            if close is None or close <= 0 or (amount is not None and amount < 0):
-                raise ProviderProtocolError("provider returned invalid SW2021 close or amount")
-            bars[code] = SwIndustryDailyBar(code, date, close, amount, numbers["pe"], numbers["pb"])
+            bars[code] = self._sw2021_bar(values, code, date)
         return SwIndustryDailyResult(tuple(bars[key] for key in sorted(bars)), provenance)
 
+    @_observe_access("index_weight")
     def fetch_index_weights(self, index_symbol: str, start_date: str, end_date: str) -> IndexWeightResult:
         symbol = str(index_symbol).strip().upper()
         start = _validate_date(start_date, "start_date")
@@ -1939,6 +2013,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate index-weight rows")
         return IndexWeightResult(tuple(sorted(weights, key=lambda item: (item.trade_date, item.constituent_symbol))), provenance)
 
+    @_observe_access("daily_basic")
     def fetch_daily_basic(self, trade_date: str) -> DailyBasicResult:
         normalized = _validate_date(trade_date, "trade_date")
         assert normalized is not None
@@ -1952,6 +2027,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate daily-basic rows")
         return DailyBasicResult(tuple(sorted(values, key=lambda item: item.ts_code)), provenance)
 
+    @_observe_access("fina_indicator")
     def fetch_financial_indicators(
         self, symbol: str, report_start_date: str, report_end_date: str,
     ) -> FinancialIndicatorResult:
@@ -2039,6 +2115,7 @@ class TushareProvider:
         )
         return fields, rows, provenance
 
+    @_observe_access("stock_basic")
     def fetch_security_master(self, request: SecurityMasterRequest | None = None) -> SecurityMasterResult:
         normalized = (request or SecurityMasterRequest()).normalized()
         if not self._config.token:
@@ -2104,9 +2181,10 @@ class TushareProvider:
         return SecurityMasterResult(ordered, provenance, dataset_id, normalized.statuses, ordered_quarantine)
 
     def _request(self, payload: dict[str, object]) -> tuple[list[str], list[list[Any]]]:
+        endpoint = str(payload["api_name"])
         last_status: int | None = None
         for attempt in range(self._config.max_retries + 1):
-            self._wait_for_request_budget()
+            self._wait_for_request_budget(endpoint)
             try:
                 response = self._transport.post(
                     self._config.api_url,
@@ -2120,6 +2198,8 @@ class TushareProvider:
                 continue
 
             last_status = response.status_code
+            if response.status_code == 429:
+                self._cooldown(endpoint)
             if response.status_code == 429 or response.status_code >= 500:
                 if attempt >= self._config.max_retries:
                     if response.status_code == 429:
@@ -2127,11 +2207,14 @@ class TushareProvider:
                     raise ProviderUnavailable("Tushare service is unavailable")
                 self._backoff(attempt)
                 continue
+            if response.status_code in (401, 403):
+                raise ProviderAuthorizationError("Tushare rejected the configured credentials")
             if response.status_code >= 400:
                 raise ProviderUnavailable("Tushare request returned an HTTP error")
             try:
-                return self._decode(response.body)
+                return self._decode(response.body, paginated="offset" in payload.get("params", {}))
             except ProviderRateLimited:
+                self._cooldown(endpoint)
                 if attempt >= self._config.max_retries:
                     raise
                 self._backoff(attempt)
@@ -2139,7 +2222,23 @@ class TushareProvider:
 
         raise ProviderUnavailable(f"Tushare request failed with status {last_status}")
 
-    def _wait_for_request_budget(self) -> None:
+    def _cooldown(self, endpoint: str) -> None:
+        if self._config.shared_budget:
+            try:
+                shared_store().cooldown(endpoint)
+            except SQLAlchemyError:
+                raise ProviderUnavailable("Tushare scheduling is unavailable") from None
+
+    def _wait_for_request_budget(self, endpoint: str) -> None:
+        if rules := self._config.shared_budget:
+            try:
+                while delay := shared_store().claim(endpoint, rules):
+                    self._sleep(delay)
+            except DailyLimit:
+                raise ProviderRateLimited("Tushare daily request budget reached") from None
+            except SQLAlchemyError:
+                raise ProviderUnavailable("Tushare scheduling is unavailable") from None
+            return
         interval = self._config.request_interval_seconds
         if not math.isfinite(interval) or interval < 0 or interval > 60:
             raise ValueError("Tushare request interval is invalid")
@@ -2151,7 +2250,7 @@ class TushareProvider:
                 now = self._clock()
             self._next_request_at = max(now, self._next_request_at) + interval
 
-    def _decode(self, body: bytes) -> tuple[list[str], list[list[Any]]]:
+    def _decode(self, body: bytes, *, paginated: bool = False) -> tuple[list[str], list[list[Any]]]:
         try:
             envelope = json.loads(body)
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -2161,10 +2260,13 @@ class TushareProvider:
 
         code = envelope.get("code")
         if code not in (0, None):
-            if code in (2002, 401, 403):
-                raise ProviderAuthorizationError("Tushare rejected the configured credentials")
-            if code in (429, -429):
+            # The provider can use the same application code for permissions
+            # and quotas. Only classify the message, never log or return it.
+            message = str(envelope.get("msg") or "")
+            if code in (429, -429) or any(word in message for word in ("每分钟最多", "每小时最多", "每天最多", "每秒最多", "频率限制")):
                 raise ProviderRateLimited("Tushare rejected the request rate")
+            if code in (2002, 401, 403) or "权限" in message or "积分不足" in message:
+                raise ProviderAuthorizationError("Tushare rejected the configured credentials")
             raise ProviderUnavailable("Tushare rejected the request")
 
         data = envelope.get("data")
@@ -2172,6 +2274,8 @@ class TushareProvider:
             return list(DAILY_FIELDS), []
         if not isinstance(data, dict):
             raise ProviderProtocolError("Tushare data is not an object")
+        if not paginated and (data.get("has_more") or envelope.get("has_more")):
+            raise ProviderProtocolError("Tushare signalled a truncated response")
         fields = data.get("fields")
         items = data.get("items")
         if not isinstance(fields, list) or not all(isinstance(field, str) for field in fields):
@@ -2218,6 +2322,7 @@ class TushareProvider:
             while len(self._cache) > self._config.cache_max_entries:
                 self._cache.popitem(last=False)
 
+    @_observe_access("fund_basic")
     def fetch_fund_basic(self, request: FundBasicRequest | None = None) -> FundBasicResult:
         normalized = (request or FundBasicRequest()).normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2232,6 +2337,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate fund catalogue rows")
         return FundBasicResult(tuple(sorted(items, key=lambda item: item.ts_code)), provenance)
 
+    @_observe_access("fund_nav")
     def fetch_fund_nav(self, request: FundNavRequest) -> FundNavResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2249,6 +2355,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate fund nav rows")
         return FundNavResult(tuple(sorted(items, key=lambda item: (item.nav_date, item.ts_code))), provenance)
 
+    @_observe_access("fund_daily")
     def fetch_fund_daily(self, request: FundDailyRequest) -> FundDailyResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2264,6 +2371,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate fund-daily rows")
         return FundDailyResult(tuple(sorted(bars, key=lambda item: item.trade_date)), provenance)
 
+    @_observe_access("fund_share")
     def fetch_fund_share(self, request: FundShareRequest) -> FundShareResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2277,6 +2385,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate fund-share rows")
         return FundShareResult(tuple(sorted(items, key=lambda item: item.trade_date)), provenance)
 
+    @_observe_access("fund_portfolio")
     def fetch_fund_portfolio(self, request: FundPortfolioRequest) -> FundPortfolioResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2292,6 +2401,7 @@ class TushareProvider:
             tuple(sorted(items, key=lambda item: (item.ann_date, item.symbol))), provenance,
         )
 
+    @_observe_access("fund_div")
     def fetch_fund_div(self, request: FundDivRequest) -> FundDivResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2327,6 +2437,7 @@ class TushareProvider:
             provenance,
         )
 
+    @_observe_access("fund_adj")
     def fetch_fund_adj(self, request: FundAdjRequest) -> FundAdjResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(
@@ -2340,6 +2451,7 @@ class TushareProvider:
             raise ProviderProtocolError("provider returned duplicate fund adjustment rows")
         return FundAdjResult(tuple(sorted(items, key=lambda item: item.trade_date)), provenance)
 
+    @_observe_access("index_dailybasic")
     def fetch_index_daily_basic(self, request: IndexDailyBasicRequest) -> IndexDailyBasicResult:
         normalized = request.normalized()
         fields, rows, provenance = self._fetch_bounded_dataset(

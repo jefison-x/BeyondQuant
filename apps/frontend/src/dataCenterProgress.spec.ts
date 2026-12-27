@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DataCenterStatus } from "@/api/types";
-import { mergeDataCenterProgress } from "./dataCenterProgress";
+import { mergeDataCenterProgress, syncFailureLabel } from "./dataCenterProgress";
 
 function statusFixture(marker: number): DataCenterStatus {
   return {
@@ -51,5 +51,15 @@ describe("mergeDataCenterProgress", () => {
     expect(merged.source).toBe(current.source);
     expect(merged.automation.config).toBe(current.automation.config);
     expect(merged.index_catalog).toBe(current.index_catalog);
+  });
+});
+
+describe("syncFailureLabel", () => {
+  it("distinguishes rejected requests, quota limits and missing configuration", () => {
+    expect(syncFailureLabel("authorization_failed")).toContain("请求被拒绝");
+    expect(syncFailureLabel("rate_limited")).toContain("限流");
+    expect(syncFailureLabel("credentials_missing")).toContain("未配置");
+    expect(syncFailureLabel("unknown_private_code")).toBeNull();
+    expect(syncFailureLabel(null)).toBeNull();
   });
 });

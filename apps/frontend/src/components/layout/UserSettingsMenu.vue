@@ -87,6 +87,7 @@ async function handleCommand(command: string) {
           <el-dropdown-item command="/user/research"><el-icon><Bell /></el-icon>审批历史</el-dropdown-item>
           <el-dropdown-item command="/user/reset" divided><el-icon><RefreshLeft /></el-icon>重置工作区</el-dropdown-item>
           <el-dropdown-item v-if="auth.isAdmin" command="system-settings"><el-icon><Tools /></el-icon>系统设置</el-dropdown-item>
+          <el-dropdown-item v-else-if="auth.user" command="/data-center/macro"><el-icon><FolderOpened /></el-icon>数据中心</el-dropdown-item>
           <el-dropdown-item command="logout" divided>
             <el-icon><SwitchButton /></el-icon>
             退出登录
@@ -138,9 +139,9 @@ async function handleCommand(command: string) {
 
 .user-avatar {
   align-items: center;
-  background: var(--byq-brand);
+  background: var(--byq-brand-fill);
   border-radius: 999px;
-  color: var(--byq-on-brand);
+  color: var(--byq-on-brand-fill);
   display: inline-flex;
   flex: 0 0 auto;
   font-size: 14px;

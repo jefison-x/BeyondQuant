@@ -7,6 +7,8 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from packages.contracts.market_scopes import FUND_SCOPES, check_fund_symbol
+
 from .data_provider import (
     FundAdjRequest,
     FundBasicRequest,
@@ -16,6 +18,7 @@ from .data_provider import (
     FundShareRequest,
 )
 from .db import PgStoreMixin, execute
+from .market_evidence import FUND_DISCLOSURES
 from .market_readiness import _hash, _research_date, _source_provenance, _verified_calendar_document
 
 
@@ -24,107 +27,47 @@ DIVIDEND_KIND = "fund_dividend_research"
 SPLIT_KIND = "etf_split_research"
 FUND_EVENT_KINDS = (HOLDINGS_KIND, DIVIDEND_KIND, SPLIT_KIND)
 
-HOLDINGS_SYMBOL = "512480.SH"
-DIVIDEND_SYMBOL = "510880.SH"
-SPLIT_SYMBOL = "512480.SH"
-FUND_EVENT_SYMBOLS = {HOLDINGS_KIND: HOLDINGS_SYMBOL, DIVIDEND_KIND: DIVIDEND_SYMBOL, SPLIT_KIND: SPLIT_SYMBOL}
+FUND_EVENT_SYMBOLS = {kind: FUND_SCOPES[kind]["symbol"] for kind in FUND_EVENT_KINDS}
+HOLDINGS_SYMBOL = FUND_EVENT_SYMBOLS[HOLDINGS_KIND]
+DIVIDEND_SYMBOL = FUND_EVENT_SYMBOLS[DIVIDEND_KIND]
+SPLIT_SYMBOL = FUND_EVENT_SYMBOLS[SPLIT_KIND]
 FUND_EVENT_DISCLOSURES = (HOLDINGS_KIND, DIVIDEND_KIND)
-HOLDINGS_REPORT_DATE = "20241231"
-HOLDINGS_ANNOUNCEMENT_DATE = "20250122"
-DIVIDEND_ANNOUNCEMENT_DATE = "20260116"
-SPLIT_START_DATE = "20260629"
-SPLIT_END_DATE = "20260708"
-SPLIT_REGISTRATION_DATE = "20260702"
-SPLIT_EX_DATE = "20260703"
 _TIMEZONE = ZoneInfo("Asia/Shanghai")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_SPLIT_SESSIONS = (
-    "20260629", "20260630", "20260701", "20260702",
-    "20260703", "20260706", "20260707", "20260708",
-)
 
-_HOLDINGS_FILING = "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2025-01-22/512480_20250122_2K2D.pdf"
-_DIVIDEND_FILING = "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-01-16/510880_20260116_DSHH.pdf"
-_SPLIT_FILING = "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2026-06-29/512480_20260629_CA4B.pdf"
-
-# This small manifest is copied from the issuer's public 2024 Q4 report, §§5.3.1–5.3.2.
-# Runtime supplier observations must match it before any holding is persisted.
-_OFFICIAL_HOLDINGS: dict[str, tuple[dict[str, object], ...]] = {
-    "index_investment_top_10": (
-        {"symbol": "688981.SH", "name": "中芯国际", "amount": 22_341_093, "market_value_cny": 2_113_914_219.66, "reported_nav_ratio_percent": 8.86},
-        {"symbol": "688041.SH", "name": "海光信息", "amount": 10_447_922, "market_value_cny": 1_564_994_236.38, "reported_nav_ratio_percent": 6.56},
-        {"symbol": "688256.SH", "name": "寒武纪", "amount": 2_338_982, "market_value_cny": 1_539_050_156.00, "reported_nav_ratio_percent": 6.45},
-        {"symbol": "002371.SZ", "name": "北方华创", "amount": 3_579_071, "market_value_cny": 1_399_416_761.00, "reported_nav_ratio_percent": 5.87},
-        {"symbol": "603501.SH", "name": "韦尔股份", "amount": 9_561_930, "market_value_cny": 998_361_111.30, "reported_nav_ratio_percent": 4.18},
-        {"symbol": "688012.SH", "name": "中微公司", "amount": 4_892_554, "market_value_cny": 925_475_514.64, "reported_nav_ratio_percent": 3.88},
-        {"symbol": "688008.SH", "name": "澜起科技", "amount": 12_838_104, "market_value_cny": 871_707_261.60, "reported_nav_ratio_percent": 3.65},
-        {"symbol": "603986.SH", "name": "兆易创新", "amount": 7_456_399, "market_value_cny": 796_343_413.20, "reported_nav_ratio_percent": 3.34},
-        {"symbol": "600584.SH", "name": "长电科技", "amount": 16_091_196, "market_value_cny": 657_486_268.56, "reported_nav_ratio_percent": 2.76},
-        {"symbol": "002049.SZ", "name": "紫光国微", "amount": 7_627_257, "market_value_cny": 490_966_533.09, "reported_nav_ratio_percent": 2.06},
-    ),
-    "active_investment_top_5": (
-        {"symbol": "301626.SZ", "name": "苏州天脉", "amount": 957, "market_value_cny": 62_951.46, "reported_nav_ratio_percent": 0.00},
-        {"symbol": "688615.SH", "name": "合合信息", "amount": 289, "market_value_cny": 47_910.42, "reported_nav_ratio_percent": 0.00},
-        {"symbol": "301611.SZ", "name": "珂玛科技", "amount": 804, "market_value_cny": 45_104.40, "reported_nav_ratio_percent": 0.00},
-        {"symbol": "688449.SH", "name": "联芸科技", "amount": 1_406, "market_value_cny": 41_392.64, "reported_nav_ratio_percent": 0.00},
-        {"symbol": "688605.SH", "name": "先锋精科", "amount": 744, "market_value_cny": 39_937.92, "reported_nav_ratio_percent": 0.00},
-    ),
-}
-_OFFICIAL_NAV_CNY = 23_858_374_877.89
-_OFFICIAL_SECTOR_SUMMARY = {
-    "schema": "issuer_report_2024_q4_section_5_2",
-    "classification_scope": "index_investment_only; issuer-reported categories, not SW2021",
-    "denominator": "ending_fund_net_assets_cny",
-    "index_manufacturing_market_value_cny": 20_230_602_474.81,
-    "index_manufacturing_nav_ratio_percent": 84.79,
-    "index_equity_market_value_cny": 23_783_449_728.40,
-    "index_equity_nav_ratio_percent": 99.69,
-    "source_url": _HOLDINGS_FILING,
-    "source_section": "§5.2, printed pp.12–13",
-}
-_OFFICIAL_ACTIVE_INVESTMENT_SUMMARY = {
-    "schema": "issuer_report_2024_q4_section_5_2_2",
-    "classification_scope": "active_investment_only; issuer-reported categories, not SW2021",
-    "denominator": "ending_fund_net_assets_cny",
-    "active_equity_market_value_cny": 621_255.01,
-    "active_equity_nav_ratio_percent": 0.00,
-    "source_url": _HOLDINGS_FILING,
-    "source_section": "§5.2.2, printed p.13",
-}
-_DIVIDEND_ANCHOR = {
-    "ts_code": DIVIDEND_SYMBOL,
-    "ann_date": DIVIDEND_ANNOUNCEMENT_DATE,
-    "record_date": "20260120",
-    "ex_date": "20260121",
-    "pay_date": "20260126",
-    "div_cash_cny_per_share": 0.143,
-    "source_url": _DIVIDEND_FILING,
-}
-_SPLIT_ANCHOR = {
-    "ts_code": SPLIT_SYMBOL,
-    "announcement_date": "20260629",
-    "registration_date": SPLIT_REGISTRATION_DATE,
-    "ex_date": SPLIT_EX_DATE,
-    "share_ratio": 2.0,
-    "source_url": _SPLIT_FILING,
-}
+# Issuer evidence is a control, never a replacement for a missing supplier row.
+_HOLDINGS_REPORT = FUND_DISCLOSURES[HOLDINGS_KIND]
+_DIVIDEND_ANCHOR = FUND_DISCLOSURES[DIVIDEND_KIND]
+_SPLIT_ANCHOR = FUND_DISCLOSURES[SPLIT_KIND]["event"]
+_SPLIT_SESSIONS = tuple(FUND_DISCLOSURES[SPLIT_KIND]["sessions"])
+HOLDINGS_REPORT_DATE = _HOLDINGS_REPORT["report_period"]
+HOLDINGS_ANNOUNCEMENT_DATE = _HOLDINGS_REPORT["announcement_date"]
+DIVIDEND_ANNOUNCEMENT_DATE = _DIVIDEND_ANCHOR["ann_date"]
+SPLIT_START_DATE = _SPLIT_SESSIONS[0]
+SPLIT_END_DATE = _SPLIT_SESSIONS[-1]
+SPLIT_REGISTRATION_DATE = _SPLIT_ANCHOR["registration_date"]
+SPLIT_EX_DATE = _SPLIT_ANCHOR["ex_date"]
+_HOLDINGS_FILING = _HOLDINGS_REPORT["source_url"]
+_DIVIDEND_FILING = _DIVIDEND_ANCHOR["source_url"]
+_OFFICIAL_HOLDINGS = _HOLDINGS_REPORT["holdings"]
+_OFFICIAL_NAV_CNY = _HOLDINGS_REPORT["net_assets_cny"]
+_OFFICIAL_SECTOR_SUMMARY = _HOLDINGS_REPORT["sector_summary"]
+_OFFICIAL_ACTIVE_INVESTMENT_SUMMARY = _HOLDINGS_REPORT["active_investment_summary"]
 
 
 def fund_event_preparation_requirement(payload: dict) -> dict[str, str]:
-    """Validate the three fixed event scopes; symbols and dates are not caller-selected."""
+    """Match an explicit instrument and window to a qualified historical disclosure."""
     if (not isinstance(payload, dict)
-            or set(payload) != {"scope_kind", "start_date", "end_date"}
+            or set(payload) - {"symbol"} != {"scope_kind", "start_date", "end_date"}
             or payload.get("scope_kind") not in FUND_EVENT_KINDS):
-        raise ValueError("fund event preparation requires only scope_kind, start_date and end_date")
+        raise ValueError("fund event preparation requires only scope_kind, start_date, end_date and optional symbol")
     start = _research_date(payload["start_date"], "start_date")
     end = _research_date(payload["end_date"], "end_date")
     kind = payload["scope_kind"]
-    expected = {
-        HOLDINGS_KIND: (HOLDINGS_REPORT_DATE, HOLDINGS_REPORT_DATE),
-        DIVIDEND_KIND: (DIVIDEND_ANNOUNCEMENT_DATE, DIVIDEND_ANNOUNCEMENT_DATE),
-        SPLIT_KIND: (SPLIT_START_DATE, SPLIT_END_DATE),
-    }[kind]
-    if (start, end) != expected:
+    if "symbol" in payload:
+        check_fund_symbol(kind, payload["symbol"])
+    registered = FUND_SCOPES[kind]
+    if (start, end) != (registered["start_date"], registered["end_date"]):
         raise ValueError("fund event scope must match its exact approved symbol and date window")
     frozen = {
         "kind": kind,
@@ -280,11 +223,7 @@ class FundEventResearchStore(PgStoreMixin):
         if provider is None:
             provider = provider_factory()
 
-        symbol = {
-            HOLDINGS_KIND: HOLDINGS_SYMBOL,
-            DIVIDEND_KIND: DIVIDEND_SYMBOL,
-            SPLIT_KIND: SPLIT_SYMBOL,
-        }[kind]
+        symbol = FUND_EVENT_SYMBOLS[kind]
         basic_result = provider.fetch_fund_basic(FundBasicRequest(market="E", ts_code=symbol))
         basic_rows = list(getattr(basic_result, "rows", ()))
         if (len(basic_rows) != 1 or str(getattr(basic_rows[0], "ts_code", "")).upper() != symbol
@@ -372,6 +311,8 @@ class FundEventResearchStore(PgStoreMixin):
                 nav_percent = market_value / _OFFICIAL_NAV_CNY * 100.0
                 positions.append({
                     **official,
+                    "amount": amount,
+                    "market_value_cny": market_value,
                     "group": group,
                     "source_announcement_date": HOLDINGS_ANNOUNCEMENT_DATE,
                     "concentration_nav_ratio_percent": nav_percent,
@@ -642,14 +583,13 @@ class FundEventResearchStore(PgStoreMixin):
     def _verified_snapshot(raw: object, version: str, requirement: dict[str, str]) -> dict[str, object]:
         if not isinstance(raw, dict) or _hash(raw) != version:
             raise ValueError("fund event snapshot cannot be verified")
-        symbol = {
-            HOLDINGS_KIND: HOLDINGS_SYMBOL,
-            DIVIDEND_KIND: DIVIDEND_SYMBOL,
-            SPLIT_KIND: SPLIT_SYMBOL,
-        }[requirement["kind"]]
+        symbol = FUND_EVENT_SYMBOLS[requirement["kind"]]
         if (raw.get("schema_version") != "fund-event-source-snapshot.v1"
                 or raw.get("requirement") != requirement
                 or raw.get("symbol") != symbol
+                or not isinstance(raw.get("identity"), dict)
+                or str(raw["identity"].get("ts_code")).upper() != raw["symbol"]
+                or str(raw["identity"].get("market")).upper() != "E"
                 or not isinstance(raw.get("calendar"), dict)
                 or not isinstance(raw.get("source"), dict)):
             raise ValueError("fund event snapshot identity cannot be verified")
@@ -685,7 +625,28 @@ class FundEventResearchStore(PgStoreMixin):
         controls = snapshot.get("official_controls")
         if not isinstance(positions, list) or not isinstance(report, dict) or not isinstance(controls, dict):
             raise ValueError("fund holdings projection cannot be verified")
-        positions = [dict(row) for row in positions if isinstance(row, dict)]
+        if (report.get("report_period") != HOLDINGS_REPORT_DATE
+                or report.get("announcement_date") != HOLDINGS_ANNOUNCEMENT_DATE
+                or report.get("source_url") != _HOLDINGS_FILING
+                or controls.get("concentration_denominator_cny") != _OFFICIAL_NAV_CNY
+                or controls.get("sector_summary") != _OFFICIAL_SECTOR_SUMMARY
+                or controls.get("active_investment_summary") != _OFFICIAL_ACTIVE_INVESTMENT_SUMMARY):
+            raise ValueError("fund holdings controls differ from qualified filing")
+        # A valid checksum alone cannot qualify a different issuer or cohort.
+        expected = {
+            (group, row["symbol"]): row for group, rows in _OFFICIAL_HOLDINGS.items() for row in rows
+        }
+        for row in positions:
+            if not isinstance(row, dict):
+                raise ValueError("fund holding projection cannot be verified")
+            control = expected.pop((str(row.get("group")), str(row.get("symbol"))), None)
+            if (control is None or row.get("name") != control["name"]
+                    or row.get("reported_nav_ratio_percent") != control["reported_nav_ratio_percent"]
+                    or not _close(_finite(row.get("amount"), "holding amount"), control["amount"], tolerance=0.001)
+                    or not _close(_finite(row.get("market_value_cny"), "holding market value"),
+                                  control["market_value_cny"], tolerance=0.01)):
+                raise ValueError("fund holding differs from qualified filing")
+        positions = [dict(row) for row in positions]
         index_count = sum(row.get("group") == "index_investment_top_10" for row in positions)
         active_count = sum(row.get("group") == "active_investment_top_5" for row in positions)
         complete = bool(snapshot.get("coverage_complete")) and index_count == 10 and active_count == 5
@@ -703,6 +664,8 @@ class FundEventResearchStore(PgStoreMixin):
             "state": "ready" if complete else "partial",
             "scope_kind": HOLDINGS_KIND,
             "symbol": HOLDINGS_SYMBOL,
+            "start_date": requirement["start_date"],
+            "end_date": requirement["end_date"],
             "as_of_date": cutoff,
             "data_version": data_version,
             "snapshot_version": snapshot_version,
@@ -738,7 +701,8 @@ class FundEventResearchStore(PgStoreMixin):
         verified = bool(snapshot.get("coverage_complete")) and isinstance(event, dict)
         events: list[dict[str, object]] = []
         if verified:
-            assert isinstance(event, dict)
+            if not _dividend_matches_anchor(event):
+                raise ValueError("fund dividend differs from qualified filing")
             item = dict(event)
             item["timeline"] = {
                 "announcement": {"date": item["ann_date"], "status": "published"},
@@ -751,6 +715,8 @@ class FundEventResearchStore(PgStoreMixin):
             "state": "ready" if verified else "partial",
             "scope_kind": DIVIDEND_KIND,
             "symbol": DIVIDEND_SYMBOL,
+            "start_date": requirement["start_date"],
+            "end_date": requirement["end_date"],
             "as_of_date": cutoff,
             "data_version": data_version,
             "snapshot_version": snapshot_version,
@@ -769,7 +735,7 @@ class FundEventResearchStore(PgStoreMixin):
         observations = snapshot.get("observations")
         missing = snapshot.get("missing")
         event = snapshot.get("event")
-        if not isinstance(observations, list) or not isinstance(missing, dict) or not isinstance(event, dict):
+        if not isinstance(observations, list) or not isinstance(missing, dict) or event != _SPLIT_ANCHOR:
             raise ValueError("ETF split projection cannot be verified")
         rows = [dict(row) for row in observations if isinstance(row, dict)]
         factor_control_valid = bool(snapshot.get("factor_event_control_valid"))
@@ -792,7 +758,8 @@ class FundEventResearchStore(PgStoreMixin):
                     before.get("factor_adjusted_close_cny"),
                     after.get("factor_adjusted_close_cny"),
                 )
-        share_before = by_date.get("20260701")
+        previous_session = _SPLIT_SESSIONS[_SPLIT_SESSIONS.index(SPLIT_REGISTRATION_DATE) - 1]
+        share_before = by_date.get(previous_session)
         share_register = by_date.get(SPLIT_REGISTRATION_DATE)
         share_change = None
         share_ratio = None
@@ -820,10 +787,17 @@ class FundEventResearchStore(PgStoreMixin):
             "factor_event_control_valid": factor_control_valid,
             "price_event_control_valid": price_control_valid,
             "metrics": {
-                "raw_price_return_20260702_to_20260703": raw_return,
-                "split_adjusted_price_reference_return_20260702_to_20260703": adjusted_return,
-                "share_observation_change_20260701_to_20260702_ten_thousand": share_change,
-                "share_observation_ratio_20260701_to_20260702": share_ratio,
+                "raw_price_return": raw_return,
+                "split_adjusted_price_reference_return": adjusted_return,
+                "share_observation_change_ten_thousand": share_change,
+                "share_observation_ratio": share_ratio,
+                "price_window": [SPLIT_REGISTRATION_DATE, SPLIT_EX_DATE],
+                "share_window": [previous_session, SPLIT_REGISTRATION_DATE],
+                # Reproduce v1 response keys for existing readers of historical receipts.
+                f"raw_price_return_{SPLIT_REGISTRATION_DATE}_to_{SPLIT_EX_DATE}": raw_return,
+                f"split_adjusted_price_reference_return_{SPLIT_REGISTRATION_DATE}_to_{SPLIT_EX_DATE}": adjusted_return,
+                f"share_observation_change_{previous_session}_to_{SPLIT_REGISTRATION_DATE}_ten_thousand": share_change,
+                f"share_observation_ratio_{previous_session}_to_{SPLIT_REGISTRATION_DATE}": share_ratio,
                 "share_unit_switch_at_registration_date": switch_at_registration,
             },
             "units": {

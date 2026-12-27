@@ -548,12 +548,23 @@ def test_backend_data_center_routes_are_admin_scoped_and_secret_free(monkeypatch
     assert capabilities.status_code == 200
     payload = capabilities.json()
     assert payload["schema_version"] == "market-data-capabilities.v1"
+    assets = payload["asset_status"]
+    assert assets["stock_basic"]["total"] == assets["stock_basic"]["listed"] == 1
+    assert assets["stock_basic"]["paused"] == assets["stock_basic"]["delisted"] == 0
+    assert assets["stock_basic"]["quarantined"] == 0
+    assert assets["stock_basic"]["last_sync_at"]
+    stock_basic = next(v for v in assets["interfaces"] if v["endpoint"] == "stock_basic")
+    assert stock_basic["status"] == "observed" and stock_basic["credential_binding"] == "unverified"
+    assert any(v["kind"] == "stock_basic" and v["status"] == "completed" for v in assets["recent_syncs"])
+    assert "股票名录共 1 条" in payload["answer_guidance"]
+    for private in ("requested_by", "error_message", "credential_id", "snapshot_id", "job_id", "idempotency_key"):
+        assert private not in str(assets)
     assert payload["provider_access_checked"] is False
     assert payload["coverage_completeness_claimed"] is False
     datasets = {item["id"]: item for item in payload["datasets"]}
     assert set(datasets) == {
         "stock_daily", "stock_valuation", "stock_fundamentals", "index_daily", "index_valuation", "sw2021_comparison", "sw2021_breadth",
-        "fund_nav_research", "etf_price_share_research", "fund_holdings_research", "cn_macro_release_research",
+        "market_series", "fund_nav_research", "etf_price_share_research", "fund_holdings_research", "cn_macro_release_research",
         "fund_dividend_research", "etf_split_research",
     }
     for key, symbol in (
@@ -1079,7 +1090,7 @@ def test_repair_waits_for_session_jobs_and_reports_terminal_failure() -> None:
     claimed = automation.claim_data_repair()
     assert claimed is not None and claimed["request_id"] == repair["request_id"]
     jobs = automation.enqueue_dates(["20260824"], scheduled_by="ml:test")
-    automation.defer_data_repair(repair["request_id"])
+    automation.defer_data_repair(repair["request_id"], expected_generation=claimed["repair_generation"])
 
     class MissingReadiness:
         def assess(self, _requirement):
@@ -1140,7 +1151,8 @@ def test_research_preparation_terminal_retry_is_single_use() -> None:
         requirement = {"requirement_sha256": "c" * 64, "start_date": "20260824", "end_date": "20260824"}
         repair = store.request_data_repair(requirement=requirement, requested_by="research-preparation:test")
         request_id = repair["request_id"]
-        store.complete_data_repair(request_id, error="session_repair_failed")
+        claimed = store.claim_data_repair()
+        store.complete_data_repair(request_id, error="session_repair_failed", expected_generation=claimed["repair_generation"])
         first = data_repair_terminal_revision(store.get_data_repair(request_id))
         barrier = Barrier(2)
 
@@ -1154,7 +1166,8 @@ def test_research_preparation_terminal_retry_is_single_use() -> None:
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(retry) for _ in range(2)]
             assert sorted(f.result(timeout=10) for f in futures) == ["queued", "stale"]
-        store.complete_data_repair(request_id, error="session_repair_failed")
+        claimed = store.claim_data_repair()
+        store.complete_data_repair(request_id, error="session_repair_failed", expected_generation=claimed["repair_generation"])
         assert data_repair_terminal_revision(store.get_data_repair(request_id)) != first
         with pytest.raises(MarketAutomationConflict):
             store.retry_data_repair_if_terminal(request_id, terminal_revision=first)
@@ -1176,7 +1189,7 @@ def test_bad_waiting_repair_does_not_block_following_reconciliation() -> None:
         )
         claimed = automation.claim_data_repair()
         assert claimed is not None and claimed["request_id"] == repair["request_id"]
-        automation.defer_data_repair(repair["request_id"])
+        automation.defer_data_repair(repair["request_id"], expected_generation=claimed["repair_generation"])
         repairs.append(repair)
 
     class IsolatedReadiness:

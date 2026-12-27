@@ -59,28 +59,37 @@ def _validate(payload):
 
 
 def _require_idle_data_continuation(connection, rows, demands, conversation, params, value, readiness_store):
-    """Permit only a verified, unclaimed event to survive replacement of its idle shell.
-
-    The normal claim operation still rechecks readiness and all user settings.
-    An existing dispatch can never be retried through this path.
-    """
+    """Reconcile persisted answers and freeze one same-question batch before hashing it."""
     from .agent_research import AgentConflict
     from .data_demand import DataDemandNotFound
     from .research_data_continuation import ResearchDataContinuationStore as Continuations, _message_sha256
 
-    pending = [row for row in rows if row["status"] in {"waiting", "dispatching", "bound"}]
+    for row in rows:
+        if row["status"] == "bound":
+            row.update(Continuations._bound_outcome(connection, row))
+    pending = [r for r in rows if r["status"] in {"waiting", "dispatching", "bound"}]
     if not pending:
         return
-    if len(pending) != 1 or readiness_store is None:
+    if (readiness_store is None or len(pending) > 8 or any(r["status"] != "waiting" for r in pending)
+            or not any(r["reason"] == "verified_data_ready" for r in pending)):
         raise AgentConflict("unresolved data continuation prevents replacement")
     row = pending[0]
-    if (row["status"] != "waiting" or row["reason"] != "verified_data_ready"
-            or row["conversation_id"] != conversation["conversation_id"] or row["trace_id"] != params["trace"]
-            or row["source_root_id"] != value["root_run_id"] or row["source_boot_id"] != value["previous_boot_id"]
-            or not isinstance(row["ready_input_sha256"], str) or not _HEX64.fullmatch(row["ready_input_sha256"])
-            or any(row[key] is not None for key in ("dispatch_boot_id", "dispatch_content_sha256",
-                                                   "dispatch_root_id", "claimed_at", "bound_at"))):
-        raise AgentConflict("data continuation has no exact unclaimed ready receipt")
+    same_question = ("conversation_id", "trace_id", "source_root_id", "source_boot_id",
+                     "source_message_id", "source_message_sequence", "source_message_sha256")
+    group = [r for r in rows if all(r[key] == row[key] for key in same_question)]
+    if (len(group) > 8 or any(r not in group for r in pending)
+            or len({r["source_observation_id"] for r in group}) != len(group)):
+        raise AgentConflict("replacement needs one bounded group of distinct source observations")
+    # The idle shell is either the original intake or the last successful sibling.
+    original = (row["source_root_id"], row["source_boot_id"])
+    retired = (value["root_run_id"], value["previous_boot_id"])
+    if original != retired:
+        prior = [r for r in group if (r["dispatch_root_id"], r["dispatch_boot_id"]) == retired
+                 and r["status"] == "succeeded" and r["reason"] == "verified_answer_persisted"]
+        if len(prior) != 1:
+            raise AgentConflict("data continuation lacks a settled sibling on the retired root")
+    if row["conversation_id"] != conversation["conversation_id"] or row["trace_id"] != params["trace"]:
+        raise AgentConflict("data continuation belongs to a different conversation")
     context = dict(owner_principal=params["owner"], workspace_id=params["workspace"],
                    session_id=params["session"], trace_id=params["trace"])
     try:
@@ -90,29 +99,59 @@ def _require_idle_data_continuation(connection, rows, demands, conversation, par
     if (not Continuations._auto_continue_enabled(connection, params["owner"])
             or Continuations._newer_user_message(connection, row)):
         raise AgentConflict("data continuation is disabled or superseded")
+    message = fetch_one(connection, """SELECT message_id,sequence,content FROM product_conversation_messages
+        WHERE message_id=:id AND conversation_id=:conversation AND owner_principal=:owner AND role='user'""",
+        {"id": row["source_message_id"], "conversation": conversation["conversation_id"], "owner": params["owner"]})
+    if (message is None or message["sequence"] != row["source_message_sequence"]
+            or _message_sha256(message["content"]) != row["source_message_sha256"]):
+        raise AgentConflict("data continuation source changed")
+    by_id = {d["demand_id"]: d for d in demands}
+    for member in pending:
+        _verify_waiting_member(connection, member, by_id.get(member["demand_id"]), params, readiness_store)
+
+
+def _verify_waiting_member(connection, row, demand, params, readiness_store):
+    from .agent_research import AgentConflict
+    from .research_data_continuation import ResearchDataContinuationStore as Continuations
+
+    if any(row[key] is not None for key in ("dispatch_boot_id", "dispatch_content_sha256",
+                                             "dispatch_root_id", "claimed_at", "bound_at")):
+        raise AgentConflict("data continuation was already claimed")
     ingress = fetch_one(connection, """SELECT sequence,status,settlement_json,arguments_sha256
                    FROM agent_acp_tool_ingress_observations
                    WHERE mcp_request_id=:id AND owner_principal=:owner AND workspace_id=:workspace
                      AND session_id=:session AND trace_id=:trace AND root_run_id=:root
                      AND runtime_boot_id=:boot AND actor_principal=:actor AND origin='root' AND depth=0
                      AND tool_name='byq_data_demand_create' FOR SHARE""",
-                {**params, "id": row["source_observation_id"], "root": value["root_run_id"],
-                 "boot": value["previous_boot_id"], "actor": "byq-product-agent-" + params["session"]})
+                {**params, "id": row["source_observation_id"], "root": row["source_root_id"],
+                 "boot": row["source_boot_id"], "actor": "byq-product-agent-" + params["session"]})
     if (ingress is None or ingress["arguments_sha256"] != row["source_arguments_sha256"]
             or not Continuations._source_root_is_settled(connection, {
                 **row, "observation_sequence": ingress["sequence"], "observation_status": ingress["status"],
                 "observation_settlement": ingress["settlement_json"]})):
         raise AgentConflict("data continuation source evidence changed")
-    message = fetch_one(connection, """SELECT message_id,sequence,content FROM product_conversation_messages
-        WHERE message_id=:id AND conversation_id=:conversation AND owner_principal=:owner AND role='user'""",
-        {"id": row["source_message_id"], "conversation": conversation["conversation_id"], "owner": params["owner"]})
-    demand = next((d for d in demands if d["demand_id"] == row["demand_id"]), None)
-    if (message is None or message["sequence"] != row["source_message_sequence"]
-            or _message_sha256(message["content"]) != row["source_message_sha256"]
-            or demand is None or demand["status"] != "ready" or demand["trace_id"] != params["trace"]
-            or demand["scope_json"] != row["scope_json"] or demand["requirements_json"] != row["requirements_json"]
-            or Continuations._assess_ready(row, readiness_store) != row["ready_input_sha256"]):
-        raise AgentConflict("data continuation readiness or source changed")
+    if (demand is None or demand["trace_id"] != params["trace"]
+            or demand["scope_json"] != row["scope_json"] or demand["requirements_json"] != row["requirements_json"]):
+        raise AgentConflict("data continuation demand changed")
+    # peek nominates one ready event. Other untouched siblings must be verified
+    # under the same locks. Never replace a previously pinned input version.
+    untouched = row["reason"] == "awaiting_verified_data" and row["ready_input_sha256"] is None
+    if untouched and demand["status"] in {"failed", "partial", "cancelled"}:
+        row.update(Continuations._finish(connection, row, "failed", "data_preparation_not_ready"))
+        return
+    if demand["status"] != "ready":
+        raise AgentConflict("data continuation demand is not ready")
+    version = Continuations._assess_ready(row, readiness_store, connection=connection,
+        series_version=(demand.get("progress_json") or {}).get("series_data_version"))
+    # A transient miss rotates a sibling to the back of the peek queue.
+    # Recheck it here so a recovered snapshot cannot starve behind the head.
+    retry_snapshot = row["reason"] == "awaiting_verified_snapshot"
+    if version is None or row["ready_input_sha256"] not in (None, version):
+        raise AgentConflict("data continuation readiness changed")
+    if untouched or retry_snapshot:
+        row.update(Continuations._pin_ready(connection, row, version))
+    elif row["reason"] != "verified_data_ready" or row["ready_input_sha256"] != version:
+        raise AgentConflict("data continuation has no exact ready receipt")
 
 
 def authorize_session_replacement(store, session_id, *, owner_principal, workspace_id, trace_id, payload,
@@ -270,7 +309,9 @@ def _authorize_under_gate(store, session_id, *, owner_principal, workspace_id, t
                             raise AgentConflict("native binding receipt changed")
                 ingress = execute(connection, """SELECT * FROM agent_acp_tool_ingress_observations
                     WHERE root_run_id=:root ORDER BY sequence FOR UPDATE""", {"root": root_id})
-                if any(i["status"] != "settled" or i["settlement_json"] is None for i in ingress):
+                from .rejected_preparation_receipt import verified_closed_rejection
+                if (any(i["status"] != "settled" or i["settlement_json"] is None for i in ingress)
+                        and not verified_closed_rejection(connection, root_id, ingress)):
                     raise AgentConflict("unsettled tool ingress prevents replacement")
                 claims = execute(connection, """SELECT * FROM agent_domain_call_claims
                     WHERE root_run_id=:root ORDER BY claim_id FOR UPDATE""", {"root": root_id})
@@ -329,6 +370,10 @@ def _authorize_under_gate(store, session_id, *, owner_principal, workspace_id, t
                 raise AgentConflict("unresolved data preparation prevents replacement")
             _require_idle_data_continuation(connection, continuations, demands, conversation, params,
                                             value, readiness_store)
+            # The pre-0141 snapshot did not include the nullable group owner.
+            for demand in demands:
+                if demand.get("preparation_root") is None:
+                    demand.pop("preparation_root", None)
             digest = _digest(dict(conversation_id=conversation["conversation_id"], roots=evidence,
                 tasks=tasks, product_approvals=product_approvals, continuations=continuations, demands=demands))
             response = dict(operation_id=value["binding_sha256"], boot_id=value["boot_id"],

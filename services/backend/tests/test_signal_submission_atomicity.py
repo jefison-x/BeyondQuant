@@ -127,7 +127,7 @@ def test_worker_repairs_after_commit_without_rearming_terminal(monkeypatch, tmp_
     assert promote_waiting_signal_jobs(jobs, main.market_readiness_store, automation) == 0
     claimed = automation.claim_data_repair()
     assert claimed["request_id"] == first["request_id"]
-    automation.complete_data_repair(first["request_id"], error="synthetic repair failure")
+    automation.complete_data_repair(first["request_id"], error="synthetic repair failure", expected_generation=claimed["repair_generation"])
     assert promote_waiting_signal_jobs(jobs, main.market_readiness_store, automation) == 0
     preserved = automation._fetch_one("SELECT * FROM market_data_repair_requests")
     assert preserved["status"] == "failed" and preserved["request_id"] == first["request_id"]

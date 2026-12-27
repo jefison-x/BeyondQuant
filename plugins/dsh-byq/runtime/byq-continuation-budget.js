@@ -446,7 +446,7 @@ export const name = 'byq-continuation-budget';
 const RECOVERY_READS = new Set([
   'web_search', 'pdf_read',
   ...['market_daily', 'market_fund_research', 'market_index_daily', 'market_valuation',
-      'market_fundamentals', 'market_industry_comparison', 'market_macro_releases',
+      'market_fundamentals', 'market_industry_comparison', 'market_macro_releases', 'market_series',
       'market_session_context', 'market_data_capabilities', 'research_get', 'agent_context', 'agent_roles',
       'agent_approval_get', 'factor_job_get', 'backtest_task_get', 'ml_training_get']
     .map(name => 'mcp__byq__byq_' + name),

@@ -1,0 +1,71 @@
+{
+  "schema_version": "macro-releases.v1",
+  "qualification": "ADR-0127",
+  "releases": [
+    {
+      "series": "gdp_annual",
+      "period": "2024",
+      "published_at": "2025-01-17T10:00:00+08:00",
+      "stage": "preliminary",
+      "values": {
+        "nominal_cny_100m": 1349084,
+        "real_yoy_pct": 5.0
+      },
+      "source_url": "https://www.stats.gov.cn/sj/zxfb/202501/t20250117_1958332.html"
+    },
+    {
+      "series": "gdp_annual",
+      "period": "2024",
+      "published_at": "2025-12-26T09:30:00+08:00",
+      "stage": "final_verification",
+      "values": {
+        "nominal_cny_100m": 1348066,
+        "real_yoy_pct": 5.0
+      },
+      "source_url": "https://www.stats.gov.cn/sj/zxfb/202512/t20251226_1962144.html"
+    },
+    {
+      "series": "manufacturing_pmi",
+      "period": "2026-03",
+      "published_at": "2026-03-31T09:30:00+08:00",
+      "stage": "first_release",
+      "values": {
+        "index_points": 50.4
+      },
+      "source_url": "https://www.stats.gov.cn/sj/zxfb/202603/t20260331_1962889.html"
+    },
+    {
+      "series": "cpi",
+      "period": "2026-03",
+      "published_at": "2026-04-10T09:30:00+08:00",
+      "stage": "first_release",
+      "values": {
+        "yoy_pct": 1.0,
+        "mom_pct": -0.7
+      },
+      "source_url": "https://www.stats.gov.cn/sj/zxfb/202604/t20260410_1963264.html"
+    },
+    {
+      "series": "ppi",
+      "period": "2026-03",
+      "published_at": "2026-04-10T09:30:00+08:00",
+      "stage": "first_release",
+      "values": {
+        "yoy_pct": 0.5,
+        "mom_pct": 1.0
+      },
+      "source_url": "https://www.stats.gov.cn/sj/zxfb/202604/t20260410_1963263.html"
+    },
+    {
+      "series": "gdp_quarter",
+      "period": "2026Q1",
+      "published_at": "2026-04-16T10:00:00+08:00",
+      "stage": "preliminary",
+      "values": {
+        "nominal_cny_100m": 334193,
+        "real_yoy_pct": 5.0
+      },
+      "source_url": "https://www.stats.gov.cn/sj/zxfbhjd/202604/t20260416_1963330.html"
+    }
+  ]
+}

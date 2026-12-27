@@ -52,11 +52,13 @@ def test_fund_requirement_is_closed_bounded_and_canonical() -> None:
     assert requirement["end_date"] == _END
     assert len(requirement["requirement_sha256"]) == 64
 
+    query = {"scope_kind": FUND_NAV_KIND, "start_date": _START, "end_date": _END}
+    assert fund_preparation_requirement({**query, "symbol": FUND_NAV_SYMBOL}) == requirement
+    for wrong in (ETF_SYMBOL, None, ""):
+        with pytest.raises(ValueError, match="fund symbol"):
+            fund_preparation_requirement({**query, "symbol": wrong})
     with pytest.raises(ValueError, match="only scope_kind"):
-        fund_preparation_requirement({
-            "scope_kind": FUND_NAV_KIND, "start_date": _START, "end_date": _END,
-            "symbol": FUND_NAV_SYMBOL,
-        })
+        fund_preparation_requirement({**query, "symbols": [FUND_NAV_SYMBOL]})
     with pytest.raises(ValueError, match="at most 60"):
         fund_preparation_requirement({
             "scope_kind": ETF_PRICE_SHARE_KIND, "start_date": "20261001", "end_date": _END,

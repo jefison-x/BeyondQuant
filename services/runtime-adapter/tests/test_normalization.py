@@ -532,3 +532,129 @@ def test_raw_chunks_and_unknown_events_do_not_cross_the_boundary() -> None:
     assert normalize(notify("assistant/chunk", {"text": "private partial"})) == []
     assert normalize(notify("request/context", {"credentials": "private"})) == []
     assert normalize(notify("future/private-event", {"value": "private"})) == []
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("historical_date_required", "历史截止日最晚为昨天"),
+    ("unsupported_symbol", "接口不支持该标的类型"),
+    ("invalid_screen", "核对筛选条件"),
+])
+def test_public_market_validation_label_is_allowlisted(code, expected):
+    state = NormalizationState()
+    args = dict(root_session=True, call_id="read")
+    kw = dict(trace_id="t", session_id="s", state=state)
+    normalize_runtime_observation(RuntimeObservation(kind="tool.call", **args,
+        tool_name="mcp__byq__byq_market_series"), sequence=1, **kw)
+    receipt = {"service": "beyondquant-mcp", "status": "error",
+               "backend": {"validation": {"code": code}, "guidance": "private text"}}
+    event, = normalize_runtime_observation(RuntimeObservation(kind="tool.result", **args,
+        tool_failed=True, tool_result=receipt), sequence=2, **kw)
+    assert event["payload"]["state"] == "failed" and expected in event["payload"]["label"]
+    assert "private text" not in str(event)
+
+
+@pytest.mark.parametrize("market", ["E", "O"])
+def test_public_fund_screen_label_covers_both_markets(market):
+    state = NormalizationState()
+    args = dict(root_session=True, call_id="fund-screen")
+    kw = dict(trace_id="t", session_id="s", state=state)
+    normalize_runtime_observation(RuntimeObservation(kind="tool.call", **args,
+        tool_name="mcp__byq__byq_market_series"), sequence=1, **kw)
+    receipt = {"service": "beyondquant-mcp", "status": "ok", "endpoint": "fund_screen",
+               "integrity": {"market": market}}
+    event, = normalize_runtime_observation(RuntimeObservation(kind="tool.result", **args,
+        tool_result=receipt), sequence=2, **kw)
+    assert event["payload"]["label"] == "筛选境内基金"
+
+
+@pytest.mark.parametrize("tool,fields,expected", [
+    ("series", {"endpoint": "fund_screen", "integrity": {"full_scan": True}}, "汇总基金分批筛选结果"),
+    ("industry_comparison", {"coverage": {"projection": "endpoints_only"}}, "核对分段行业数据"),
+    ("industry_comparison", {"coverage": {"projection": "private input"}}, "查询行业与宽基对照"),
+])
+def test_long_market_research_labels_use_only_public_operation_names(tool, fields, expected):
+    state = NormalizationState()
+    args = dict(root_session=True, call_id="research")
+    kw = dict(trace_id="t", session_id="s", state=state)
+    normalize_runtime_observation(RuntimeObservation(kind="tool.call", **args,
+        tool_name="mcp__byq__byq_market_" + tool), sequence=1, **kw)
+    receipt = {"service": "beyondquant-mcp", "status": "ok", **fields}
+    event, = normalize_runtime_observation(RuntimeObservation(kind="tool.result", **args,
+        tool_result=receipt), sequence=2, **kw)
+    assert event["payload"]["label"] == expected
+    assert "private input" not in str(event)
+
+
+def _acp_activity(state, call_id, args, text, failed=False, tool="byq_market_industry_comparison"):
+    from app.compat.dsh_acp import AcpNotification, DshAcpCompatibility
+    updates = [
+        {"sessionUpdate": "tool_call", "title": "mcp__byq__"+tool, "rawInput": args},
+        {"sessionUpdate": "tool_call_update", "status": "failed" if failed else "completed",
+         "content": [{"type": "content", "content": {"type": "text", "text": text}}]},
+    ]
+    for update in updates:
+        event, = normalize_runtime_observation(DshAcpCompatibility.observe(
+            AcpNotification("session/update", {"sessionId": "s", "update": {**update, "toolCallId": call_id}}),
+            root_session_id="s"), state=state, trace_id="t", session_id="s", sequence=state.activity_count+1)
+        assert "secret" not in str(event)
+    return event["payload"]
+
+
+@pytest.mark.parametrize("change", ["none", "date", "turn", "industry", "version", "unknown"])
+def test_breadth_correction_requires_same_turn_scope_and_success(change):
+    state = NormalizationState()
+    args = dict(start_date="2021-12-24", end_date="2026-12-24", mode="breadth")
+    error = "Error: Input validation error: Invalid arguments for tool byq_market_industry_comparison: secret"
+    first = _acp_activity(state, "a", dict(args, limit=200), error, True)
+    assert first["state"] == "failed" and "参数校验未通过" in first["label"]
+    if change == "turn":
+        state.reset_turn()
+    if change == "industry":
+        args["industry_code"] = "801780.SI"
+    if change == "date":
+        args["end_date"] = "2026-12-23"
+    if change == "version":
+        args["data_version"] = "a"*64
+    text = json.dumps({"service": "beyondquant-mcp", "status": "outcome_unknown" if change == "unknown" else "ok",
+                       "state": "not_prepared"})
+    second = _acp_activity(state, "b", args, text)
+    assert ("已自动纠正参数" in second["label"]) == (change == "none")
+    third = _acp_activity(state, "c", args, text)
+    assert "已自动纠正参数" not in third["label"]
+
+
+@pytest.mark.parametrize("text", ["secret", "Error: Input validation error: Invalid arguments for tool byq_market_daily: secret"])
+def test_unverified_parameter_failure_is_generic(text):
+    payload = _acp_activity(NormalizationState(), "a", {}, text, True)
+    assert payload["state"] == "failed" and "参数校验" not in payload["label"]
+
+
+@pytest.mark.parametrize("field,status,expected,label", [
+    ("demand", "queued", "waiting", "补数已排队"),
+    ("demand", "running", "waiting", "正在补数"),
+    ("demand", "syncing", "waiting", "正在补数"),
+    ("demand", "cancelled", "cancelled", "补数请求已取消"),
+    ("preparation", "research_group_full", "completed", "未创建补数任务"),
+    ("demand", "failed", "failed", "补数执行失败"),
+])
+def test_preparation_activity_separates_admission_and_outcome(field, status, expected, label):
+    text = json.dumps({"service": "beyondquant-mcp", "status": "ok",
+                       field: {"status": status, "request_id": None, "error": "secret"}})
+    tool = "byq_data_demand_get" if status in ("syncing", "cancelled") else "byq_data_demand_create"
+    payload = _acp_activity(NormalizationState(), "a", {}, text, tool=tool)
+    assert payload["state"] == expected and payload["label"] == label
+
+
+def test_parallel_aggregate_read_is_not_mistaken_for_a_correction():
+    state = NormalizationState()
+    tool = "byq_market_industry_comparison"
+    def emit(kind, call, **kwargs):
+        event, = normalize_runtime_observation(RuntimeObservation(kind=kind, root_session=True, call_id=call,
+            tool_name=f"mcp__byq__{tool}", **kwargs), state=state, trace_id="t", session_id="s",
+            sequence=state.activity_count+1)
+        return event["payload"]
+    emit("tool.call", "a", breadth_scope=("scope", True))
+    emit("tool.call", "b", breadth_scope=("scope", False))
+    emit("tool.result", "a", tool_failed=True, rejected_input_tool=tool)
+    result = emit("tool.result", "b", tool_result={"service": "beyondquant-mcp", "status": "ok"})
+    assert "自动纠正" not in result["label"]

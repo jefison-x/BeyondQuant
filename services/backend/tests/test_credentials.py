@@ -953,6 +953,26 @@ def test_profile_disable_enable_lifecycle_is_idempotent_and_owner_scoped() -> No
     store.close()
 
 
+def test_revoke_keeps_deleted_profile_terminal_after_same_name_recreation() -> None:
+    store = _store()
+    credential = store.create_credential("alice", _credential_payload(), actor="alice")
+    payload = {
+        "credential_id": credential["credential_id"], "display_name": "同名档案",
+        "provider": "deepseek", "model": "deepseek-flash",
+    }
+    old = store.create_profile("alice", dict(payload, key_name="original"))
+    store.delete_profile(old["profile_id"], "alice", expected_version=1)
+    new = store.create_profile("alice", dict(payload, key_name="replacement"))
+    assert store.reconcile_profile_creation("alice", "original")["profile_id"] == old["profile_id"]
+    assert store.reconcile_profile_creation("alice", "replacement")["profile_id"] == new["profile_id"]
+    store.revoke_credential(credential["credential_id"], "alice", actor="alice",
+                            expected_version=1, request_id="revoke-after-recreate")
+    assert {p["profile_id"]: (p["status"], p["version"]) for p in store.list_profiles("alice")} == {
+        old["profile_id"]: ("deleted", 2), new["profile_id"]: ("disabled", 2),
+    }
+    store.close()
+
+
 def _repository_root() -> Path:
     candidates: list[Path] = []
     env_root = os.environ.get("BYQ_REPO_ROOT")
@@ -1013,3 +1033,26 @@ def test_continuation_profile_model_is_in_runtime_model_allowlist() -> None:
 
     assert ALLOWED_PROVIDER in RUNTIME_MODEL_ALLOWLIST
     assert ALLOWED_MODEL in RUNTIME_MODEL_ALLOWLIST[ALLOWED_PROVIDER]
+
+
+def test_reasoning_capabilities_survive_discovery_and_binding() -> None:
+    store = _store()
+    try:
+        credential = store.create_credential("alice", _credential_payload(), actor="alice")
+        models = ["deepseek-flash", "deepseek-v4-flash", "deepseek-reasoner", "deepseek-chat", "unknown"]
+        result = store.discover_models(
+            credential["credential_id"], owner="alice",
+            fetch=lambda *_: (200, json.dumps({"data": [{"id": m} for m in models]}).encode()),
+        )
+        assert [item["reasoning_supported"] for item in result["models"]] == [True, False, True, False, False]
+        payload = {
+            "credential_id": credential["credential_id"], "provider": "deepseek",
+            "display_name": "Reasoning", "temperature": 0.2, "reasoning_enabled": True,
+        }
+        profile = store.create_profile("alice", {**payload, "model": "deepseek-flash", "key_name": "flash"})
+        store.bind("alice", "byq-product", profile["profile_id"])
+        assert store.resolve_model("alice", "byq-product")["reasoning_enabled"] is True
+        with pytest.raises(ValueError, match="does not support reasoning"):
+            store.create_profile("alice", {**payload, "model": "deepseek-chat", "key_name": "chat"})
+    finally:
+        store.close()

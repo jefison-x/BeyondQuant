@@ -103,6 +103,7 @@ class SlotFakeCompatibility(FakeAcpCompatibility):
             # record before RuntimeAdapter.prepare_prompt validates the guard.
             # This is synthetic evidence; it performs no tool or provider call.
             guard = json.loads(base64.b64decode(continuation_guard_b64))
+            harness.test_provider_config = guard[0].get("config", {})
             if len(guard) == 5:
                 config = guard[4]["insert"][0]["config"]
                 journal = session_root / (
@@ -416,7 +417,8 @@ def test_ordinary_product_root_uses_only_owner_resolved_search_key(slot_runtime,
     runtime.acknowledge_terminal("slot-search-explicit", receipt)
 
 
-def test_official_ordinary_roots_resolve_search_for_each_fresh_process(slot_runtime, monkeypatch):
+@pytest.mark.parametrize("enabled", [True, False])
+def test_official_ordinary_roots_resolve_search_for_each_fresh_process(slot_runtime, monkeypatch, enabled):
     import httpx
 
     runtime, compatibility, _registry = slot_runtime
@@ -425,7 +427,7 @@ def test_official_ordinary_roots_resolve_search_for_each_fresh_process(slot_runt
         "model": "deepseek-flash", "api_key": "shared-official-key",
         "profile_id": "profile_test", "profile_version": 2,
         "credential_id": "cred_test", "credential_version": 2,
-        "binding_version": 2,
+        "binding_version": 2, "reasoning_enabled": enabled,
     }
     seen = []
 
@@ -452,6 +454,8 @@ def test_official_ordinary_roots_resolve_search_for_each_fresh_process(slot_runt
     second, receipt = _run_to_idle(runtime, "slot-official-search", "next official turn")
     second_harness = compatibility.successful_starts[-1]
     assert second != first and second_harness is not first_harness
+    for harness in (first_harness, second_harness):
+        assert harness.test_provider_config["thinking"] == ("enabled" if enabled else "disabled")
     assert second_harness.environment["DEEPSEEK_SEARCH_API_KEY"] == "shared-official-key"
     assert seen == [{"owner_principal": "slot-owner", "session_id": "slot-official-search",
                      "trace_id": "trace-slot-official-search"}] * 2
@@ -3053,7 +3057,7 @@ def _terminal_payloads(record) -> list[dict]:
 @pytest.mark.parametrize(("status", "domain_stop", "expected"), [
     (500, None, "model-service-unavailable"), (503, None, "model-service-unavailable"),
     (429, None, "model-service-rate-limited"), (401, None, "model-service-auth-failed"),
-    (403, None, "model-service-auth-failed"), (400, None, "model-request-rejected"),
+    (402, None, "model-balance-insufficient"), (403, None, "model-service-auth-failed"), (400, None, "model-request-rejected"),
     (200, None, "model-run-failed"), ("500", None, "model-run-failed"),
     (500, "domain-correction-stopped", "domain-correction-stopped"),
 ])
@@ -3260,6 +3264,15 @@ def test_research_data_continuation_requires_closed_original_runtime(monkeypatch
     monkeypatch.setattr(adapter, "_get", lambda session_id: record)
     monkeypatch.setattr(adapter, "task_ready_qualified", lambda _record: True)
 
+    adapter._acp_product_slots = True
+    record.workspace_id = "workspace-a"
+    def busy(workspace):
+        assert workspace == record.workspace_id
+        raise ProductSlotBusy("busy")
+    slots = SimpleNamespace(get_available_binding=busy)
+    adapter._compatibility = SimpleNamespace(product_slots=slots)
+    assert adapter.research_data_continuation_readiness("session-a", root) == {"ready": False}
+    slots.get_available_binding = lambda workspace: object()
     assert adapter.research_data_continuation_readiness("session-a", root) == {"ready": True}
     assert adapter.research_data_continuation_readiness("session-a", "d" * 32) == {"ready": False}
     record.pending_terminal_receipts.add(root)
@@ -3542,3 +3555,131 @@ def test_chat_inclusive_prompt_with_unknown_split_stays_unclassified(cache):
     assert totals["input_tokens"] == totals["cache_read_tokens"] == 0
     assert totals["unclassified_input_tokens"] == 13
     assert totals["output_tokens"] == 5
+
+
+def _research_prompt_identity(key, content):
+    identity = json.dumps({"content": content, "research_data_continuation_id": key},
+                          sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def test_research_acceptance_survives_two_cold_boots_without_replay(slot_runtime, monkeypatch, tmp_path):
+    monkeypatch.setenv("BYQ_APPROVAL_RECEIPT_ROOT", str(tmp_path / "receipts"))
+    runtime, compat, _ = slot_runtime
+    session = "research-cold"
+    key = "rdcontinuation_" + "a" * 32
+    content = "继续研究已核验的数据"
+    digest = _research_prompt_identity(key, content)
+    kwargs = dict(require_model_key=True, conversation_context=[], idempotency_key=key,
+                  research_data_continuation_id=key)
+    _create(runtime, session, "workspace_slot_a")
+    _, receipt = _run_to_idle(runtime, session, "original")
+    runtime.acknowledge_terminal(session, receipt)
+    binds = []
+    monkeypatch.setattr(runtime, "_bind_research_data_continuation",
+                        lambda record, key, root, content: binds.append(root))
+    root = runtime.submit_prompt(session, content, **kwargs)
+    _wait_status(runtime, session, SessionStatus.IDLE)
+    receipt = runtime._get(session).terminal_receipts[root]
+    runtime.acknowledge_terminal(session, receipt)
+    runtime.release_session(session, preserve_conversation=True)
+    for epoch in (8, 9):
+        restarted = RuntimeAdapter(compat)
+        restarted.boot_id = uuid.uuid4().hex
+        restarted.require_current_backend_authority = lambda epoch=epoch: epoch
+        restarted._resolve_model = runtime._resolve_model
+        restarted._require_group_admission = runtime._require_group_admission
+        assert restarted.reconcile_prompt(session, key, digest) == {
+            "schema_version": "prompt-receipt.v1", "state": "accepted", "run_id": root}
+        with pytest.raises(SessionConflict):
+            restarted.reconcile_prompt(session, key, "0" * 64)
+        assert restarted.reconcile_prompt("other", key, digest)["state"] == "outcome_unknown"
+        tail = restarted._read_acp_binding(session)["sequence"]
+        restored = restarted.recover_acp_session(session, receipt, tail, trace_tail=tail)
+        boundary = restored["recovery_boundary"]
+        restarted.recover_acp_session(session, receipt, tail + 1, trace_tail=tail + 1,
+                                      boundary_ack_sha256=boundary["event_sha256"])
+        assert restarted.research_data_continuation_readiness(session, root) == {"ready": True}
+        assert restarted.submit_prompt(session, content, **kwargs) == root
+        with pytest.raises(SessionConflict):
+            restarted.submit_prompt(session, content + "changed", **kwargs)
+        if epoch == 8:
+            restarted.release_session(session, preserve_conversation=True)
+    assert binds == [root]
+    assert len(compat.successful_starts) == 2
+    next_key = "rdcontinuation_" + "d" * 32
+    monkeypatch.setattr(restarted, "_bind_research_data_continuation",
+                        lambda record, key, root, content: binds.append(root))
+    next_root = restarted.submit_prompt(session, "next verified group", require_model_key=True,
+                                        conversation_context=[], idempotency_key=next_key,
+                                        research_data_continuation_id=next_key)
+    _wait_status(restarted, session, SessionStatus.IDLE)
+    assert next_root != root and binds == [root, next_root]
+    assert len(compat.successful_starts) == 3
+    # The fixture Backend reads lifecycle evidence through its original adapter.
+    monkeypatch.setattr(runtime, "_get", restarted._get)
+    restarted.acknowledge_terminal(session, restarted._get(session).terminal_receipts[next_root])
+    restarted.release_session(session, preserve_conversation=True)
+
+
+def test_research_lost_bind_remains_unknown_across_boot(slot_runtime, monkeypatch, tmp_path):
+    monkeypatch.setenv("BYQ_APPROVAL_RECEIPT_ROOT", str(tmp_path / "receipts"))
+    runtime, compat, _ = slot_runtime
+    session = "research-lost-bind"
+    key = "rdcontinuation_" + "b" * 32
+    content = "continue"
+    digest = _research_prompt_identity(key, content)
+    kwargs = dict(require_model_key=True, conversation_context=[], idempotency_key=key,
+                  research_data_continuation_id=key)
+    _create(runtime, session, "workspace_slot_a")
+    _, receipt = _run_to_idle(runtime, session, "original")
+    runtime.acknowledge_terminal(session, receipt)
+    binds = []
+
+    def lost_bind(record, key, root, content):
+        binds.append(root)
+        raise RuntimeAuthorityUnavailable("lost confirmation")
+
+    monkeypatch.setattr(runtime, "_bind_research_data_continuation", lost_bind)
+    with pytest.raises(RuntimeAuthorityUnavailable):
+        runtime.submit_prompt(session, content, **kwargs)
+    with pytest.raises(SessionConflict, match="requires reconciliation"):
+        runtime.submit_prompt(session, content, **kwargs)
+    restarted = RuntimeAdapter(compat)
+    restarted.boot_id = uuid.uuid4().hex
+    assert restarted.reconcile_prompt(session, key, digest) == {
+        "schema_version": "prompt-receipt.v1", "state": "outcome_unknown"}
+    assert len(binds) == 1
+    assert len(compat.successful_starts) == 1
+
+
+def test_research_interrupted_response_is_accepted_but_unsettled(slot_runtime, monkeypatch, tmp_path):
+    monkeypatch.setenv("BYQ_APPROVAL_RECEIPT_ROOT", str(tmp_path / "receipts"))
+    runtime, compat, _ = slot_runtime
+    session = "research-interrupted"
+    key = "rdcontinuation_" + "e" * 32
+    content = "continue"
+    digest = _research_prompt_identity(key, content)
+    kwargs = dict(require_model_key=True, conversation_context=[], idempotency_key=key,
+                  research_data_continuation_id=key)
+    _create(runtime, session, "workspace_slot_a")
+    _, receipt = _run_to_idle(runtime, session, "original")
+    runtime.acknowledge_terminal(session, receipt)
+    calls = []
+
+    def interrupt(prepared, prompt, notify):
+        calls.append(prompt)
+        raise RuntimeError("response stream interrupted")
+
+    monkeypatch.setattr(runtime, "_bind_research_data_continuation", lambda *args: None)
+    monkeypatch.setattr(compat, "run_prepared_prompt", interrupt)
+    root = runtime.submit_prompt(session, content, **kwargs)
+    _wait_status(runtime, session, SessionStatus.FAILED)
+    assert runtime.submit_prompt(session, content, **kwargs) == root
+    restarted = RuntimeAdapter(compat)
+    restarted.boot_id = uuid.uuid4().hex
+    assert restarted.reconcile_prompt(session, key, digest) == {
+        "schema_version": "prompt-receipt.v1", "state": "accepted", "run_id": root}
+    assert restarted.research_data_continuation_readiness(session, root) == {"ready": False}
+    assert restarted._read_acp_binding(session)["settlement_receipt"] is None
+    assert len(calls) == 1

@@ -5,14 +5,19 @@ from __future__ import annotations
 import os
 import signal
 import time
+from threading import Event, Thread
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from app.credentials import CredentialStore
+from app.research_progress import track_repair
+from app.data_provider import ProviderUnavailable, ProviderRateLimited
 from app.data_demand import DataDemandStore
 from app.data_sync import DataSyncLeaseLost, DataSyncStore
 from app.industry_market_data import IndustryMarketDataStore
+from app.market_series import MarketSeriesStore, SERIES_KIND
 from app.macro_releases import MACRO_KIND, MacroReleaseStore
+from app.fund_catalog import FundCatalogStore
 from app.fund_event_research import FUND_EVENT_KINDS, FundEventResearchStore
 from app.fund_research import FUND_NAV_KIND, FUND_RESEARCH_KINDS, FundResearchStore
 from app.industry_preparation import INDUSTRY_REPAIR_KINDS, prepare_industry_comparison
@@ -20,6 +25,8 @@ from app.market_automation import (
     CONVERSATION_REPAIR_ACTOR,
     CONVERSATION_REPAIR_MAX_BULK_DATES,
     MarketAutomationStore,
+    RepairLeaseLost,
+    REPAIR_LEASE_SECONDS,
     conversation_repair_bulk_dates,
     run_scheduler_cycle,
     sync_declared_inputs,
@@ -44,6 +51,17 @@ def process_one_data_import_job(data_demands, research, readiness, automation):
     )
 
 
+def _renew_repair(automation, repair, done):
+    # Provider I/O may outlive a lease. Never hold a DB transaction over it.
+    while not done.wait(REPAIR_LEASE_SECONDS / 4):
+        try:
+            if not automation.renew_repair_lease(repair):
+                return
+        except Exception:
+            # Expiry remains authoritative. Checkpoints fail closed on loss.
+            return
+
+
 def main() -> int:
     worker_id = os.environ.get("BYQ_DATA_WORKER_ID", "data-worker-1").strip() or "data-worker-1"
     poll_seconds = max(1.0, float(os.environ.get("BYQ_DATA_POLL_SECONDS", "10")))
@@ -55,9 +73,12 @@ def main() -> int:
     market = MarketDataStore.from_env()
     industry = IndustryMarketDataStore.from_env()
     funds = FundResearchStore.from_env()
+    fund_catalog = FundCatalogStore.from_env()
     fund_events = FundEventResearchStore.from_env()
+    series = MarketSeriesStore.from_env()
     macro = MacroReleaseStore.from_env()
     readiness = MarketReadinessStore(
+        series_assessor=series.assess,
         macro_release_assessor=macro.assess,
         fund_research_assessor=lambda requirement: funds.assess_conversation(requirement, calendar=industry),
         industry_research_assessor=industry.assess_conversation,
@@ -96,6 +117,7 @@ def main() -> int:
                     next_calendar_check_at = time.monotonic() + 300
             if time.monotonic() >= next_repair_reconcile_at:
                 try:
+                    automation.recover_expired_repairs()
                     automation.reconcile_data_repairs(readiness)
                     data_demands.settle_conversation_preparations(
                         readiness_store=readiness, automation_store=automation,
@@ -118,26 +140,50 @@ def main() -> int:
                 except Exception as error:
                     next_pool_scheduler_at = time.monotonic() + 300
                     automation.heartbeat(worker_id, last_error=type(error).__name__)
+            try:
+                catalog_run = fund_catalog.run_next(provider_factory, stopping=lambda: not running)
+            except Exception as error:
+                automation.heartbeat(worker_id, last_error=type(error).__name__)
+            else:
+                if catalog_run is not None:
+                    continue
             pool_run = pool_producers.claim_next_run(worker_id=worker_id)
             if pool_run is not None:
                 pool_producers.materialize_claimed(pool_run, worker_id=worker_id)
                 continue
             repair = automation.claim_data_repair()
             if repair is not None:
+                generation = repair["repair_generation"]
+                done = Event()
+                renewer = Thread(target=_renew_repair, args=(automation, repair, done), daemon=True)
+                renewer.start()
                 try:
+                    def complete(error=None):
+                        automation.complete_data_repair(repair["request_id"], error=error,
+                                                        expected_generation=generation)
+
                     def stop_requested():
-                        return (repair["requested_by"] == CONVERSATION_REPAIR_ACTOR
-                                and automation.stop_at_checkpoint(repair["request_id"], repair["attempt"]))
+                        return automation.stop_at_checkpoint(repair["request_id"], repair["attempt"], generation)
 
                     if stop_requested():
                         continue
                     requirement = dict(repair["requirement_json"])
                     kind = requirement.get("kind")
+                    if kind == SERIES_KIND:
+                        if repair["requested_by"] != CONVERSATION_REPAIR_ACTOR:
+                            raise ValueError("series preparation requires a verified research request")
+                        with track_repair(automation, repair):
+                            error = series.prepare(requirement, provider_factory, calendar=industry,
+                                                   automation=automation, stop=lambda: not running or stop_requested(),
+                                                   guard=lambda conn: automation.guard_repair(conn, repair))
+                        if error != "series_stopped":
+                            complete(error)
+                        continue
                     if kind == MACRO_KIND:
                         if repair["requested_by"] != CONVERSATION_REPAIR_ACTOR:
                             raise ValueError("macro preparation requires a verified research request")
                         macro.prepare(requirement)
-                        automation.complete_data_repair(str(repair["request_id"]), error=None)
+                        complete(None)
                         continue
                     if kind in (*FUND_RESEARCH_KINDS, *FUND_EVENT_KINDS):
                         requested_by = str(repair["requested_by"])
@@ -150,7 +196,7 @@ def main() -> int:
                                 error = None
                                 if state == "not_published":
                                     error = "fund_nav_not_published" if kind == FUND_NAV_KIND else "fund_not_historical"
-                                automation.complete_data_repair(str(repair["request_id"]), error=error)
+                                complete(error)
                                 continue
                         store = fund_events if kind in FUND_EVENT_KINDS else funds
                         error = store.prepare(requirement, automation=automation, calendar=industry,
@@ -158,34 +204,33 @@ def main() -> int:
                         if (conversation_fund and kind == FUND_NAV_KIND and error in {None, "fund_coverage_incomplete"}
                                 and readiness.assess(requirement)["state"] == "not_published"):
                             error = "fund_nav_not_published"
-                        automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        complete(error)
                         continue
                     if kind in INDUSTRY_REPAIR_KINDS:
                         requested_by = str(repair["requested_by"])
                         if requested_by != CONVERSATION_REPAIR_ACTOR and not requested_by.startswith("research-preparation:"):
                             raise ValueError("SW2021 preparation requires a verified research request")
-                        error = prepare_industry_comparison(
-                            requirement, automation=automation, readiness=readiness,
-                            industry=industry, provider_factory=provider_factory,
-                        )
-                        automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        with track_repair(automation, repair):
+                            error = prepare_industry_comparison(
+                                requirement, automation=automation, readiness=readiness,
+                                industry=industry, provider_factory=provider_factory,
+                            )
+                        complete(error)
                         continue
                     scoped = repair["requested_by"] == CONVERSATION_REPAIR_ACTOR
                     before = readiness.assess(requirement)
                     # A verified frozen demand needs neither credentials nor another fetch.
                     if before.get("state") == "ready":
-                        automation.complete_data_repair(str(repair["request_id"]))
+                        complete()
                         continue
                     is_index_history = requirement.get("kind") == "index_history"
                     is_index_valuation = requirement.get("kind") == "index_valuation"
                     if is_index_valuation and before.get("state") == "not_published":
-                        automation.complete_data_repair(
-                            str(repair["request_id"]), error="index_valuation_not_published",
-                        )
+                        complete("index_valuation_not_published")
                         continue
                     if before.get("state") == "no_sessions":
                         error = "index_valuation_no_sessions" if is_index_valuation else "index_history_no_sessions"
-                        automation.complete_data_repair(str(repair["request_id"]), error=error)
+                        complete(error)
                         continue
                     provider = provider_factory()
                     cursor = datetime.strptime(str(repair["start_date"]), "%Y%m%d")
@@ -210,13 +255,11 @@ def main() -> int:
                                 "index_valuation_calendar_incomplete"
                                 if is_index_valuation else "index_history_calendar_incomplete"
                             )
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error=error,
-                            )
+                            complete(error)
                             continue
                         if before.get("state") == "no_sessions":
                             error = "index_valuation_no_sessions" if is_index_valuation else "index_history_no_sessions"
-                            automation.complete_data_repair(str(repair["request_id"]), error=error)
+                            complete(error)
                             continue
                     else:
                         while refresh_calendar and cursor <= end:
@@ -230,9 +273,7 @@ def main() -> int:
                     if scoped and not (is_index_history or is_index_valuation):
                         bulk_dates = conversation_repair_bulk_dates(requirement, readiness.assess(requirement), readiness)
                         if len(bulk_dates) > CONVERSATION_REPAIR_MAX_BULK_DATES:
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
-                            )
+                            complete("self_service_scope_exceeds_bulk_dates")
                             continue
                     if stop_requested():
                         continue
@@ -240,49 +281,39 @@ def main() -> int:
                     assessment = readiness.assess(requirement)
                     if is_index_history:
                         if assessment.get("state") == "ready":
-                            automation.complete_data_repair(str(repair["request_id"]))
+                            complete()
                         else:
                             error = (
                                 "index_history_not_published"
                                 if assessment.get("state") == "not_published"
                                 else "index_history_not_ready"
                             )
-                            automation.complete_data_repair(str(repair["request_id"]), error=error)
+                            complete(error)
                         continue
                     if is_index_valuation:
                         if assessment.get("state") == "ready" and assessment.get("required_session_count", 0) > 0:
-                            automation.complete_data_repair(str(repair["request_id"]))
+                            complete()
                         elif not assessment.get("calendar_complete"):
                             error = "index_valuation_calendar_incomplete"
-                            automation.complete_data_repair(str(repair["request_id"]), error=error)
+                            complete(error)
                         elif assessment.get("state") == "no_sessions":
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error="index_valuation_no_sessions",
-                            )
+                            complete("index_valuation_no_sessions")
                         elif assessment.get("state") == "not_published":
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error="index_valuation_not_published",
-                            )
+                            complete("index_valuation_not_published")
                         elif any(
                             item.get("reason") == "index_daily_basic_fields_missing"
                             for item in assessment.get("missing", []) if isinstance(item, dict)
                         ):
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error="index_valuation_missing_fields",
-                            )
+                            complete("index_valuation_missing_fields")
                         else:
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error="index_valuation_not_ready",
-                            )
+                            complete("index_valuation_not_ready")
                         continue
                     plan = dict(assessment.get("repair_plan") or {})
                     supplement_dates = list(plan.get("session_supplements") or [])
                     if scoped:
                         bulk_dates.update(supplement_dates)
                         if len(bulk_dates.union(plan.get("full_sessions") or ())) > CONVERSATION_REPAIR_MAX_BULK_DATES:
-                            automation.complete_data_repair(
-                                str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
-                            )
+                            complete("self_service_scope_exceeds_bulk_dates")
                             continue
                     if stop_requested():
                         continue
@@ -294,9 +325,7 @@ def main() -> int:
                         plan = dict(assessment.get("repair_plan") or {})
                     full_session_dates = list(plan.get("full_sessions") or [])
                     if scoped and len(bulk_dates.union(full_session_dates)) > CONVERSATION_REPAIR_MAX_BULK_DATES:
-                        automation.complete_data_repair(
-                            str(repair["request_id"]), error="self_service_scope_exceeds_bulk_dates",
-                        )
+                        complete("self_service_scope_exceeds_bulk_dates")
                         continue
                     if stop_requested():
                         continue
@@ -307,18 +336,28 @@ def main() -> int:
                             force_completed=True,
                         )
                     if assessment.get("state") == "ready":
-                        automation.complete_data_repair(str(repair["request_id"]))
+                        complete()
                     else:
                         counts = automation.session_job_counts(
                             list(assessment.get("missing_trade_dates", [])),
                         )
                         if counts["queued"] + counts["running"]:
-                            automation.defer_data_repair(str(repair["request_id"]))
+                            automation.defer_data_repair(repair["request_id"], expected_generation=generation)
                         else:
                             error = "session_repair_failed" if counts["failed"] else "readiness_not_satisfied"
-                            automation.complete_data_repair(str(repair["request_id"]), error=error)
+                            complete(error)
+                except (ProviderRateLimited, ProviderUnavailable) as error:
+                    if (repair["requested_by"] != CONVERSATION_REPAIR_ACTOR
+                            or repair["research_capability"] not in {"market_series", *INDUSTRY_REPAIR_KINDS}
+                            or not automation.retry_transient_research(repair)):
+                        complete(type(error).__name__)
+                except RepairLeaseLost:
+                    stop_requested()
                 except Exception as error:
-                    automation.complete_data_repair(str(repair["request_id"]), error=type(error).__name__)
+                    complete(type(error).__name__)
+                finally:
+                    done.set()
+                    renewer.join(timeout=1)
                 continue
             command = automation.claim_run_request()
             force = command is not None
@@ -399,7 +438,9 @@ def main() -> int:
         research.close()
         readiness.close()
         funds.close()
+        fund_catalog.close()
         fund_events.close()
+        series.close()
         macro.close()
         securities.close()
         market.close()

@@ -99,7 +99,7 @@ MODEL_CATALOG: tuple[dict[str, object], ...] = (
         "runtime_provider": "deepseek-official",
         "model": "deepseek-flash",
         "display_name": "DeepSeek V4.1 Flash (Official)",
-        "reasoning_supported": False,
+        "reasoning_supported": True,
     },
     {
         "provider": "deepseek",
@@ -496,6 +496,38 @@ class CredentialStore(PgStoreMixin):
               AND status <> 'revoked'
         """,
         """
+        CREATE TABLE IF NOT EXISTS provider_access_observations (
+            observation_id BIGSERIAL PRIMARY KEY,
+            endpoint TEXT NOT NULL,
+            status TEXT NOT NULL,
+            source TEXT NOT NULL,
+            checked_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            row_count BIGINT,
+            credential_id TEXT,
+            credential_version INTEGER,
+            CHECK ((credential_id IS NULL) = (credential_version IS NULL)),
+            CHECK ((source='access_log' AND endpoint='daily' AND status='passed'
+                    AND row_count IS NULL AND credential_id IS NULL)
+                OR (source IN ('connection_test','sync') AND (
+                    (status='observed' AND row_count IS NOT NULL AND row_count>0)
+                    OR (status='empty' AND row_count IS NOT NULL AND row_count=0)
+                    OR (status IN ('denied','rate_limited','unavailable') AND row_count IS NULL))))
+        )
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS provider_access_historical_unique
+            ON provider_access_observations (endpoint, checked_at) WHERE source='access_log'
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS provider_access_bounded_sync
+            ON provider_access_observations (endpoint, status, credential_id, credential_version)
+            NULLS NOT DISTINCT WHERE source='sync'
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS provider_access_latest
+            ON provider_access_observations (endpoint, checked_at DESC, observation_id DESC)
+        """,
+        """
         CREATE TABLE IF NOT EXISTS credential_audit (
             audit_id TEXT PRIMARY KEY,
             credential_id TEXT NOT NULL,
@@ -829,8 +861,10 @@ class CredentialStore(PgStoreMixin):
                 continue
             seen.add(model)
             runtime = _runtime_provider_for(provider, model)
+            catalog = _CATALOG.get((provider, model))
             models.append({
-                "model": model, "display_name": model, "reasoning_supported": False,
+                "model": model, "display_name": model,
+                "reasoning_supported": bool(catalog and catalog["reasoning_supported"]),
                 "runtime_provider": runtime,
                 "supported": _runtime_model_supported(runtime, model),
             })
@@ -1023,7 +1057,7 @@ class CredentialStore(PgStoreMixin):
             )
             profile_rows = execute(
                 connection,
-                "SELECT profile_id FROM model_profiles WHERE credential_id = :credential_id",
+                "SELECT profile_id FROM model_profiles WHERE credential_id = :credential_id AND status <> 'deleted'",
                 {"credential_id": credential_id},
             )
             for profile in profile_rows:
@@ -1038,7 +1072,7 @@ class CredentialStore(PgStoreMixin):
                 connection,
                 """UPDATE model_profiles SET status = 'disabled',
                    version = version + 1, updated_at = :updated_at
-                   WHERE credential_id = :credential_id""",
+                   WHERE credential_id = :credential_id AND status <> 'deleted'""",
                 {"credential_id": credential_id, "updated_at": now},
             )
             self._audit(

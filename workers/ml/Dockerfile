@@ -13,6 +13,7 @@ COPY services/backend/pyproject.toml ./
 COPY services/backend/app ./app
 COPY packages/contracts ./packages/contracts
 COPY workers/ml/worker.py ./worker.py
+COPY workers/ml/startup_probe.py ./startup_probe.py
 COPY workers/ml/healthcheck.py ./healthcheck.py
 
 RUN pip install --no-cache-dir . \

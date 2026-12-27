@@ -14,7 +14,11 @@
   --byq-brand-hover: #065f46;
   --byq-brand-contrast: var(--byq-brand);
   --byq-brand-contrast-hover: var(--byq-brand-hover);
-  --byq-brand-soft: color-mix(in srgb, var(--byq-brand) 10%, var(--byq-surface));
+  /* Bright solid controls and text on the page need different contrast. */
+  --byq-brand-fill: var(--byq-brand);
+  --byq-brand-fill-hover: var(--byq-brand-hover);
+  --byq-on-brand-fill: var(--byq-on-brand);
+  --byq-brand-soft: color-mix(in srgb, var(--byq-brand-fill) 10%, var(--byq-surface));
   --byq-on-brand: #ffffff;
   --byq-blue: #2563eb;
   --byq-green: #168a4a;
@@ -40,7 +44,7 @@
   --byq-palette-emerald: #047857;
   --byq-palette-ocean: #0369a1;
   --byq-palette-indigo: #4f46e5;
-  --byq-palette-amber: #92400e;
+  --byq-palette-amber: #f6821f;
   --byq-palette-graphite: #374151;
   --byq-preview-light-bg: #f7f8fb;
   --byq-preview-light-surface: #ffffff;
@@ -88,7 +92,13 @@
 
 :root[data-accent="ocean"] { --byq-brand: #0369a1; --byq-brand-hover: #075985; }
 :root[data-accent="indigo"] { --byq-brand: #4f46e5; --byq-brand-hover: #4338ca; }
-:root[data-accent="amber"] { --byq-brand: #92400e; --byq-brand-hover: #78350f; }
+:root[data-accent="amber"] {
+  --byq-brand: #a34000;
+  --byq-brand-hover: #833400;
+  --byq-brand-fill: var(--byq-palette-amber);
+  --byq-brand-fill-hover: #ff9a3d;
+  --byq-on-brand-fill: #15100a;
+}
 :root[data-accent="graphite"] { --byq-brand: #374151; --byq-brand-hover: #1f2937; }
 
 :root[data-resolved-mode="dark"] {
@@ -128,7 +138,7 @@
 :root[data-resolved-mode="dark"][data-accent="emerald"] { --byq-brand: #6ee7b7; --byq-brand-hover: #34d399; }
 :root[data-resolved-mode="dark"][data-accent="ocean"] { --byq-brand: #7dd3fc; --byq-brand-hover: #38bdf8; }
 :root[data-resolved-mode="dark"][data-accent="indigo"] { --byq-brand: #a5b4fc; --byq-brand-hover: #818cf8; }
-:root[data-resolved-mode="dark"][data-accent="amber"] { --byq-brand: #fcd34d; --byq-brand-hover: #fbbf24; }
+:root[data-resolved-mode="dark"][data-accent="amber"] { --byq-brand: #ffab59; --byq-brand-hover: #ffc482; }
 :root[data-resolved-mode="dark"][data-accent="graphite"] { --byq-brand: #cbd5e1; --byq-brand-hover: #94a3b8; }
 
 html,
@@ -168,16 +178,21 @@ select {
   --el-button-hover-text-color: var(--byq-text);
 }
 
-.el-button--primary {
-  --el-button-bg-color: var(--byq-brand-contrast);
-  --el-button-border-color: var(--byq-brand-contrast);
-  --el-button-text-color: var(--byq-on-brand);
-  --el-button-hover-bg-color: var(--byq-brand-contrast-hover);
-  --el-button-hover-border-color: var(--byq-brand-contrast-hover);
-  --el-button-hover-text-color: var(--byq-on-brand);
-  --el-button-active-bg-color: var(--byq-brand-contrast-hover);
-  --el-button-active-border-color: var(--byq-brand-contrast-hover);
-  --el-button-active-text-color: var(--byq-on-brand);
+.el-button--primary:is(.is-link, .is-text) {
+  --el-button-text-color: var(--byq-brand);
+  --el-button-hover-link-text-color: var(--byq-brand-hover);
+}
+
+.el-button--primary:not(.is-link, .is-text, .is-plain) {
+  --el-button-bg-color: var(--byq-brand-fill);
+  --el-button-border-color: var(--byq-brand-fill);
+  --el-button-text-color: var(--byq-on-brand-fill);
+  --el-button-hover-bg-color: var(--byq-brand-fill-hover);
+  --el-button-hover-border-color: var(--byq-brand-fill-hover);
+  --el-button-hover-text-color: var(--byq-on-brand-fill);
+  --el-button-active-bg-color: var(--byq-brand-fill-hover);
+  --el-button-active-border-color: var(--byq-brand-fill-hover);
+  --el-button-active-text-color: var(--byq-on-brand-fill);
   box-shadow: none;
 }
 
@@ -495,8 +510,8 @@ body {
 }
 
 .login-card button {
-  background: var(--byq-brand);
-  color: var(--byq-on-brand);
+  background: var(--byq-brand-fill);
+  color: var(--byq-on-brand-fill);
   border: 0;
   cursor: pointer;
 }
@@ -618,9 +633,9 @@ body {
 .quant-tabs button.active,
 .settings-tabs button.active,
 .research-tabs button.active {
-  background: var(--byq-brand);
-  color: var(--byq-on-brand);
-  border-color: var(--byq-brand);
+  background: var(--byq-brand-fill);
+  color: var(--byq-on-brand-fill);
+  border-color: var(--byq-brand-fill);
 }
 
 .quant-panel,

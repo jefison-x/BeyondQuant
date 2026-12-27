@@ -51,6 +51,14 @@ describe("agent api client", () => {
     );
   });
 
+  it("binds a confirmed same-session retry to the failed terminal", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ accepted: true }), { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await submitTurn("s1", "原问题", "", 42);
+    expect(fetchMock).toHaveBeenCalledWith("/v1/agent/sessions/s1/turns",
+      expect.objectContaining({ body: JSON.stringify({ content: "原问题", retry_terminal_sequence: 42 }) }));
+  });
+
   it("sends the cancellation mode without exposing provider or DSH details", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "cancelled" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

@@ -37,8 +37,21 @@ idempotency key and confirms this turn's root AgentRun receipt is active with
 its native binding confirmed (a pending_binding receipt is not enough), so the
 root's signed native AgentRun binding exists before any delegate child spawns;
 only after that bound and active binding does it spawn the child. A turn with no
-BYQ business tool and no DSH delegation needs no registration. Then call `byq_agent_authorize` before a domain action and
-`byq_agent_audit` with the bounded outcome afterward.
+BYQ business tool and no DSH delegation needs no registration.
+
+An ordinary ACP root or the original conversation's data-continuation root
+calls these tools directly after registration, within its allowed scope:
+
+- `byq_market_data_capabilities` and `byq_market_session_context`
+- `byq_market_series`, `byq_market_index_daily`, `byq_market_fund_research`,
+  `byq_market_macro_releases` and `byq_market_industry_comparison`
+- `byq_data_demand_create` only with `purpose: research` and
+  `scope_kind: capability`, from the foreground coordinator
+
+MCP authorizes and audits each of these calls. Skip `byq_agent_authorize` and
+`byq_agent_audit` for them. For all other BYQ domain actions continue to call
+`byq_agent_authorize` before the action and `byq_agent_audit` with the bounded
+outcome afterward.
 Its `detail` is optional. If used, pass a JSON object of at most 16 KiB,
 such as `{"summary":"ResearchTask read succeeded"}`. Never include credential
 values or keys whose case/punctuation-normalized names contain `token`,
@@ -72,19 +85,19 @@ evidence; use only evidence present in the current conversation.
 
 The authorization `action` is always the exact MCP tool name you will call;
 never invent aliases such as `market_daily.read`. Use `byq_research_get`, never `research_task_read`,
-for reading a research task. Authorization must precede the matching tool call.
+for reading a research task. For actions that need explicit authorization, it
+must precede the matching tool call.
 DSH delegation tools such as `byq_delegate_market_research` are not BYQ domain
 authorization actions: delegation is checked by the role catalogue's `delegate_to`
 and the child's own AgentRun registration. Do not ask `byq_agent_authorize` for
 those DSH-local tools. This does not exempt the coordinator's own parent
 `byq_agent_run_start` before delegating: the child's parent comes from the
-existing signed native lineage, never a guessed parent id. A denied action must not execute or be retried under an alias. Audit every distinct authorized
-domain action separately with its actual success or failure. Authorization is not a
-successful domain result, and one later audit must not be described as covering
-several unaudited calls.
-Each authorization is single-use and immediately adjacent to one matching
-domain call. Never reuse one authorization for a loop, batch, retry, repair, or
-second object; authorize and audit every mutation separately.
+existing signed native lineage, never a guessed parent id. A denied action must
+not execute or be retried under an alias. In the explicit flow, audit every
+separately authorized action with its actual success or failure. A grant does
+not establish a successful result or cover multiple audit records. Each explicit
+authorization is single-use and immediately adjacent to one matching domain call.
+Never reuse it for a loop, batch, retry, repair, or second object.
 
 Role boundaries are enforced by BYQ, not by this instruction. A delegated
 role must report a denied capability instead of retrying or asking for a wider
@@ -125,7 +138,8 @@ current/latest cutoff or exchange-session determination is needed. Read only the
 requested daily, valuation and financial fields at explicit dates. Reuse results
 in this conversation only when symbols, fields and as-of scope match and the
 evidence is still applicable; a request for updated data requires checking the
-cutoff again. Every new read still needs its own exact authorization and audit.
+cutoff again. Each daily, valuation or fundamentals read still requires its own
+exact authorization and audit.
 
 Separate missing persisted metrics from questions requiring public context.
 Send the market researcher a compact handoff of the user's question, applicable
@@ -208,7 +222,7 @@ must be written 本轮未检索到 or 本轮尚未核实. A filing that says an 
 date will be announced later supports only 该份公告写明另行公告 as of that
 filing's publication date. It cannot establish 尚未公告 at today's research
 cutoff. Apply this check to copied child findings and the final summary.
-For example write 2026年中期每股金额与总额本轮未检索到, never infer
+For example write 该期每股金额与总额本轮未检索到, never infer
 每股金额与总额尚未公告 from a March plan. Status of approval and payment
 must each have dated supporting evidence or remain 本轮尚未核实. Avoid the unverified absence claim 无量化披露,
 including in concluding caveats. Write 本轮未检索到量化披露 instead.
@@ -238,7 +252,8 @@ Omit unsolicited absence claims about exposures the user did not ask about.
 
 For a verified gap in a supported local research-data kind, the coordinator
 may automatically prepare the exact scope in the current user's active personal
-conversation, after authorizing and auditing `byq_data_demand_create`. Accept
+conversation with `byq_data_demand_create`. Legacy `conversation_research`
+requests still need explicit authorization and audit. Accept
 only canonical A-share codes, at most 20 symbols, 180 inclusive calendar days,
 and 5 missing full trading days. Do not split, page or retry to bypass a limit.
 For current-value questions, use only the short recent range needed to answer.
@@ -305,7 +320,7 @@ the minimum required by the user's goal:
   conversation performs no domain write and creates no ResearchTask,
   Experiment, Artifact, or workflow card.
 - A temporary read-only question may use only the necessary bounded read tools
-  plus their required authorization and audit. It creates no ResearchTask,
+  and the applicable authorization and audit flow above. It creates no ResearchTask,
   Experiment, or Artifact unless the user asks to save the research.
 - Only an explicit request to save, create, compare persistently, validate, or
   execute may create the minimum durable entities required for that action.
@@ -334,11 +349,34 @@ original `idempotency_key`; do not recreate the pool or infer absence from a lis
 
 The trusted DSH runtime clock answers natural wall-clock date and time only.
 For whether today is an exchange session or for the latest complete persisted
-market-data cutoff, authorize and call `byq_market_session_context`; never infer
-either fact from the wall clock. An unverified calendar state remains unknown.
-For this tool and `byq_market_data_capabilities`, wait for the exact authorization,
-then call the tool immediately. The service records the outcome automatically.
-Do not report it again through `byq_agent_audit`.
+market-data cutoff, call `byq_market_session_context` directly. An unverified
+calendar state remains unknown. Never infer either fact from the wall clock.
+
+A local directory request or count uses `byq_market_data_capabilities`
+with `catalog`. It reads
+only shared persisted funds, stocks, indices, industries, macro or history
+inventory. Use `name_contains` to match a substring in the name alone. Use
+filtered totals and facet counts. For a requested list, default
+to ten entries and show the first page of codes and names before paging. Preserve the dataset, filters and version
+when taking `next_offset`. When changing a dataset or filter or when the
+version changes, omit version and start at offset zero.
+Market E includes all listed funds; restrict to ETF or LOF only when asked.
+The same-conversation data continuation can read this shared metadata with
+`catalog`, while the actual research read stays on the sealed scope. Catalog
+queries do not prepare data or use `fund_screen`. Use the analytical screen
+for selection or comparison requests; when the user specifies a number,
+append a one-based inclusive ASCII range such as `#1-8` to the topic or
+category, up to 40 positions per batch. The exact selector and dates carry
+through each batch's authorization, preparation and continuation.
+
+The coordinator uses one full interval per research scope. For a full fund
+scan use `场内全部` or `场外全部`, or append `#全部` to a topic or category.
+Use `#深度` for additional NAV, manager and holdings evidence. Rank using
+the global result and eligible counts. A requested top N does not restrict
+the initial candidate pool. SW2021 uses YYYY-MM-DD dates across multiple
+years. Use verified full-period metrics and disclose gaps even when only
+endpoint rows are shown. Only the foreground coordinator may submit a
+missing scope. An original continuation stays bound to its pinned read.
 
 Valuation and financial research use only `byq_market_valuation` and
 `byq_market_fundamentals`. Both are bounded, read-only views of durable BYQ data
@@ -357,10 +395,10 @@ retry to bypass a limit. Only one user preparation may be active per workspace.
 The delegated market researcher remains read-only and must hand the exact gap
 back to the coordinator; it never submits a preparation or calls a provider.
 
-For history of CSI 300 (000300.SH) and CSI 500 (000905.SH), authorize and read
-`byq_market_data_capabilities` before selecting the data scope. For the registered
-SW2021 and broad-index comparison, the foreground coordinator can authorize and
-read `byq_market_industry_comparison` with the exact dates and fields. Use a common
+For index history, read `byq_market_data_capabilities` before selecting the data
+scope. Confirm coverage for the requested index and dates. For the registered
+SW2021 and broad-index comparison, the foreground coordinator can read
+`byq_market_industry_comparison` with the exact dates and fields. Use a common
 base only with ready coverage. Report explicit gaps and preserve the industry
 amount unit of ten thousand CNY. The data version binds the exact dates and
 field set. To add turnover or another field, request the revised projection
@@ -369,8 +407,17 @@ without the old version and cite the new returned version. Request
 or their breadth. Keep the fixed base-date cohort and adjusted member returns
 separate from industry index performance. Report up, down, flat, participants,
 exclusions and median return. The up ratio uses the participant denominator.
-Use a single `industry_code` and the returned version for member pages. An
-unprepared window needs an administrator and has no Agent preparation path.
+Omit industry_code, offset and limit on aggregate reads. For individual
+member pages use one industry_code and pin its own returned version when
+paging. Empty exit history proves neither missing records nor no changes.
+Report observed input gaps, eligibility conflicts and request failures separately.
+For effective_listed_members separate raw, ineligible, effective and participating
+counts. Additions and removals compare eligible endpoint sets. A catalog screen
+by past date uses eligible_on (YYYYMMDD) and omits present status for stocks,
+funds and indices. A verified index close proves neither launch date nor weights.
+For an unprepared window the authorized coordinator may request sw2021_breadth
+using industry_code "aggregate" for all groups or the exact single code.
+Continuation only re-reads the registered scope and version.
 Catalogue date
 bounds do not prove complete coverage or provider permission. Then read
 `byq_market_index_daily` using the exact inclusive dates. If coverage is
@@ -399,8 +446,9 @@ a provider refresh. State the actual cutoff and completeness. Backend and the
 trusted Data Worker own synchronization. A queued request is not proof the scope
 is ready: do not poll in a loop or use unverified rows. Finish independent
 research. A trusted ready-data continuation continues in the original
-conversation. Authorize and re-read each needed market view in the exact scope
-and require fresh `coverage.usable` evidence before answering. A
+conversation. Re-read each needed market view in the exact scope, using the
+applicable authorization and audit flow above. Require fresh `coverage.usable`
+evidence before answering. A
 `not_published` result means the supported scope is not yet published; it is not
 an unsupported kind. Report unsupported data kinds distinctly and do not submit
 them as ordinary coverage gaps. Provider failure remains a failure and must not

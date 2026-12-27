@@ -167,3 +167,25 @@ def test_conversation_api_accepts_trusted_projected_assistant_output(monkeypatch
     assert response.json()["message"]["role"] == "assistant"
     detail = client.get(f"/v1/product/conversations/{conversation_id}").json()
     assert detail["messages"][0]["workflow_sequence"] == 9
+
+
+def test_concurrent_confirmations_only_append_once(alice_workspace: None) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    store = ConversationCatalogStore.from_env()
+    cid = store.create("alice", "session-retry", "trace-retry")["conversation_id"]
+    store.append_user_message("alice", cid, "请查询行业")
+    start = Barrier(2)
+
+    def confirm():
+        start.wait(timeout=5)
+        try:
+            return store.append_user_message("alice", cid, "请查询行业", expected_previous_sequence=1)["sequence"]
+        except ConversationConflict:
+            return 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(confirm) for _ in range(2)]
+        assert sorted(f.result() for f in results) == [0, 2]
+    assert store.get("alice", cid)["message_count"] == 2

@@ -182,6 +182,14 @@ def official_product_retry_policy(*, interactive: bool) -> dict:
     return {"mode": "normal", "maxRetries": 0}
 
 
+def valid_official_ordinary_config_fields(config: dict) -> bool:
+    """Only the native DeepSeek thinking toggle is optional on ordinary roots."""
+    required = {"apiKeyEnv", "baseURL", "retryPolicy", "models"}
+    return set(config) == required or (
+        set(config) == required | {"thinking"} and config["thinking"] in ("enabled", "disabled")
+    )
+
+
 def valid_official_product_retry_policy(value: object) -> bool:
     return (isinstance(value, dict) and type(value.get("maxRetries")) is int
             and value in (official_product_retry_policy(interactive=False),

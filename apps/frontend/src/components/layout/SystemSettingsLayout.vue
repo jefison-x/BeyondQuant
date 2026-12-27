@@ -22,7 +22,7 @@ function updateViewport() {
 
 function navigate(path: string) {
   if (path === route.path) return;
-  void router.push({ path, query: route.query });
+  void router.push({ path, query: { ...route.query, tab: undefined } });
 }
 
 function safeReturnPath(): string {

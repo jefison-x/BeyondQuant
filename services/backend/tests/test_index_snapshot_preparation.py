@@ -33,7 +33,7 @@ def test_historical_preparation_progress_cache_reuse_and_exact_date(monkeypatch)
     assert ready['state'] == 'ready'
     assert ready['snapshot']['snapshot_date'] == '20260731'  # August 31 is future at the cutoff.
     assert len(provider.calls) == 3
-    automation.complete_data_repair(claimed['request_id'])
+    automation.complete_data_repair(claimed['request_id'], expected_generation=claimed["repair_generation"])
     result = client.get('/v1/agent/data-demands/'+demand_id, headers=headers)
     assert result.json()['demand']['status'] == 'ready'
     assert '不表示历史调仓序列' in result.json()['demand']['notification']

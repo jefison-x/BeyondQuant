@@ -645,6 +645,7 @@ ROLE_CATALOG: tuple[AgentRole, ...] = (
             "byq_market_data_capabilities",
             "byq_market_industry_comparison",
             "byq_market_macro_releases",
+            "byq_market_series",
             "byq_market_fund_research",
             "byq_market_daily",
             "byq_market_index_daily",
@@ -6045,12 +6046,39 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 connection=connection)
             return {"status": "ok", "authorization": result}
 
+    @staticmethod
+    def _managed_research_resource_id(tool_name: str, arguments: dict) -> str:
+        if tool_name in {"byq_market_fund_research", "byq_market_series"}:
+            symbol = arguments.get("symbol")
+            if isinstance(symbol, str) and symbol:
+                return symbol
+        elif tool_name == "byq_market_industry_comparison":
+            return "SW2021"
+        elif tool_name == "byq_market_macro_releases":
+            return "CN_MACRO"
+        elif tool_name in {"byq_market_index_daily", "byq_data_demand_create"}:
+            if tool_name == "byq_data_demand_create" and (
+                    arguments.get("purpose") != "research" or arguments.get("scope_kind") != "capability"):
+                raise AgentForbidden("managed ACP data demand requires research capability scope")
+            symbols = arguments.get("symbols")
+            if isinstance(symbols, list) and symbols and all(isinstance(symbol, str) and symbol for symbol in symbols):
+                return ",".join(sorted(symbols) if tool_name == "byq_market_index_daily" else symbols)
+        raise AgentForbidden("unsupported managed ACP research action or resource")
+
     def _require_acp_market_read_authorization(self, connection, *, mcp_request_id: str,
-            trusted_scope: dict, trusted_identity: dict, tool_name: str) -> dict[str, Any]:
-        """Bind one metadata read to its immediately preceding durable authorization."""
+            trusted_scope: dict, trusted_identity: dict, tool_name: str, fund_symbol: str | None = None,
+            managed_arguments: dict | None = None, authorization_request_id: str | None = None) -> dict[str, Any]:
+        """Bind one market read to its immediately preceding durable authorization."""
         from .domain_call_admission import acp_binding_sha256
 
-        if tool_name not in {"byq_market_session_context", "byq_market_data_capabilities"}:
+        managed = authorization_request_id is not None
+        if managed:
+            arguments_sha256, _ = _canonical_acp_arguments(managed_arguments)
+            resource_id = self._managed_research_resource_id(tool_name, managed_arguments)
+        elif tool_name in {"byq_market_fund_research", "byq_market_series"}:
+            if not isinstance(fund_symbol, str) or not fund_symbol:
+                raise AgentForbidden("missing market authorization target")
+        elif tool_name not in {"byq_market_session_context", "byq_market_data_capabilities"}:
             raise ValueError("unsupported ACP market metadata read")
         if not isinstance(mcp_request_id, str) or re.fullmatch(r"[0-9a-f]{32}", mcp_request_id) is None:
             raise AgentUnauthorized("exact ACP market read ingress is required")
@@ -6096,6 +6124,8 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
             raise AgentConflict("ACP market read does not match its exact observed ingress")
         if read["status"] != "pending":
             raise AgentConflict("ACP market read ingress has already been dispatched")
+        if managed and read["arguments_sha256"] != arguments_sha256:
+            raise AgentForbidden("managed ACP research arguments do not match observed ingress")
         run_id = read.get("agent_run_id")
         if not isinstance(run_id, str):
             raise AgentForbidden("ACP market read requires a bound AgentRun")
@@ -6136,6 +6166,23 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                     if key not in {"tool_name"})):
             raise AgentForbidden("ACP market read requires its immediately preceding exact authorization")
 
+        if managed:
+            expected_authorization_digest, _ = _canonical_acp_arguments({
+                "run_id": run_id, "action": tool_name, "resource_type": "market_data", "resource_id": resource_id})
+            if (previous["mcp_request_id"] != authorization_request_id
+                    or previous["arguments_sha256"] != expected_authorization_digest):
+                raise AgentForbidden("managed ACP research requires its exact authorization request and resource")
+            event, receipt = self._acp_audit_ingress_event_and_receipt(previous)
+            settlement = {key: receipt[key] for key in (
+                "mcp_request_id", "root_run_id", "runtime_boot_id", "native_agent_session_id", "tool_name",
+                "sequence", "event_sha256")}
+            settlement["outcome"] = "settled"
+            expected_settlement = {"schema_version": "byq-acp-tool-ingress-settle-receipt.v1", **settlement,
+                "settlement_sha256": acp_binding_sha256(settlement)}
+            if (previous["event_sha256"] != acp_binding_sha256(event) or previous["receipt_json"] != receipt
+                    or previous["settlement_json"] != expected_settlement):
+                raise AgentConflict("managed ACP research authorization receipts are inconsistent")
+
         authorization = fetch_one(connection, """SELECT * FROM agent_audit
             WHERE run_id=:run AND detail_json->'acp_control'->>'mcp_request_id'=:request
             FOR SHARE""", {"run": run_id, "request": previous["mcp_request_id"]})
@@ -6156,30 +6203,68 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 or grant.get("run_id") != run_id or grant.get("action") != tool_name
                 or grant.get("authorized") is not True or grant.get("decision") != "allowed"):
             raise AgentForbidden("ACP market read has no exact durable authorization audit")
+        if managed:
+            if (authorization.get("resource_type") != "market_data" or authorization.get("resource_id") != resource_id
+                    or any(control.get(key) != identity[key] for key in (
+                        "native_root_session_id", "native_agent_session_id", "native_parent_session_id", "origin", "depth"))):
+                raise AgentForbidden("managed ACP research authorization resource or native binding mismatch")
+        elif tool_name == "byq_market_fund_research" and authorization.get("resource_id") != fund_symbol:
+            raise AgentForbidden("fund authorization target mismatch")
+        elif tool_name == "byq_market_series" and (
+            authorization.get("resource_type") != "market_data" or authorization.get("resource_id") != fund_symbol
+        ):
+            raise AgentForbidden("series authorization target mismatch")
         return {"root": root, "read": read, "run_id": run_id, "authorization": authorization}
 
     def require_acp_market_read_authorization(self, *, mcp_request_id: str,
-            trusted_scope: dict, trusted_identity: dict, tool_name: str) -> dict[str, object]:
-        """Fail closed before returning ACP-only session or capability metadata."""
+            trusted_scope: dict, trusted_identity: dict, tool_name: str, fund_symbol: str | None = None,
+            catalog_arguments: dict | None = None) -> dict[str, object]:
+        """Fail closed before returning ACP-only market information."""
         with self._transaction() as connection:
             verified = self._require_acp_market_read_authorization(connection,
                 mcp_request_id=mcp_request_id, trusted_scope=trusted_scope,
-                trusted_identity=trusted_identity, tool_name=tool_name)
+                trusted_identity=trusted_identity, tool_name=tool_name, fund_symbol=fund_symbol)
+            if catalog_arguments is not None:
+                grant = verified["authorization"]
+                if (tool_name != "byq_market_data_capabilities" or grant.get("resource_type") != "market_data"
+                        or grant.get("resource_id") != "catalog" or trusted_identity["origin"] != "root"
+                        or trusted_identity["depth"] != 0):
+                    raise AgentForbidden("exact root catalog authorization required")
+                continuation = fetch_one(connection, """SELECT status FROM research_data_continuations
+                    WHERE dispatch_root_id=:root FOR SHARE""", {"root": trusted_scope["root"]})
+                if continuation is not None and continuation["status"] != "bound":
+                    raise AgentForbidden("inactive catalog continuation")
+            if (tool_name == "byq_market_data_capabilities"
+                    and verified["read"]["arguments_sha256"] != _canonical_acp_arguments(catalog_arguments or {})[0]):
+                raise AgentForbidden("catalog arguments do not match observed ingress")
             return {"status": "ok", "action": tool_name,
                 "agent_run_id": verified["run_id"], "sequence": verified["read"]["sequence"]}
 
     def record_acp_market_read_audit(self, payload: object, *, trusted_scope: dict,
             trusted_identity: dict) -> dict[str, object]:
         """Persist an outcome derived by the MCP handler for one exact read ingress."""
-        if (not isinstance(payload, dict) or set(payload) != {"schema_version", "mcp_request_id", "outcome"}
-                or payload.get("schema_version") != "byq-acp-market-read-audit.v1"
-                or payload.get("outcome") not in {"success", "failed", "unknown"}):
+        fields = {"schema_version", "mcp_request_id", "outcome"}
+        schema = payload.get("schema_version") if isinstance(payload, dict) else None
+        managed = schema == "byq-acp-managed-research-audit.v1"
+        if managed:
+            fields.update({"arguments", "authorization_request_id"})
+        if (schema not in ("byq-acp-market-read-audit.v1", "byq-acp-managed-research-audit.v1")
+                or set(payload) != fields or payload.get("outcome") not in ("success", "failed", "unknown")):
             raise ValueError("exact ACP market read audit request required")
         mcp_request_id = payload["mcp_request_id"]
         identity = self._normalize_acp_agent_identity(trusted_identity)
         if (identity["root_run_id"] != trusted_scope["root"]
                 or identity["runtime_boot_id"] != trusted_scope["boot_id"]):
             raise AgentUnauthorized("ACP market read audit identity does not match trusted runtime scope")
+        authorization_request_id = payload.get("authorization_request_id")
+        if managed:
+            if not isinstance(mcp_request_id, str) or re.fullmatch(r"[0-9a-f]{32}", mcp_request_id) is None:
+                raise AgentUnauthorized("exact managed ACP research ingress is required")
+            if (not isinstance(authorization_request_id, str)
+                    or re.fullmatch(r"[0-9a-f]{32}", authorization_request_id) is None):
+                raise ValueError("exact managed ACP research authorization request ID required")
+            if identity["origin"] != "root" or identity["depth"] != 0:
+                raise AgentForbidden("managed ACP research requires an ordinary root AgentRun")
         with self._transaction() as connection:
             observed_read = fetch_one(connection, """SELECT tool_name FROM agent_acp_tool_ingress_observations
                 WHERE mcp_request_id=:id""", {"id": mcp_request_id})
@@ -6187,30 +6272,52 @@ class AgentResearchStore(DomainCallEvidenceMixin, PgStoreMixin):
                 raise AgentNotFound("ACP market read ingress was not observed")
             verified = self._require_acp_market_read_authorization(connection,
                 mcp_request_id=mcp_request_id, trusted_scope=trusted_scope,
-                trusted_identity=identity, tool_name=observed_read["tool_name"])
+                trusted_identity=identity, tool_name=observed_read["tool_name"],
+                managed_arguments=payload.get("arguments"), authorization_request_id=authorization_request_id)
             read = verified["read"]
             run = fetch_one(connection, "SELECT * FROM agent_runs WHERE run_id=:run FOR UPDATE",
                 {"run": verified["run_id"]})
             if run is None or run["root_run_id"] != identity["root_run_id"]:
                 raise AgentConflict("ACP market read audit AgentRun changed")
-            prior = fetch_one(connection, """SELECT * FROM agent_audit
-                WHERE run_id=:run AND detail_json->'acp_verified_read'->>'mcp_request_id'=:request
-                FOR SHARE""", {"run": verified["run_id"], "request": mcp_request_id})
-            if prior is not None:
-                marker = (prior.get("detail_json") or {}).get("acp_verified_read")
-                if (prior["action"] != read["tool_name"] or prior["outcome"] != payload["outcome"]
-                        or not isinstance(marker, dict)
-                        or marker.get("event_sha256") != read["event_sha256"]):
-                    raise AgentConflict("stored ACP market read audit conflicts with exact outcome")
-                return {"status": "ok", "action": prior["action"],
-                    "mcp_request_id": mcp_request_id, "audit_id": prior["audit_id"]}
-            if read["status"] != "pending" or read.get("settlement_json") is not None:
-                raise AgentConflict("ACP market read audit must precede ingress settlement")
+            if managed and run["role_id"] == RESEARCH_JUDGMENT_ROLE_ID:
+                raise AgentForbidden("managed ACP research requires an ordinary root AgentRun")
             resource_type = verified["authorization"].get("resource_type")
             resource_id = verified["authorization"].get("resource_id")
             marker = {"mcp_request_id": mcp_request_id, "event_sha256": read["event_sha256"],
                 "sequence": read["sequence"], "root_run_id": identity["root_run_id"],
                 "runtime_boot_id": identity["runtime_boot_id"], "agent_run_id": verified["run_id"]}
+            settlement = read.get("settlement_json")
+            if managed:
+                marker.update(authorize_request_id=authorization_request_id,
+                    arguments_sha256=read["arguments_sha256"])
+                if read.get("settled_at") is not None:
+                    raise AgentConflict("managed ACP research audit must precede ingress settlement")
+                if settlement is not None:
+                    from .fund_demand_refusal import _MARKER, _validate_marker
+
+                    if not isinstance(settlement, dict) or set(settlement) != {_MARKER}:
+                        raise AgentConflict("managed ACP research audit must precede ingress settlement")
+                    # The durable no-job proof is attached while the demand ingress is pending.
+                    _validate_marker(read, settlement[_MARKER])
+                    if payload["outcome"] == "success":
+                        raise AgentConflict("managed ACP research outcome conflicts with the durable demand refusal")
+            prior = fetch_one(connection, """SELECT * FROM agent_audit
+                WHERE run_id=:run AND detail_json->'acp_verified_read'->>'mcp_request_id'=:request
+                FOR SHARE""", {"run": verified["run_id"], "request": mcp_request_id})
+            if prior is not None:
+                stored_marker = (prior.get("detail_json") or {}).get("acp_verified_read")
+                if (prior["action"] != read["tool_name"] or prior["outcome"] != payload["outcome"]
+                        or not isinstance(stored_marker, dict)
+                        or stored_marker.get("event_sha256") != read["event_sha256"]):
+                    raise AgentConflict("stored ACP market read audit conflicts with exact outcome")
+                if managed and (stored_marker != marker or prior["owner_principal"] != trusted_scope["owner"]
+                        or prior["actor_principal"] != trusted_scope["actor"]
+                        or prior["resource_type"] != resource_type or prior["resource_id"] != resource_id):
+                    raise AgentConflict("stored managed ACP research audit conflicts with exact request")
+                return {"status": "ok", "action": prior["action"],
+                    "mcp_request_id": mcp_request_id, "audit_id": prior["audit_id"]}
+            if not managed and settlement is not None:
+                raise AgentConflict("ACP market read audit must precede ingress settlement")
             audit = self._record_audit_row(run, action=read["tool_name"], outcome=payload["outcome"],
                 resource_type=resource_type, resource_id=resource_id,
                 detail={"acp_verified_read": marker}, connection=connection)

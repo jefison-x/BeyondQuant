@@ -118,7 +118,7 @@ def test_admin_preparation_reuses_repair_queue_and_verified_comparison_data(byq_
                                     provider_factory=lambda: pytest.fail("invalid work must not call provider"))
     result = prepare_industry_comparison(requirement, **args, provider_factory=Provider)
     assert result is None
-    automation.complete_data_repair(request_id, error=result)
+    automation.complete_data_repair(request_id, error=result, expected_generation=repair["repair_generation"])
     assert client.get(f"{path}/{request_id}", headers=roles).json()["status"] == "completed"
     assert calls == ["catalogue", _DAY, *COMPARISON_INDEXES]
     assert industry.latest_session(_DAY)["state"] == "ready"
@@ -187,16 +187,20 @@ def test_breadth_uses_base_members_and_explicit_endpoint_evidence() -> None:
              {"600001.SH": 2, "600002.SH": 1}, {"600004.SH"})
     result = calculate_breadth(members, securities, initial, final, "20261126", "20261203")
     group = result["801010.SI"]
-    assert (group["base_members"], group["participants"], group["excluded"]) == (7, 2, 5)
+    assert (group["raw_base_members"], group["base_members"], group["participants"], group["excluded"]) == (7, 5, 2, 3)
+    assert group["ineligible_reasons"] == {"ambiguous_membership": 1, "identity_unverified": 1}
+    assert group["participation_ratio"] == 2 / 5
     assert (group["up"], group["down"], group["flat"]) == (1, 0, 1)
     assert group["up_ratio"] == 0.5 and group["median_return"] == 0.02
-    assert (group["added_by_end"], group["removed_by_end"]) == (1, 1)
+    assert (group["raw_added_by_end"], group["raw_removed_by_end"]) == (1, 1)
+    assert (group["added_by_end"], group["removed_by_end"]) == (1, 2)
     assert group["exclusion_reasons"] == {
         "suspended_without_close": 1, "missing_adjustment_factor": 1,
-        "outside_listed_lifecycle": 1, "ambiguous_membership": 1, "identity_unverified": 1,
+        "outside_listed_lifecycle": 1,
     }
     assert result["801020.SI"]["up_ratio"] is None
-    assert result["801020.SI"]["exclusion_reasons"] == {"ambiguous_membership": 2}
+    assert result["801020.SI"]["ineligible_reasons"] == {"ambiguous_membership": 2}
+    assert result["801020.SI"]["participation_ratio"] is None
 
 
 def test_breadth_pages_keep_the_requested_historical_version(byq_test_engine, monkeypatch) -> None:
@@ -228,7 +232,9 @@ def test_breadth_pages_keep_the_requested_historical_version(byq_test_engine, mo
     persist("600001.SH", "2026-12-01T00:00:00+00:00")
     first = store.read_breadth(*scope, industry_code=code, limit=1)
     assert first["members"] == [{"symbol": "600001.SH"}] and first["has_more"]
-    assert first["membership_coverage"] == "partial"
+    assert first["membership_coverage"] == first["history_completeness"] == "unverified"
+    assert first["industries"][0]["historical_partition"] == "empty"
+    assert first["industries"][0]["confirmed_missing_inputs"] == {}
     assert first["historical_partitions_without_rows"] == [code]
     persist("600003.SH", "2026-12-02T00:00:00+00:00")
     latest = store.read_breadth(*scope, industry_code=code, limit=1)
@@ -344,3 +350,280 @@ def test_industry_preparation_publication_and_exact_scope(monkeypatch, kind, sel
             main._submit_conversation_industry_preparation(without_selection, context, **options)
         main._submit_conversation_industry_preparation({**without_selection, "industry_code": None}, context, **options)
         assert "industry_code" not in submit.call_args.kwargs["scope"]
+        main._submit_conversation_industry_preparation({**without_selection, "industry_code": "aggregate"}, context, **options)
+        assert "industry_code" not in submit.call_args.kwargs["scope"]
+
+
+def test_verified_comparison_metrics_keep_bases_and_units_distinct():
+    from app.industry_market_data import _comparison_metrics
+    dates = ["20261217", "20261218", "20261221", "20261222", "20261223"]
+    rows = {d: {"rows": [{"index_code": "A", "close": c, "amount_ten_thousand_cny": a}]}
+            for d, c, a in zip(dates, [50, 80, 100, 99, 110], [100000, 200000, 150000, 300000, 450000])}
+    bench = {(d, "B"): {"close": 100} for d in dates}
+    report = _comparison_metrics(dates, rows, bench, ["close", "amount_ten_thousand_cny"])
+    assert report["turnover"]["unit"] == "亿元"
+    assert report["turnover"]["rows"] == [["A", 10, 45, 15, 30]]
+    assert _comparison_metrics(dates, rows, bench, ["close"])["turnover"] is None
+    assert report["previous_sessions"] == dates[:2]
+    assert report["latest_sessions"] == dates[2:]
+    assert report["rows"] == [["A", 120, 10, 37.5, 350, 100], ["B", 0, 0, 0, None, None]]
+    assert _comparison_metrics(dates, rows, bench, ["close"])["rows"][0][-2:] == [None, None]
+    assert _comparison_metrics(dates, rows, bench, ["pb"]) is None
+    assert _comparison_metrics(dates[-1:], rows, bench, ["close"])["rows"][0][1:] == [None]*5
+
+
+def test_all_benchmark_wins_are_specific_to_each_base():
+    from app.industry_market_data import _comparison_metrics
+    dates = ["20261218", "20261221", "20261222"]
+    rows = {d: {"rows": [{"index_code": "A", "close": c}]} for d, c in zip(dates, [90, 100, 97])}
+    bench = {(d, code): {"close": 100 if d != dates[-1] else end}
+             for d in dates for code, end in zip(COMPARISON_INDEXES, [99, 97, 96])}
+    wins = _comparison_metrics(dates, rows, bench, ["close"])["above_all_three_benchmarks"]
+    assert wins == {"window_return": ["A"], "latest_first_close_return": [], "previous_last_close_return": ["A"]}
+    assert not _comparison_metrics(dates, rows, {}, ["close"])["above_all_three_benchmarks"]
+
+
+def test_long_industry_projection_preserves_cross_segment_returns_and_gaps(byq_test_engine, monkeypatch):
+    from datetime import date, timedelta
+    from app.industry_preparation import industry_conversation_scope
+
+    industry, readiness, automation = IndustryMarketDataStore(), MarketReadinessStore(), MarketAutomationStore()
+    codes = [f"{801010 + i * 10}.SI" for i in range(31)]
+    dates = [(date(2024, 1, 1) + timedelta(days=i)).strftime("%Y%m%d") for i in range(75)]
+    calls = []
+
+    class Provider:
+        def fetch_trading_calendar(self, request):
+            first, last = dates.index(request.start_date), dates.index(request.end_date)
+            assert last - first < 60
+            days = tuple(TradingSession(dates[i], True, dates[i-1] if i else "20231229")
+                         for i in range(first, last+1))
+            return TradingCalendarResult(days, _proof("trade_cal", len(days)))
+
+        def fetch_sw2021_level1(self):
+            return SwIndustryCatalogue(tuple(SwIndustry(code, code) for code in codes), _proof("index_classify", 31))
+
+        def fetch_sw2021_level1_range(self, code, start, end):
+            assert start == dates[0] and end == dates[-1]
+            calls.append(code)
+            bars = tuple(SwIndustryDailyBar(code, d, 50 if i == 20 else 100 + i, 200.0, 2.0, 1.0)
+                         for i, d in enumerate(dates))
+            return SwIndustryDailyResult(bars, _proof("sw_daily", len(dates)))
+
+        def fetch_index_daily(self, symbol, start, end):
+            assert start == dates[0] and end == dates[-1]
+            return IndexDailyResult(tuple(IndexDailyBar(
+                symbol, day, 100.0, 102.0, 99.0, 101.0, 100.0, 1.0, 1.0, 1000.0, 100000.0,
+            ) for day in dates), _proof("index_daily", len(dates)))
+
+    params = {"start_date": dates[0], "end_date": dates[-1], "symbols": ["SW2021"], "fields": ["close"]}
+    scope, req = industry_conversation_scope("sw2021_comparison", params)
+    args = {"automation": automation, "readiness": readiness, "industry": industry}
+    assert industry.assess_conversation(req, scope)["state"] == "calendar_incomplete"
+
+    class Interrupted(Exception):
+        pass
+
+    def stop_after_one_segment(done, total, unit):
+        if unit == "sessions" and done == 20:
+            raise Interrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr("app.research_progress.checkpoint", stop_after_one_segment)
+        with pytest.raises(Interrupted):
+            prepare_industry_comparison(req, **args, provider_factory=Provider)
+    partial = industry.assess_conversation(req, scope)
+    assert partial["required_session_count"] == 75
+    assert partial["missing_count"] == 55 * 31 + 75 * 3
+    assert prepare_industry_comparison(req, **args, provider_factory=Provider) is None
+    assert calls == codes
+    result = industry.read_comparison(dates[0], dates[-1], ["close"])
+    assert result["coverage"]["verified_sessions"] == 75 and result["coverage"]["segment_count"] == 4
+    assert result["session_dates"] == [dates[0], dates[-1]]
+    assert len(result["industry_rows"]) == 62 and len(result["benchmark_rows"]) == 6
+    assert result["comparison_metrics"]["rows"][0][1] == 74
+    assert result["comparison_metrics"]["risk"]["rows"][0][1] == pytest.approx(-57.98, abs=0.01)
+    assert result["comparison_metrics"]["turnover"] is None
+    assessment = industry.assess_conversation(req, scope)
+    assert assessment["required_session_count"] == 75 and assessment["missing_count"] == 0
+    assert assessment["ready_input_sha256"] == result["data_version"]
+    assert industry.read_comparison(dates[0], dates[-1], ["close"], data_version=result["data_version"]) == result
+    assert prepare_industry_comparison(req, **args, provider_factory=lambda: pytest.fail("cache miss")) is None
+    with byq_test_engine.begin() as connection:
+        from app.db import execute
+        execute(connection, "DELETE FROM market_sw2021_level1_sessions WHERE trade_date=:day", {"day": dates[31]})
+    broken = industry.read_comparison(dates[0], dates[-1], ["close"], data_version=result["data_version"])
+    assert broken["state"] == "partial" and broken["data_version"] is None
+    assert broken["comparison_metrics"] is None and broken["industry_rows"] == []
+    assert industry.assess_conversation(req, scope)["missing_count"] == 31
+
+
+def test_stale_generation_cannot_publish_industry_pages_sessions_or_breadth(byq_test_engine, monkeypatch):
+    from app.db import execute
+    from app.industry_preparation import industry_preparation_requirement
+    from app.market_automation import RepairLeaseLost
+    from app.research_progress import track_repair
+
+    store, automation = IndustryMarketDataStore(), MarketAutomationStore()
+    requirement = industry_preparation_requirement({
+        "scope_kind": "sw2021_comparison", "start_date": _DAY, "end_date": _DAY,
+    })
+    automation.request_data_repair(requirement=requirement, requested_by="research-preparation:fixture")
+    claim = automation.claim_data_repair()
+    automation.refresh_calendar(_CalendarProvider(), start_date=_DAY, end_date=_DAY)
+    calendar = store.open_sessions(_DAY, _DAY)
+    catalogue = SwIndustryCatalogue(
+        tuple(SwIndustry(f"{801010 + i * 10}.SI", f"行业{i}") for i in range(31)),
+        _proof("index_classify", 31),
+    )
+    bars = tuple(SwIndustryDailyBar(item.index_code, _DAY, 100.0, 50.0, 10.0, 2.0)
+                 for item in catalogue.industries)
+    with track_repair(automation, claim):
+        before = store.import_session(_DAY, catalogue, SwIndustryDailyResult(bars, _proof("sw_daily", 31)))
+
+    class Provider:
+        def fetch_sw2021_level1(self):
+            return catalogue
+
+        def fetch_sw2021_level1_range(self, code, start, end):
+            with byq_test_engine.begin() as connection:
+                execute(connection, """UPDATE market_data_repair_requests SET repair_generation=repair_generation+1
+                    WHERE request_id=:id""", {"id": claim["request_id"]})
+            return SwIndustryDailyResult((bars[0],), _proof("sw_daily", 1))
+
+    provider = Provider()
+    monkeypatch.setattr("app.industry_breadth.prepare_breadth_snapshot", lambda *args: {"calendar": calendar})
+    with track_repair(automation, claim):
+        with pytest.raises(RepairLeaseLost):
+            store.range_input(provider, bars[0].index_code, [_DAY], calendar)
+        with pytest.raises(RepairLeaseLost):
+            store.import_session(_DAY, catalogue, SwIndustryDailyResult(
+                (replace(bars[0], close=200.0), *bars[1:]), _proof("sw_daily", 31)))
+        with pytest.raises(RepairLeaseLost):
+            store.prepare_breadth(_DAY, _DAY, calendar, provider)
+    assert store.latest_session(_DAY)["data_version"] == before["data_version"]
+    assert not store._execute("SELECT 1 FROM market_sw2021_range_pages")
+    assert not store._execute("SELECT 1 FROM market_sw2021_breadth_snapshots")
+
+def test_breadth_quality_lifecycle_transfers_and_overlaps():
+    from app.industry_breadth import membership_checks
+
+    def member(symbol, entered, removed=None):
+        return {"ts_code": symbol, "in_date": entered, "out_date": removed}
+
+    rows = {
+        "A": [member("a", "20260101"), member("b", "20260101", "20260115"),
+              member("c", "20260101", "20260116"), member("d", "20260101", "20260115"),
+              member("e", "20260101", "20260105"), member("f", "20260121")],
+        "B": [member("b", "20260115"), member("c", "20260115"), member("d", "20260117")],
+    }
+    lifecycle = {s: ("20251201", None) for s in "bcdef"}
+    lifecycle["a"] = ("20260111", "20260120")
+    lifecycle["b"] = ("20251201", "20260115")
+    result = membership_checks(rows, lifecycle, "20260110", "20260120")
+    assert result["A"]["a"] == {"entered_before_listing", "active_after_delisting"}
+    assert result["A"]["b"] == {"transferred_out"}
+    assert result["B"]["b"] == {"transferred_in", "active_after_delisting", "empty_effective_interval"}
+    assert result["A"]["c"] == result["B"]["c"] == {"overlap"}
+    assert result["A"]["d"] == result["B"]["d"] == {"interval_gap"}
+    assert "e" not in result["A"] and "f" not in result["A"]
+
+
+def test_breadth_quality_from_snapshot_only(byq_test_engine, monkeypatch):
+    from app.db import execute
+    from app.industry_breadth import METHODOLOGY
+    from app.market_readiness import _hash
+
+    store = IndustryMarketDataStore()
+    calendar = {"20261126": "a" * 64, "20261127": "b" * 64}
+    monkeypatch.setattr(store, "open_sessions", lambda *_args, **_kwargs: calendar)
+    code, symbol = "801010.SI", "600001.SH"
+    snapshot = {
+        "methodology": METHODOLOGY, "calendar": calendar, "session_dates": sorted(calendar),
+        "industries": [{"index_code": code, "industry_name": "行业"}],
+        "membership": {code: [{"is_new": "Y", "ts_code": symbol, "in_date": "20261001", "out_date": None}]},
+        "statistics": {code: {"members": [{"symbol": symbol, "in_date": "20261001",
+                                          "exclusion_reason": "outside_listed_lifecycle"}],
+                              "exclusion_reasons": {"outside_listed_lifecycle": 1, "missing_close": 2}}},
+        "security_lifecycle": {symbol: ["20261127", None]},
+        "security_names": {symbol: "示例"},
+    }
+    with byq_test_engine.begin() as connection:
+        execute(connection, """INSERT INTO market_sw2021_breadth_snapshots
+            (data_version,start_date,end_date,snapshot_json)
+            VALUES (:version,'20261126','20261127',:snapshot)""",
+                {"version": _hash(snapshot), "snapshot": snapshot})
+    aggregate = store.read_breadth(*sorted(calendar))
+    group = aggregate["industries"][0]
+    assert "members" not in aggregate and "members" not in group
+    assert group["historical_partition"] == "empty"
+    assert group["membership_checks"] == {"entered_before_listing": 1}
+    assert group["confirmed_missing_inputs"] == {"missing_close": 2}
+    detail = store.read_breadth(*sorted(calendar), industry_code=code)["members"][0]
+    assert detail["checks"] == ["entered_before_listing"]
+    assert (detail["list_date"], detail["delist_date"], detail["name"]) == ("20261127", None, "示例")
+
+def test_breadth_separates_observed_dates_from_effective_membership():
+    from app.industry_breadth import calculate_breadth, membership_checks
+
+    symbols = [f"60000{n}.SH" for n in range(1, 6)]
+    rows = {"A": [{"ts_code": s, "in_date": "20260101", "out_date": "20260115" if i == 2 else None,
+                   "l2_code": "x", "l3_code": "y"} for i, s in enumerate(symbols)]}
+    lifecycle = dict(zip(symbols, [
+        ("20260110", None), ("20260120", None), ("20260115", None),
+        ("20260102", "20260110"), ("20260102", "20260120"),
+    ]))
+    obs = ({s: 10 for s in symbols}, {s: 1 for s in symbols}, set())
+    stats = calculate_breadth(rows, lifecycle, obs, obs, "20260110", "20260120")["A"]
+    assert stats["raw_base_members"] == 5 and stats["raw_end_members"] == 4
+    assert stats["base_members"] == stats["end_members"] == 2
+    assert stats["added_by_end"] == stats["removed_by_end"] == 1
+    assert stats["participants"] == stats["excluded"] == 1
+    assert stats["ineligible_at_base"] == 3
+    assert stats["ineligible_reasons"] == {"not_yet_listed": 1, "already_delisted": 1, "empty_effective_interval": 1}
+    details = stats["members"]
+    assert details[1]["eligible_at_end"] and not details[1]["eligible_at_base"]
+    assert details[1]["in_date"] == "20260101" and details[1]["effective_in_date"] == "20260120"
+    assert details[2]["effective_in_date"] is None and details[2]["return"] is None
+    assert details[4]["effective_out_date"] == "20260120" and details[4]["out_date"] is None
+    assert "empty_effective_interval" in membership_checks(rows, lifecycle, "20260110", "20260120")["A"][symbols[2]]
+
+
+def test_legacy_breadth_projection_never_changes_pinned_statistics(byq_test_engine, monkeypatch):
+    from app.db import execute
+    from app.industry_breadth import LEGACY_METHODOLOGY, METHODOLOGY
+    from app.market_readiness import _hash
+
+    store = IndustryMarketDataStore()
+    calendar = {"20261126": "a" * 64, "20261127": "b" * 64}
+    monkeypatch.setattr(store, "open_sessions", lambda *_args, **_kwargs: calendar)
+    code, symbol = "801010.SI", "600001.SH"
+    snapshot = {
+        "methodology": LEGACY_METHODOLOGY, "calendar": calendar, "session_dates": sorted(calendar),
+        "industries": [{"index_code": code, "industry_name": "行业"}],
+        "membership": {code: [{"is_new": "Y", "ts_code": symbol, "in_date": "20261001", "out_date": None,
+                               "l2_code": "x", "l3_code": "y"}]},
+        "statistics": {code: {"members": [{"symbol": symbol, "in_date": "20261001",
+                                          "exclusion_reason": "outside_listed_lifecycle"}],
+                              "base_members": 1, "exclusion_reasons": {"outside_listed_lifecycle": 1}}},
+        "security_lifecycle": {symbol: ["20261127", None]},
+        "member_session_inputs": {day: {"close": {}, "adj_factor": {}, "suspended": []} for day in calendar},
+    }
+    sha = _hash(snapshot)
+    with byq_test_engine.begin() as connection:
+        execute(connection, """INSERT INTO market_sw2021_breadth_snapshots
+            (data_version,start_date,end_date,snapshot_json)
+            VALUES (:version,'20261126','20261127',:snapshot)""", {"version": sha, "snapshot": snapshot})
+    pinned = _hash({"kind": "sw2021-breadth", "input_version": sha, "industry_code": code})
+    historical = store.read_breadth(*sorted(calendar), industry_code=code, data_version=pinned)
+    assert historical["data_version"] == pinned and historical["methodology"] == LEGACY_METHODOLOGY
+    assert historical["industries"][0]["base_members"] == 1
+    assert "effective_in_date" not in historical["members"][0]
+    derived = store.read_breadth(*sorted(calendar), industry_code=code)
+    assert derived["source_methodology"] == LEGACY_METHODOLOGY and derived["methodology"] == METHODOLOGY
+    group = derived["industries"][0]
+    assert (group["raw_base_members"], group["base_members"], group["added_by_end"]) == (1, 0, 1)
+    assert derived["members"][0]["effective_in_date"] == "20261127"
+    assert derived["data_version"] != pinned
+    assert store.read_breadth(*sorted(calendar), industry_code=code, data_version=derived["data_version"]) == derived
+    assert store.read_breadth(*sorted(calendar), data_version=derived["data_version"])["state"] == "version_changed"

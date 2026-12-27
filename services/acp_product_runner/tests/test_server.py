@@ -948,6 +948,15 @@ def test_official_ordinary_guard_selects_route_before_session_new():
     }}
     encoded = base64.b64encode(json.dumps(
         overlay, sort_keys=True, separators=(",", ":")).encode()).decode()
+    for mode in ("enabled", "disabled", True, "off", None, []):
+        changed = json.loads(json.dumps(overlay))
+        changed[0]["config"]["thinking"] = mode
+        raw = base64.b64encode(json.dumps(changed, sort_keys=True, separators=(",", ":")).encode()).decode()
+        if mode in ("enabled", "disabled"):
+            assert slot._validate_guard(raw)[0]["config"]["thinking"] == mode
+        else:
+            with pytest.raises(slot.ProductSlotError):
+                slot._validate_guard(raw)
     assert slot._validate_guard(encoded)[2] == overlay[2]
     request, challenge = _signed_start(deadline_at_ms=None, guard_b64=encoded, env=_environment(scope))
     _scope_result, _env, deadline, _nonce, _guard, _binding = (
